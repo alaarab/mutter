@@ -106,6 +106,8 @@ Rules both sides follow:
 - If macOS reports denied or restricted permission when Mutter lists capture sources, Mutter
   explains how to grant access in System Settings → Privacy & Security → Screen Recording and
   restart the app. Where Electron uses the macOS system picker, macOS handles consent.
+- Windows desktop sharing requests system audio without Mutter’s own playback, so channel
+  voices stay audible to the sharer without being sent back through the share.
 - Codec preference on the web sender: H.264 › VP9 › AV1 › VP8, whatever the browser has.
 - Sender parameters: `maxBitrate` 6 Mbit/s, `maxFramerate` 30/60 by hint,
   `degradationPreference` `balanced` / `maintain-framerate` by hint.

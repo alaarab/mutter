@@ -229,7 +229,11 @@ export class ScreenShare extends EventTarget {
     if (!stream) {
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 30, max: 60 }, width: { max: 1920 }, height: { max: 1080 } },
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        audio: {
+          echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+          // Electron uses process-excluding loopback for this constraint on Windows.
+          ...(globalThis.mutterScreenCapture?.restrictOwnAudio ? { restrictOwnAudio: true } : {}),
+        },
         selfBrowserSurface: 'exclude',
         surfaceSwitching: 'include',
         systemAudio: 'include',

@@ -10,3 +10,6 @@ if (process.platform === 'darwin') {
     takePermissionError: () => ipcRenderer.invoke('mutter:screen:permission-error'),
   });
 }
+if (process.platform === 'win32') {
+  contextBridge.exposeInMainWorld('mutterScreenCapture', { restrictOwnAudio: true });
+}
