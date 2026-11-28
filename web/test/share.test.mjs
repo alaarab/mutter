@@ -102,10 +102,29 @@ try {
     }
   });
 
-  await step('sharer can switch content hint while live', async () => {
+  await step('a rejected degradation preference leaves the new encoding caps in effect', async () => {
     await alpha.eval(`window.previewBefore = document.querySelector('#stage video.preview')`);
-    await alpha.eval(`mutter.share.setContentHint('detail')`);
-    await sleep(300);
+    await alpha.eval(`(() => {
+      const peer = [...mutter.share.sharing.peers.values()][0];
+      const sender = peer.getSenders().find(sender => sender.track?.kind === 'video');
+      sender.setParameters = function (parameters) {
+        if ('degradationPreference' in parameters) {
+          return Promise.reject(new DOMException('degradation preference is unsupported', 'NotSupportedError'));
+        }
+        return RTCRtpSender.prototype.setParameters.call(this, parameters);
+      };
+      mutter.share.setContentHint('detail');
+    })()`);
+    await alpha.waitFor(`mutter.client.log.some(entry => entry.message.includes('degradation preference is unsupported'))`);
+    const encoding = await alpha.eval(`(() => {
+      const peer = [...mutter.share.sharing.peers.values()][0];
+      const sender = peer.getSenders().find(sender => sender.track?.kind === 'video');
+      delete sender.setParameters;
+      return sender.getParameters().encodings[0];
+    })()`);
+    if (encoding.maxBitrate !== 6_000_000 || encoding.maxFramerate !== 30) {
+      throw new Error(`encoding caps were lost after the rejection: ${JSON.stringify(encoding)}`);
+    }
     if ((await bravo.eval(`mutter.share.watching?.state`)) !== 'connected') {
       throw new Error('connection dropped');
     }

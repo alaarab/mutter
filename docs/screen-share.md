@@ -112,7 +112,8 @@ Rules both sides follow:
   voices stay audible to the sharer without being sent back through the share.
 - Codec preference on the web sender: H.264 › VP9 › AV1 › VP8, whatever the browser has.
 - Sender parameters: `maxBitrate` 6 Mbit/s, `maxFramerate` 30/60 by hint,
-  `degradationPreference` `balanced` / `maintain-framerate` by hint.
+  `degradationPreference` `balanced` / `maintain-framerate` by hint. The caps are applied first
+  and stay in effect if the browser rejects the degradation preference.
 - ICE servers: `stun:stun.l.google.com:19302`, plus an optional TURN server from settings for
   networks that block direct connections (corporate NAT). `bundlePolicy: max-bundle`,
   `rtcpMuxPolicy: require` — keeps the SDP small.

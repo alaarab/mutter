@@ -173,6 +173,7 @@ export class ScreenShare extends EventTarget {
 
   #assembler = new SignalAssembler();
   #peerState = new WeakMap();
+  #encodingUpdates = new WeakMap();
   #nextMessageId = 0;
   #queue = [];
   #tokens = BUCKET.burst;
@@ -874,7 +875,11 @@ export class ScreenShare extends EventTarget {
         transceiver.setCodecPreferences([...preferred, ...rest]);
       }
     } catch {}
-    this.#applyEncoding(transceiver.sender, hint, maxBitrate);
+    const sender = transceiver.sender;
+    const previous = this.#encodingUpdates.get(sender);
+    const apply = () => this.#applyEncoding(sender, hint, maxBitrate);
+    // Keep both writes together when the user switches hints quickly.
+    this.#encodingUpdates.set(sender, previous ? previous.then(apply) : apply());
   }
 
   async #applyEncoding(sender, hint, maxBitrate) {
@@ -885,10 +890,18 @@ export class ScreenShare extends EventTarget {
       }
       parameters.encodings[0].maxBitrate = maxBitrate;
       parameters.encodings[0].maxFramerate = hint === 'motion' ? 60 : 30;
-      parameters.degradationPreference = hint === 'motion' ? 'maintain-framerate' : 'balanced';
+      delete parameters.degradationPreference;
       await sender.setParameters(parameters);
     } catch (error) {
       this.#diag(`sender parameters: ${error.message}`);
+    }
+    try {
+      // A successful setParameters consumes the previous transaction ID.
+      const parameters = sender.getParameters();
+      parameters.degradationPreference = hint === 'motion' ? 'maintain-framerate' : 'balanced';
+      await sender.setParameters(parameters);
+    } catch (error) {
+      this.#diag(`sender degradation preference: ${error.message}`);
     }
   }
 
