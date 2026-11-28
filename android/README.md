@@ -6,7 +6,7 @@ Mumble servers; a desktop computer, web bridge, or hosted backend is not require
 ## Build and install
 
 Open this directory in Android Studio, or use JDK 21 and an Android SDK with platform 37.
-The checked-in Gradle wrapper pins the Android plugin’s supported Gradle 9.6 line. Set `ANDROID_HOME` to your SDK,
+The checked-in Gradle wrapper pins the Gradle version. Set `ANDROID_HOME` to your SDK,
 or set `sdk.dir` in the ignored `local.properties` file.
 
 From the repository root:
@@ -65,8 +65,8 @@ quality still need testing on real Android hardware.
 ## Validation
 
 Run unit tests, lint, and app/device-test builds with JDK 21 and the Android SDK. Kotlin
-and lint warnings fail the build. `lint.xml` documents the single, version-specific Gradle update exception:
-Gradle 9.8 triggers a deprecated API call inside AGP 9.4.1, so the wrapper stays on 9.6.1.
+and lint warnings fail the build. `lint.xml` turns off lint's "newer version available" checks for
+Gradle, the Android plugin and libraries; Dependabot opens those updates as PRs instead.
 
 Android 17 requires Nearby devices permission for LAN servers, discovery and direct local
 screen sharing. Connecting requests it alongside the existing optional permissions; the
