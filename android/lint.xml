@@ -1,10 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <lint>
-    <!-- AGP 9.4.1 still calls Configuration.setVisible, deprecated in Gradle 9.8.
-         Stay on its documented Gradle 9.6 line until AGP fixes that call. This
-         exception covers 9.8 patch releases and expires when either minor version changes; other plugin and
-         dependency update checks remain enabled. -->
-    <issue id="AndroidGradlePluginVersion">
-        <ignore regexp="A newer version of Gradle than 9\.6\.1 is available: 9\.8\.\d+" />
-    </issue>
+    <!-- Lint runs with warningsAsErrors, so "a newer version is available" notices
+         turned main red every time Gradle, AGP or a library shipped a release.
+         Dependabot opens those bumps as PRs, so the notices are off here. -->
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
 </lint>

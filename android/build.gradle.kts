@@ -7,13 +7,14 @@ buildscript {
                 "org.apache.commons" -> if (requested.name == "commons-compress") useVersion("1.28.0")
                 "org.bitbucket.b_c" -> if (requested.name == "jose4j") useVersion("0.9.6")
                 "org.jdom" -> if (requested.name == "jdom2") useVersion("2.0.6.1")
+                "com.google.guava" -> if (requested.name == "guava") useVersion("33.7.2-jre")
             }
         }
     }
 }
 
 plugins {
-    id("com.android.application") version "9.4.1" apply false
+    id("com.android.application") version "9.5.3" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.21" apply false
 }
 
