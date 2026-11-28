@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <lint>
-    <!-- Dependabot opens Gradle wrapper update PRs, so ignore lint's wrapper update notices. -->
-    <issue id="AndroidGradlePluginVersion">
-        <ignore regexp="A newer version of Gradle than \S+ is available: \S+" />
-    </issue>
+    <!-- Lint runs with warningsAsErrors, so "a newer version is available" notices
+         turned main red every time Gradle, AGP or a library shipped a release.
+         Dependabot opens those bumps as PRs, so the notices are off here. -->
+    <issue id="AndroidGradlePluginVersion" severity="ignore" />
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
 </lint>
