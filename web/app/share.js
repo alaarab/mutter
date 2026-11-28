@@ -17,6 +17,14 @@ const OPAQUE_LABEL = /^[\w+/=-]{16,}$/;
 
 const splitList = (text) => (text ?? '').split(/[\s,]+/).filter(Boolean);
 
+function refillWatchBucket(buckets, session, now) {
+  const bucket = buckets.get(session) ?? { tokens: WATCH_BUCKET.burst, at: now, warned: false };
+  bucket.tokens = Math.min(WATCH_BUCKET.burst, bucket.tokens + ((now - bucket.at) / 1000) * WATCH_BUCKET.rate);
+  bucket.at = now;
+  buckets.set(session, bucket);
+  return bucket;
+}
+
 function iceConfig(settings) {
   const iceServers = [];
   const stun = splitList(settings.stun);
@@ -181,6 +189,7 @@ export class ScreenShare extends EventTarget {
   #cameraStart = null;
   #flipping = null;
   #watchTokens = new Map();
+  #outgoingWatchTokens = new Map();
 
   constructor(client, settings) {
     super();
@@ -409,7 +418,7 @@ export class ScreenShare extends EventTarget {
       }
       this.#emit('feed', { sender });
     };
-    this.#send([sender], { t: 'watch', id: offer.id });
+    this.#send([sender], { t: 'watch', id: offer.id }, null, feed);
   }
 
   unwatchCamera(sender, notify = true) {
@@ -419,7 +428,7 @@ export class ScreenShare extends EventTarget {
     }
     this.feeds.delete(sender);
     this.#closeConnection(feed.pc);
-    if (notify) {
+    if (notify && feed.requested) {
       this.#send([sender], { t: 'leave', id: feed.id });
     }
     this.#emit('feed', { sender });
@@ -541,7 +550,7 @@ export class ScreenShare extends EventTarget {
       this.#emit('state');
     };
     this.#stateOf(connection).connectTimer = setTimeout(() => this.#giveUpIfStillConnecting(viewer), VIEWER_CONNECT_TIMEOUT_MS);
-    this.#send([sender], { t: 'watch', id: offer.id, n: viewer.watch });
+    this.#send([sender], { t: 'watch', id: offer.id, n: viewer.watch }, null, viewer);
     this.#emit('state');
   }
 
@@ -559,7 +568,7 @@ export class ScreenShare extends EventTarget {
     await this.#explainPath(viewer.pc, 'viewer', { gaveUp });
     if (this.watching !== viewer) return;
     this.#closeConnection(viewer.pc);
-    this.#send([viewer.sender], { t: 'leave', id: viewer.id });
+    if (viewer.requested) this.#send([viewer.sender], { t: 'leave', id: viewer.id });
   }
 
   unwatch(emitState = true) {
@@ -569,7 +578,7 @@ export class ScreenShare extends EventTarget {
     }
     this.watching = null;
     this.#closeConnection(viewer.pc);
-    this.#send([viewer.sender], { t: 'leave', id: viewer.id });
+    if (viewer.requested) this.#send([viewer.sender], { t: 'leave', id: viewer.id });
     if (emitState) {
       this.#emit('state');
     }
@@ -791,6 +800,7 @@ export class ScreenShare extends EventTarget {
       this.#diag('ignored an offer for an earlier watch');
       return;
     }
+    if (!viewer.requested) return;
     const connection = viewer.pc;
     const isCurrent = () => this.#viewerFor(sender, message.id) === viewer && viewer.pc === connection;
     try {
@@ -842,11 +852,7 @@ export class ScreenShare extends EventTarget {
   }
 
   #takeWatchToken(viewer) {
-    const now = Date.now();
-    const bucket = this.#watchTokens.get(viewer) ?? { tokens: WATCH_BUCKET.burst, at: now, warned: false };
-    bucket.tokens = Math.min(WATCH_BUCKET.burst, bucket.tokens + ((now - bucket.at) / 1000) * WATCH_BUCKET.rate);
-    bucket.at = now;
-    this.#watchTokens.set(viewer, bucket);
+    const bucket = refillWatchBucket(this.#watchTokens, viewer, Date.now());
     if (bucket.tokens < 1) {
       if (!bucket.warned) {
         bucket.warned = true;
@@ -1031,9 +1037,9 @@ export class ScreenShare extends EventTarget {
   }
 
   #onUsersChanged() {
-    for (const session of [...this.#watchTokens.keys()]) {
-      if (!this.client.users.has(session)) {
-        this.#watchTokens.delete(session);
+    for (const buckets of [this.#watchTokens, this.#outgoingWatchTokens]) {
+      for (const session of buckets.keys()) {
+        if (!this.client.users.has(session)) buckets.delete(session);
       }
     }
     if (!this.client.myUser) {
@@ -1135,7 +1141,7 @@ export class ScreenShare extends EventTarget {
     } catch {}
   }
 
-  #send(receivers, message, replaces = null) {
+  #send(receivers, message, replaces = null, watcher = null) {
     if (!receivers.length || !this.client.isConnected) return;
     const generation = this.#sessionGeneration;
     this.#sendChain = this.#sendChain.then(async () => {
@@ -1150,7 +1156,7 @@ export class ScreenShare extends EventTarget {
       }
       const essential = message.t === 'announce' || message.t === 'stop';
       for (const data of fragments) {
-        this.#queue.push({ receivers: online, data, messageId, replaces, essential });
+        this.#queue.push({ receivers: online, data, messageId, replaces, essential, watcher });
       }
       this.#trimQueue();
       this.#drain();
@@ -1173,8 +1179,36 @@ export class ScreenShare extends EventTarget {
     const now = Date.now();
     this.#tokens = Math.min(BUCKET.burst, this.#tokens + ((now - this.#tokensAt) / 1000) * BUCKET.rate);
     this.#tokensAt = now;
-    while (this.#queue.length && this.#tokens >= 1) {
-      const item = this.#queue.shift();
+    for (let index = 0; index < this.#queue.length && this.#tokens >= 1;) {
+      const item = this.#queue[index];
+      const watcher = item.watcher;
+      if (watcher) {
+        const isScreen = watcher === this.watching;
+        if ((!isScreen && this.feeds.get(watcher.sender) !== watcher) || watcher.state === 'failed') {
+          this.#queue.splice(index, 1);
+          continue;
+        }
+        if (!watcher.requested) {
+          // Screen and camera watches share one budget per sharer. Charge it
+          // at dispatch so a signalling backlog cannot bunch up watch requests.
+          const bucket = refillWatchBucket(this.#outgoingWatchTokens, watcher.sender, now);
+          if (bucket.tokens < 1) {
+            if (isScreen && watcher.state !== 'waiting') {
+              watcher.state = 'waiting';
+              this.#emit('state');
+            }
+            index++;
+            continue;
+          }
+          bucket.tokens -= 1;
+          watcher.requested = true;
+          if (watcher.state === 'waiting') {
+            watcher.state = 'connecting';
+            this.#emit('state');
+          }
+        }
+      }
+      this.#queue.splice(index, 1);
       this.#tokens -= 1;
       this.client.sendPlugin(item.receivers, DATA_ID, item.data);
     }
@@ -1203,6 +1237,7 @@ export class ScreenShare extends EventTarget {
     this.#cameraGeneration++;
     this.#cameraStart = null;
     this.#watchTokens.clear();
+    this.#outgoingWatchTokens.clear();
     this.sharing = null;
     this.camera = null;
     this.#closeViewer();

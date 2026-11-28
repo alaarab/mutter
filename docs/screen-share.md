@@ -79,7 +79,9 @@ Rules both sides follow:
   connection and sends it `stop`; coming back brings a fresh `announce`. The id is never
   rotated, so this channel check is what keeps former members out.
 - The sharer accepts a short burst of `watch` requests from one viewer (4, then one every 2 s)
-  and ignores the rest. A newer `offer` or `answer` for the same viewer and share replaces one
+  and ignores the rest. Web viewers use the same per-sharer limit for screen and camera watches.
+  The screen stage shows when a request is waiting and sends it automatically when a slot opens.
+  A newer `offer` or `answer` for the same viewer and share replaces one
   still waiting in the send queue, and the queue is capped, so a flood cannot delay everyone
   else's signaling.
 - A viewer may **decline the audio m-line** in its answer (port 0). iOS always does — WebRTC's
