@@ -1149,7 +1149,10 @@ $('shareBtn').onclick = async () => {
   try {
     await share.start();
   } catch (error) {
-    if (error.name !== 'NotAllowedError') {
+    const permissionError = await globalThis.mutterScreenCapture?.takePermissionError?.().catch(() => null);
+    if (permissionError) {
+      toast(permissionError, 'warn');
+    } else if (error.name !== 'NotAllowedError') {
       toast(`Can't share: ${error.message}`, 'warn');
     }
   }
