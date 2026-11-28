@@ -1147,9 +1147,14 @@ $('shareBtn').onclick = async () => {
     return;
   }
   try {
+    const permissionError = await globalThis.mutterScreenCapture?.getPermissionError?.().catch(() => null);
+    if (permissionError) {
+      toast(permissionError, 'warn');
+      return;
+    }
     await share.start();
   } catch (error) {
-    const permissionError = await globalThis.mutterScreenCapture?.takePermissionError?.().catch(() => null);
+    const permissionError = await globalThis.mutterScreenCapture?.getPermissionError?.().catch(() => null);
     if (permissionError) {
       toast(permissionError, 'warn');
     } else if (error.name !== 'NotAllowedError') {

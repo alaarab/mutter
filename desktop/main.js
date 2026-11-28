@@ -29,7 +29,6 @@ const HOOK_KEY_NAME_FROM_DOM = {
 };
 
 let mainWindow = null;
-let screenPickerPermissionError = null;
 
 function usePortableDataFolder() {
   const besideExecutable = process.env.PORTABLE_EXECUTABLE_DIR ?? (app.isPackaged ? path.dirname(process.execPath) : null);
@@ -77,12 +76,9 @@ function installScreenPicker(url) {
         callback(null);
         return;
       }
-      if (process.platform === 'darwin') {
-        screenPickerPermissionError = screenRecordingPermissionError(systemPreferences.getMediaAccessStatus('screen'));
-        if (screenPickerPermissionError) {
-          callback(null);
-          return;
-        }
+      if (process.platform === 'darwin' && screenRecordingPermissionError(systemPreferences.getMediaAccessStatus('screen'))) {
+        callback(null);
+        return;
       }
       let streams = null;
       try {
@@ -352,9 +348,7 @@ app.whenReady().then(async () => {
   if (process.platform === 'darwin') {
     ipcMain.handle('mutter:screen:permission-error', event => {
       validateSender(event);
-      const message = screenPickerPermissionError;
-      screenPickerPermissionError = null;
-      return message;
+      return screenRecordingPermissionError(systemPreferences.getMediaAccessStatus('screen'));
     });
   }
   installScreenPicker(url);

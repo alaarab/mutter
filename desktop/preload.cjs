@@ -7,7 +7,7 @@ contextBridge.exposeInMainWorld('mutterCredentials', {
 
 if (process.platform === 'darwin') {
   contextBridge.exposeInMainWorld('mutterScreenCapture', {
-    takePermissionError: () => ipcRenderer.invoke('mutter:screen:permission-error'),
+    getPermissionError: () => ipcRenderer.invoke('mutter:screen:permission-error'),
   });
 }
 if (process.platform === 'win32') {

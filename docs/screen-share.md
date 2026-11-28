@@ -105,7 +105,7 @@ Rules both sides follow:
 - Capture: `getDisplayMedia` with video up to 1920×1080 @ 30 (60 max) and system/tab audio when
   the browser offers it. `MediaStreamTrack.contentHint` is `detail` (text, code — keep
   resolution) or `motion` (video, games — keep frame rate), switchable while sharing.
-- If macOS reports denied or restricted permission when Mutter lists capture sources, Mutter
+- If macOS reports denied or restricted permission before capture, Mutter
   explains how to grant access in System Settings → Privacy & Security → Screen Recording and
   restart the app. Where Electron uses the macOS system picker, macOS handles consent.
 - Windows desktop sharing requests system audio without Mutter’s own playback, so channel

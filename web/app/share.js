@@ -1177,13 +1177,19 @@ export class ScreenShare extends EventTarget {
     return this.#sendChain;
   }
 
-  // Announce and stop are sent once and never repeated, so the backlog
-  // drops the oldest connection signalling instead; a viewer can retry that.
+  // Announce and stop are sent once and never repeated, so drop the oldest
+  // connection signalling. A dropped watch must leave a retryable state.
   #trimQueue() {
     while (this.#queue.length > MAX_QUEUED_FRAGMENTS) {
-      const oldest = this.#queue.find((item) => !item.essential)?.messageId;
-      if (oldest === undefined) return;
-      this.#queue = this.#queue.filter((item) => item.messageId !== oldest);
+      const oldest = this.#queue.find((item) => !item.essential);
+      if (!oldest) return;
+      this.#queue = this.#queue.filter((item) => item.messageId !== oldest.messageId);
+      const watcher = oldest.watcher;
+      if (watcher === this.watching && watcher) {
+        this.#failViewer(watcher);
+      } else if (watcher && this.feeds.get(watcher.sender) === watcher) {
+        this.unwatchCamera(watcher.sender);
+      }
       this.#diag('signalling backlog full: dropped the oldest queued message');
     }
   }
