@@ -2,6 +2,6 @@
 <lint>
     <!-- Dependabot opens Gradle wrapper update PRs, so ignore lint's wrapper update notices. -->
     <issue id="AndroidGradlePluginVersion">
-        <ignore regexp="^A newer version of Gradle than \S+ is available: \S+$" />
+        <ignore regexp="A newer version of Gradle than \S+ is available: \S+" />
     </issue>
 </lint>
