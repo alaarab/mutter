@@ -1147,9 +1147,17 @@ $('shareBtn').onclick = async () => {
     return;
   }
   try {
+    const permissionError = await globalThis.mutterScreenCapture?.getPermissionError?.().catch(() => null);
+    if (permissionError) {
+      toast(permissionError, 'warn');
+      return;
+    }
     await share.start();
   } catch (error) {
-    if (error.name !== 'NotAllowedError') {
+    const permissionError = await globalThis.mutterScreenCapture?.getPermissionError?.().catch(() => null);
+    if (permissionError) {
+      toast(permissionError, 'warn');
+    } else if (error.name !== 'NotAllowedError') {
       toast(`Can't share: ${error.message}`, 'warn');
     }
   }

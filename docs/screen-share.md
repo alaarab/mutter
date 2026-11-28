@@ -79,7 +79,9 @@ Rules both sides follow:
   connection and sends it `stop`; coming back brings a fresh `announce`. The id is never
   rotated, so this channel check is what keeps former members out.
 - The sharer accepts a short burst of `watch` requests from one viewer (4, then one every 2 s)
-  and ignores the rest. A newer `offer` or `answer` for the same viewer and share replaces one
+  and ignores the rest. Web viewers use the same per-sharer limit for screen and camera watches.
+  The screen stage shows when a request is waiting and sends it automatically when a slot opens.
+  A newer `offer` or `answer` for the same viewer and share replaces one
   still waiting in the send queue, and the queue is capped, so a flood cannot delay everyone
   else's signaling.
 - A viewer may **decline the audio m-line** in its answer (port 0). iOS always does — WebRTC's
@@ -103,9 +105,15 @@ Rules both sides follow:
 - Capture: `getDisplayMedia` with video up to 1920×1080 @ 30 (60 max) and system/tab audio when
   the browser offers it. `MediaStreamTrack.contentHint` is `detail` (text, code — keep
   resolution) or `motion` (video, games — keep frame rate), switchable while sharing.
+- If macOS reports denied or restricted permission before capture, Mutter
+  explains how to grant access in System Settings → Privacy & Security → Screen Recording and
+  restart the app. Where Electron uses the macOS system picker, macOS handles consent.
+- Windows desktop sharing requests system audio without Mutter’s own playback, so channel
+  voices stay audible to the sharer without being sent back through the share.
 - Codec preference on the web sender: H.264 › VP9 › AV1 › VP8, whatever the browser has.
 - Sender parameters: `maxBitrate` 6 Mbit/s, `maxFramerate` 30/60 by hint,
-  `degradationPreference` `balanced` / `maintain-framerate` by hint.
+  `degradationPreference` `balanced` / `maintain-framerate` by hint. The caps are applied first
+  and stay in effect if the browser rejects the degradation preference.
 - ICE servers: `stun:stun.l.google.com:19302`, plus an optional TURN server from settings for
   networks that block direct connections (corporate NAT). `bundlePolicy: max-bundle`,
   `rtcpMuxPolicy: require` — keeps the SDP small.

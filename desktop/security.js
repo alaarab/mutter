@@ -26,6 +26,12 @@ export function allowsPermission(permission, requestingURL, contentsURL, appURL,
     isAppURL(requestingURL, appURL) && isAppURL(contentsURL, appURL);
 }
 
+export function screenRecordingPermissionError(status) {
+  return status === 'denied' || status === 'restricted'
+    ? 'Allow Mutter in System Settings → Privacy & Security → Screen Recording, then restart Mutter.'
+    : null;
+}
+
 export function disableChromiumFeatures(commandLine, features = CHROMIUM_FEATURES_TO_DISABLE) {
   const alreadyDisabled = (commandLine.getSwitchValue('disable-features') ?? '').split(',').filter(Boolean);
   const combined = [...new Set([...alreadyDisabled, ...features])];

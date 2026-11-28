@@ -129,7 +129,8 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   function connectionNote(viewer) {
     const failed = viewer.state === 'failed';
     const interrupted = viewer.state === 'disconnected';
-    const heading = failed ? 'Couldn’t connect' : interrupted ? 'Connection interrupted, reconnecting…' : 'Connecting…';
+    const heading = viewer.state === 'waiting' ? 'Too many watch requests. Retrying shortly…'
+      : failed ? 'Couldn’t connect' : interrupted ? 'Connection interrupted, reconnecting…' : 'Connecting…';
     const note = el('div', { className: 'frame-note' }, el('span', { textContent: heading }));
     if (failed) {
       note.append(el('span', { className: 'sub', textContent: viewer.failure === 'hidden-addresses' ? HIDDEN_ADDRESSES_HINT : NO_CONNECTION_HINT }));

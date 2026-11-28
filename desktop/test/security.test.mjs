@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowsPermission, disableChromiumFeatures, isAppURL, isExternalURL } from '../security.js';
+import { allowsPermission, disableChromiumFeatures, isAppURL, isExternalURL, screenRecordingPermissionError } from '../security.js';
 
 const appURL = 'http://localhost:8789';
 
@@ -32,6 +32,15 @@ test('device permissions are limited to the app main frame', () => {
   assert.equal(allowsPermission('media', appURL, appURL, appURL, false), false);
   assert.equal(allowsPermission('openExternal', appURL, appURL, appURL), false);
   assert.equal(allowsPermission('clipboard-read', appURL, appURL, appURL), false);
+});
+
+test('blocked macOS screen capture explains how to grant permission and restart', () => {
+  for (const status of ['denied', 'restricted']) {
+    assert.match(screenRecordingPermissionError(status), /System Settings.*Privacy & Security.*Screen Recording.*restart Mutter/);
+  }
+  for (const status of ['not-determined', 'granted', 'unknown']) {
+    assert.equal(screenRecordingPermissionError(status), null, status);
+  }
 });
 
 function recordingCommandLine(initialSwitches = {}) {

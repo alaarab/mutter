@@ -1,8 +1,8 @@
-import { app, BrowserWindow, Menu, session, desktopCapturer, shell, ipcMain, nativeImage, dialog, safeStorage } from 'electron';
+import { app, BrowserWindow, Menu, session, desktopCapturer, shell, ipcMain, nativeImage, dialog, safeStorage, systemPreferences } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { allowsPermission, disableChromiumFeatures, isAppURL, isExternalURL } from './security.js';
+import { allowsPermission, disableChromiumFeatures, isAppURL, isExternalURL, screenRecordingPermissionError } from './security.js';
 import { CredentialVault } from './credentials.js';
 import { contextMenuItems } from './context-menu.js';
 
@@ -73,6 +73,10 @@ function installScreenPicker(url) {
   session.defaultSession.setDisplayMediaRequestHandler(
     async (request, callback) => {
       if (!mainWindow || request.frame !== mainWindow.webContents.mainFrame || !isAppURL(request.frame?.url, url)) {
+        callback(null);
+        return;
+      }
+      if (process.platform === 'darwin' && screenRecordingPermissionError(systemPreferences.getMediaAccessStatus('screen'))) {
         callback(null);
         return;
       }
@@ -330,7 +334,7 @@ app.whenReady().then(async () => {
   });
   const validateSender = event => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame || !isAppURL(event.senderFrame.url, url)) {
-      throw new Error('Invalid credential request');
+      throw new Error('Invalid request from outside the Mutter app frame');
     }
   };
   ipcMain.handle('mutter:credentials:read', event => {
@@ -341,6 +345,12 @@ app.whenReady().then(async () => {
     validateSender(event);
     vault.write(value);
   });
+  if (process.platform === 'darwin') {
+    ipcMain.handle('mutter:screen:permission-error', event => {
+      validateSender(event);
+      return screenRecordingPermissionError(systemPreferences.getMediaAccessStatus('screen'));
+    });
+  }
   installScreenPicker(url);
   mainWindow = createMainWindow(url);
   await mainWindow.loadURL(url);

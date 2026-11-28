@@ -102,10 +102,29 @@ try {
     }
   });
 
-  await step('sharer can switch content hint while live', async () => {
+  await step('a rejected degradation preference leaves the new encoding caps in effect', async () => {
     await alpha.eval(`window.previewBefore = document.querySelector('#stage video.preview')`);
-    await alpha.eval(`mutter.share.setContentHint('detail')`);
-    await sleep(300);
+    await alpha.eval(`(() => {
+      const peer = [...mutter.share.sharing.peers.values()][0];
+      const sender = peer.getSenders().find(sender => sender.track?.kind === 'video');
+      sender.setParameters = function (parameters) {
+        if ('degradationPreference' in parameters) {
+          return Promise.reject(new DOMException('degradation preference is unsupported', 'NotSupportedError'));
+        }
+        return RTCRtpSender.prototype.setParameters.call(this, parameters);
+      };
+      mutter.share.setContentHint('detail');
+    })()`);
+    await alpha.waitFor(`mutter.client.log.some(entry => entry.message.includes('degradation preference is unsupported'))`);
+    const encoding = await alpha.eval(`(() => {
+      const peer = [...mutter.share.sharing.peers.values()][0];
+      const sender = peer.getSenders().find(sender => sender.track?.kind === 'video');
+      delete sender.setParameters;
+      return sender.getParameters().encodings[0];
+    })()`);
+    if (encoding.maxBitrate !== 6_000_000 || encoding.maxFramerate !== 30) {
+      throw new Error(`encoding caps were lost after the rejection: ${JSON.stringify(encoding)}`);
+    }
     if ((await bravo.eval(`mutter.share.watching?.state`)) !== 'connected') {
       throw new Error('connection dropped');
     }
@@ -232,10 +251,42 @@ try {
     }
   });
 
-  await step('a newcomer to the channel is announced to immediately', async () => {
+  await step('a newcomer gets the announcement and a fifth rapid watch waits, then connects', async () => {
     const charlie = await openViewer('Charlie');
-    await charlie.waitFor('mutter.share.available.size === 1', { timeout: 4000 });
-    await charlie.eval('mutter.client.disconnect()');
+    try {
+      await charlie.waitFor('mutter.share.available.size === 1', { timeout: 4000 });
+      await charlie.eval(`(async () => {
+        const { DATA_ID, SignalAssembler } = await import('/src/rtcsignal.js');
+        const assembler = new SignalAssembler();
+        const sender = [...mutter.share.available.keys()][0];
+        const sendPlugin = mutter.client.sendPlugin.bind(mutter.client);
+        window.sentWatches = 0;
+        mutter.client.sendPlugin = (receivers, dataId, data) => {
+          if (dataId === DATA_ID) {
+            assembler.push(0, data).then(message => {
+              if (message?.t === 'watch') window.sentWatches++;
+            });
+          }
+          return sendPlugin(receivers, dataId, data);
+        };
+        for (let i = 0; i < 4; i++) {
+          mutter.share.watch(sender);
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (window.sentWatches !== i + 1) throw new Error('watch burst did not reach the wire');
+          mutter.share.unwatch();
+        }
+      })()`);
+      await charlie.click('.offer .watch');
+      await charlie.waitFor(
+        `document.querySelector('.frame-note')?.textContent.includes('Retrying shortly') && sentWatches === 4`,
+        { timeout: 1500, label: 'fifth watch waits with a visible retry note' }
+      );
+      await charlie.waitFor(`sentWatches === 5 && mutter.share.watching?.state === 'connected'`, {
+        timeout: 15_000, label: 'queued watch reaches the sharer and connects automatically',
+      });
+    } finally {
+      await charlie.eval('mutter.client.disconnect()');
+    }
     await alpha.waitFor('mutter.client.users.size === 2');
   });
 
