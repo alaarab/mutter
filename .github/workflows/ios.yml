@@ -140,9 +140,9 @@ jobs:
             }
           '
           ls screen-tour
-          screenshot_count=$(ls screen-tour/*.png 2>/dev/null | wc -l)
+          screenshot_count=$(ls screen-tour/[0-9][0-9]-*.png 2>/dev/null | wc -l)
           if [ "$screenshot_count" -lt 19 ]; then
-            echo "Expected at least 19 screenshots from the tour, found $screenshot_count"
+            echo "Expected at least 19 numbered screenshots from the tour, found $screenshot_count"
             exit 1
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

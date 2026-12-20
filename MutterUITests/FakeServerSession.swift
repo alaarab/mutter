@@ -71,7 +71,7 @@ extension XCTestCase {
         let screenshotTimeoutTolerance = XCTExpectedFailure.Options()
         screenshotTimeoutTolerance.isStrict = false
         screenshotTimeoutTolerance.issueMatcher = { issue in
-            issue.compactDescription.localizedCaseInsensitiveContains("screenshot")
+            issue.compactDescription.localizedCaseInsensitiveContains("Timed out while requesting screenshot")
         }
         let screenshot = XCTExpectFailure("The CI simulator sometimes times out taking a screenshot", options: screenshotTimeoutTolerance) {
             app.screenshot()
