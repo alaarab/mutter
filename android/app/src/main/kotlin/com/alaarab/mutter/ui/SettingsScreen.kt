@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -58,29 +59,15 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
-    val defaultUsername = remember { TextFieldState(settings.defaultUsername) }
-    val stun = remember { TextFieldState(settings.stun) }
-    val turn = remember { TextFieldState(settings.turn) }
-    val turnUser = remember { TextFieldState(settings.turnUser) }
-    val turnPassword = remember { TextFieldState(settings.turnPassword) }
+    fun save(change: Settings.() -> Settings) = app.store.updateSettings(change)
 
-    fun withFields(value: Settings) =
-        value.copy(
-            defaultUsername = defaultUsername.text.toString(),
-            stun = stun.text.toString(),
-            turn = turn.text.toString(),
-            turnUser = turnUser.text.toString(),
-            turnPassword = turnPassword.text.toString(),
-        )
-
-    fun save(value: Settings) {
-        app.store.saveSettings(withFields(value))
-    }
-
-    // Settings autosave. Flush the last edit even if the sheet closes before recomposition.
-    val edited = withFields(settings)
-    if (edited != settings) SideEffect { app.store.updateSettings(::withFields) }
-    DisposableEffect(app) { onDispose { app.store.updateSettings(::withFields) } }
+    val defaultUsername =
+        rememberSettingField(settings.defaultUsername) { save { copy(defaultUsername = it) } }
+    val stun = rememberSettingField(settings.stun) { save { copy(stun = it) } }
+    val turn = rememberSettingField(settings.turn) { save { copy(turn = it) } }
+    val turnUser = rememberSettingField(settings.turnUser) { save { copy(turnUser = it) } }
+    val turnPassword =
+        rememberSettingField(settings.turnPassword) { save { copy(turnPassword = it) } }
 
     // The sheet's content view can compose before it is attached to the dialog.
     // Read the owner from its window so recreation still registers the handler.
@@ -176,7 +163,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             ),
                                             settings.appearance,
                                         ) {
-                                            save(settings.copy(appearance = it))
+                                            save { copy(appearance = it) }
                                         }
                                         Spacer(Modifier.height(12.dp))
                                         SectionDivider()
@@ -184,7 +171,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                 }
                                 items(themeRows.size) { index ->
                                     ThemeRow(themeRows[index], columns, settings) {
-                                        save(settings.copy(theme = it))
+                                        save { copy(theme = it) }
                                     }
                                 }
                                 item {
@@ -214,13 +201,13 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                         ToggleRow(
                                             "Hide empty channels",
                                             settings.hideEmpty,
-                                            { save(settings.copy(hideEmpty = it)) },
+                                            { save { copy(hideEmpty = it) } },
                                         )
                                         SectionDivider()
                                         ToggleRow(
                                             "Keep screen awake while connected",
                                             settings.keepAwake,
-                                            { save(settings.copy(keepAwake = it)) },
+                                            { save { copy(keepAwake = it) } },
                                         )
                                     }
                                 }
@@ -300,7 +287,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             mode ->
                                             if (index > 0) SectionDivider()
                                             VoiceModeRow(mode, settings.voiceMode == mode) {
-                                                save(settings.copy(voiceMode = mode))
+                                                save { copy(voiceMode = mode) }
                                             }
                                         }
                                     }
@@ -312,16 +299,16 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                                 "Voice activation threshold",
                                                 style = MaterialTheme.typography.titleSmall,
                                             )
-                                            var threshold by
+                                            var pendingThreshold by
                                                 remember(settings.threshold) {
                                                     mutableFloatStateOf(settings.threshold)
                                                 }
                                             AppSlider(
-                                                threshold,
-                                                { threshold = it },
+                                                pendingThreshold,
+                                                { pendingThreshold = it },
                                                 valueRange = 0.005f..0.15f,
                                                 onValueChangeFinished = {
-                                                    save(settings.copy(threshold = threshold))
+                                                    save { copy(threshold = pendingThreshold) }
                                                 },
                                             )
                                             Hint(
@@ -336,7 +323,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             "Echo cancellation",
                                             settings.echoCancellation,
                                             {
-                                                save(settings.copy(echoCancellation = it))
+                                                save { copy(echoCancellation = it) }
                                                 if (app.client.state.value.connected)
                                                     app.audio.restart()
                                             },
@@ -346,7 +333,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             "Noise suppression",
                                             settings.noiseSuppression,
                                             {
-                                                save(settings.copy(noiseSuppression = it))
+                                                save { copy(noiseSuppression = it) }
                                                 if (app.client.state.value.connected)
                                                     app.audio.restart()
                                             },
@@ -356,7 +343,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             "Automatic gain",
                                             settings.autoGain,
                                             {
-                                                save(settings.copy(autoGain = it))
+                                                save { copy(autoGain = it) }
                                                 if (app.client.state.value.connected)
                                                     app.audio.restart()
                                             },
@@ -371,7 +358,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                         },
                                         settings.bitrate.toString(),
                                     ) {
-                                        save(settings.copy(bitrate = it.toInt()))
+                                        save { copy(bitrate = it.toInt()) }
                                     }
                                     Hint("Higher quality uses more bandwidth.")
                                 }
@@ -382,7 +369,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             "Speakerphone",
                                             settings.speaker,
                                             {
-                                                save(settings.copy(speaker = it))
+                                                save { copy(speaker = it) }
                                                 app.audio.route()
                                             },
                                             "Headsets take priority when speakerphone is off.",
@@ -443,6 +430,30 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
             }
         }
     }
+}
+
+@Composable
+private fun rememberSettingField(value: String, onEdit: (String) -> Unit): TextFieldState {
+    // Keep both copies in memory only, including the TURN password.
+    val state = remember { TextFieldState(value) }
+    var lastFromStore by remember { mutableStateOf(value) }
+    val write by rememberUpdatedState(onEdit)
+
+    LaunchedEffect(value) {
+        if (shouldApplySetting(state.text.toString(), lastFromStore, value)) {
+            state.setTextAndPlaceCursorAtEnd(value)
+            lastFromStore = value
+        }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() to lastFromStore }.collect { (text, previous) ->
+            if (text != previous) {
+                lastFromStore = text
+                write(text)
+            }
+        }
+    }
+    return state
 }
 
 private fun voiceModeLabel(mode: String) =
