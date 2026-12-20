@@ -23,10 +23,10 @@ class CryptStateTest {
         assertArrayEquals(hex("9DB0CDF880F73E3E10D4EB3217766688"), tag)
     }
 
-    private fun pair(): Pair<CryptState, CryptState> {
+    private fun pair(clientNonce: ByteArray = key): Pair<CryptState, CryptState> {
         val other = key.reversedArray()
-        return CryptState().apply { setKey(key, key, other) } to
-            CryptState().apply { setKey(key, other, key) }
+        return CryptState().apply { setKey(key, clientNonce, other) } to
+            CryptState().apply { setKey(key, other, clientNonce) }
     }
 
     @Test
@@ -61,6 +61,19 @@ class CryptStateTest {
         assertNull(receiver.decrypt(packets[2]))
         assertArrayEquals(byteArrayOf(4), receiver.decrypt(packets[4]))
         assertEquals(2L, receiver.late)
+        assertEquals(0L, receiver.lost)
+    }
+
+    @Test
+    fun latePacketWithZeroSecondNonceByteDecryptsOnlyOnce() {
+        val (sender, receiver) = pair(clientNonce = ByteArray(16))
+        val firstPacket = sender.encrypt(byteArrayOf(1))
+        val secondPacket = sender.encrypt(byteArrayOf(2))
+
+        assertArrayEquals(byteArrayOf(2), receiver.decrypt(secondPacket))
+        assertArrayEquals(byteArrayOf(1), receiver.decrypt(firstPacket))
+        assertNull(receiver.decrypt(firstPacket))
+        assertEquals(1L, receiver.late)
         assertEquals(0L, receiver.lost)
     }
 
