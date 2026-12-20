@@ -2518,7 +2518,7 @@ body[data-members="off"] #members {
   overflow-y: auto;
 }
 
-.stage .screens + .offers {
+.stage .screens ~ .offers {
   flex: none;
   max-height: 40%;
 }

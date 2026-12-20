@@ -192,6 +192,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       return [];
     }
     const button = iconButton('volume', '', () => {
+      tile.mutedByUser = true;
       tile.muted = !tile.muted;
       tile.video.muted = tile.muted;
       showAudioState(button, tile, name);
@@ -201,7 +202,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   }
 
   function hasLiveAudio(viewer) {
-    return !!viewer && viewer.state !== 'failed' && viewer.stream.getAudioTracks().some((track) => track.readyState === 'live');
+    return !!viewer && viewer.state === 'connected' && viewer.stream.getAudioTracks().some((track) => track.readyState === 'live');
   }
 
   function anotherStreamIsAudible(tile) {
@@ -215,13 +216,14 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     if (tile.video.srcObject !== viewer.stream) {
       tile.video.srcObject = viewer.stream;
     }
-    const name = nameOf(sender);
-    tile.name = name;
-    const hadAudio = !!tile.hasAudio;
+    tile.name = client.users.has(sender) ? nameOf(sender) : tile.name ?? nameOf(sender);
+    const name = tile.name;
     tile.hasAudio = hasLiveAudio(viewer);
-    if (tile.hasAudio && !hadAudio && !tile.audioDecided) {
-      tile.audioDecided = true;
-      tile.muted = anotherStreamIsAudible(tile);
+    if (tile.hasAudio && tile.audioDecidedFor !== viewer) {
+      tile.audioDecidedFor = viewer;
+      if (!tile.mutedByUser) {
+        tile.muted = anotherStreamIsAudible(tile);
+      }
     }
     tile.video.muted = !!tile.muted;
     tile.stats = el('span', { className: 'stats' });
@@ -230,7 +232,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       el(
         'div',
         { className: 'stage-bar' },
-        titleBlock(name, share.available.get(sender)?.title ?? ''),
+        titleBlock(tile.name, share.available.get(sender)?.title ?? ''),
         tile.stats,
         el('span', { className: 'spacer' }),
         ...audioButton(tile, name),

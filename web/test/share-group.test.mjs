@@ -201,6 +201,23 @@ try {
     }
   });
 
+  await step('closing the last watch moves your own share back to the stage and it keeps playing', async () => {
+    const { page } = pages[0];
+    await page.eval(`window.ownPreview = document.querySelector('#stage .screen-tile.own video')`);
+    await page.eval(`mutter.share.unwatch()`);
+    await page.waitFor(`mutter.share.watches.size === 0 && !!document.querySelector('#stage .screens .screen-tile.own:not(.docked)')`, { label: 'own tile back in the grid' });
+    const framesBefore = await page.eval('window.ownPreview.getVideoPlaybackQuality().totalVideoFrames');
+    await sleep(1000);
+    const preview = await page.eval(`({
+      same: document.querySelector('#stage .screen-tile.own video') === window.ownPreview,
+      paused: window.ownPreview.paused,
+      frames: window.ownPreview.getVideoPlaybackQuality().totalVideoFrames,
+    })`);
+    if (!preview.same || preview.paused || preview.frames <= framesBefore) {
+      throw new Error(`own preview after undocking: ${JSON.stringify({ ...preview, framesBefore })}`);
+    }
+  });
+
   check(rateLimited.length === 0, `the server rate-limited or rejected nothing (${rateLimited.length} drops)`);
   checkNoPageErrors(pages.map(({ name, page }) => [name, page]));
 } catch (error) {
