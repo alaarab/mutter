@@ -129,7 +129,8 @@ jobs:
             const manifest = JSON.parse(fs.readFileSync("screen-tour-raw/manifest.json", "utf8"));
             for (const test of manifest) {
               for (const attachment of test.attachments) {
-                const readable = attachment.suggestedHumanReadableName.replace(/_\d+_[0-9A-Fa-f-]+(\.\w+)$/, "$1");
+                if (!attachment.exportedFileName.endsWith(".png")) continue;
+                const readable = attachment.suggestedHumanReadableName.replace(/_\d+_[0-9A-Fa-f-]+(\.\w+)$/, "$1").replace(/[^\w.-]/g, "-");
                 fs.copyFileSync(`screen-tour-raw/${attachment.exportedFileName}`, `screen-tour/${readable}`);
               }
             }
