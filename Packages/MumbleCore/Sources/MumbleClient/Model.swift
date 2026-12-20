@@ -136,6 +136,8 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     /// Set on your own messages only.
     public var delivery: MessageDelivery?
     public var recipientArrivalNumber: Int?
+    public var senderArrivalNumber: Int?
+    public var serverNumber: Int?
 
     public init(senderSession: UInt32?, senderName: String, html: String, scope: MessageScope, isOwn: Bool = false) {
         self.senderSession = senderSession

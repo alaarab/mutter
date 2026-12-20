@@ -80,6 +80,7 @@ public final class MumbleClient {
     private var talkers: [UInt32: Date] = [:]
     private var users: [UInt32: User] = [:]
     private var connectionNumber = 0
+    private var serverNumber = 0
     private var nextUserArrivalNumber = 0
     private var channels: [UInt32: Channel] = [:]
 
@@ -92,6 +93,7 @@ public final class MumbleClient {
         queue.async {
             self.teardown(keepState: false)
             self.sessionGeneration += 1
+            self.serverNumber += 1
             self.endpoint = endpoint
             self.options = options
             self.intentionalDisconnect = false
@@ -652,7 +654,8 @@ public final class MumbleClient {
         } else {
             scope = .system
         }
-        let message = ChatMessage(senderSession: text.actor, senderName: senderName, html: text.message, scope: scope)
+        var message = ChatMessage(senderSession: text.actor, senderName: senderName, html: text.message, scope: scope)
+        message.senderArrivalNumber = text.actor.flatMap { users[$0]?.arrivalNumber }
         guard let prepare = prepareMessageForDisplay else {
             publish(message)
             return
@@ -1006,6 +1009,7 @@ public final class MumbleClient {
         guard message.delivery?.canRetry == true, session.isConnected,
               let index = session.removeMessage(id: message.id) else { return }
         queue.async {
+            guard message.serverNumber == self.serverNumber else { return }
             let outcome = self.postText(html: message.html, to: message.scope, recipientArrivalNumber: message.recipientArrivalNumber)
             guard outcome != .posted else { return }
             self.ui { session in
@@ -1035,14 +1039,16 @@ public final class MumbleClient {
         if let expectedConnectionNumber, expectedConnectionNumber != connectionNumber { return .destinationChanged }
         var deliveredRecipientArrivalNumber: Int?
         if case .user(let recipientSession) = scope {
-            guard let recipient = users[recipientSession] else { return .destinationChanged }
-            if let recipientArrivalNumber, recipientArrivalNumber != recipient.arrivalNumber { return .destinationChanged }
+            guard let recipientArrivalNumber, let recipient = users[recipientSession],
+                  recipient.arrivalNumber == recipientArrivalNumber else { return .destinationChanged }
             deliveredRecipientArrivalNumber = recipient.arrivalNumber
         }
         let myName = mySession.flatMap { users[$0]?.name } ?? "Me"
         var message = ChatMessage(senderSession: mySession, senderName: myName, html: html, scope: scope, isOwn: true)
         message.delivery = .sending
         message.recipientArrivalNumber = deliveredRecipientArrivalNumber
+        message.senderArrivalNumber = mySession.flatMap { users[$0]?.arrivalNumber }
+        message.serverNumber = serverNumber
         let id = message.id
         ui { $0.appendMessage(message) }
         send(text) { [weak self] in
@@ -1059,7 +1065,7 @@ public final class MumbleClient {
         let ping = makePing()
         undeliveredTexts.append((id, ping.timestamp ?? 0))
         send(ping)
-        return true
+        return .posted
     }
 
     public func createChannel(name: String, parent: UInt32, temporary: Bool, description: String? = nil) {

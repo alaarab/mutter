@@ -5,7 +5,7 @@ import MumbleClient
 
 struct ChatView: View {
     @Environment(AppModel.self) private var model
-    var onUser: (UInt32) -> Void
+    var onUser: (UInt32, Int?) -> Void
 
     private var draft: String {
         get { model.chatDraft }
@@ -162,8 +162,8 @@ struct ChatView: View {
             Task { await loadPhoto(item) }
         }
         .sheet(item: $pendingPhoto) { photo in
-            PhotoConfirmSheet(image: photo.image, destination: scopeTitle) {
-                Task { await sendPhoto(photo.image) }
+            PhotoConfirmSheet(image: photo.image, destination: photo.destinationTitle) {
+                Task { await sendPhoto(photo) }
             }
         }
     }
@@ -178,32 +178,40 @@ struct ChatView: View {
             imageError = "Couldn't read that photo."
             return
         }
-        imageError = nil
-        pendingPhoto = PendingPhoto(image: image)
-    }
-
-    private func sendPhoto(_ image: UIImage) async {
-        sendingImage = true
-        defer { sendingImage = false }
-        let limit = Int(session.serverInfo.imageMessageLength ?? UInt32(ImageMessageEncoder.defaultLimit))
         guard !directRecipientLeft else {
             imageError = Self.photoRecipientLeftMessage
             return
         }
-        let target = scope
-        let targetRecipientArrivalNumber = directRecipientArrivalNumber(for: target)
-        let targetConnectionNumber = session.connectionNumber
+        imageError = nil
+        pendingPhoto = PendingPhoto(
+            image: image,
+            destination: scope,
+            destinationTitle: scopeTitle,
+            recipientArrivalNumber: directRecipientArrivalNumber(for: scope),
+            connectionNumber: session.connectionNumber
+        )
+    }
+
+    private func sendPhoto(_ photo: PendingPhoto) async {
+        sendingImage = true
+        defer { sendingImage = false }
+        guard isStillDeliverable(photo.destination, recipientArrivalNumber: photo.recipientArrivalNumber, connectionNumber: photo.connectionNumber) else {
+            imageError = Self.photoRecipientLeftMessage
+            return
+        }
+        let limit = Int(session.serverInfo.imageMessageLength ?? UInt32(ImageMessageEncoder.defaultLimit))
+        let image = photo.image
         let html = await Task.detached(priority: .userInitiated) { ImageMessageEncoder.html(for: image, limit: limit) }.value
         guard let html else {
             imageError = "That photo is too large for this server, even after shrinking it."
             return
         }
-        guard isStillDeliverable(target, recipientArrivalNumber: targetRecipientArrivalNumber, connectionNumber: targetConnectionNumber) else {
+        guard isStillDeliverable(photo.destination, recipientArrivalNumber: photo.recipientArrivalNumber, connectionNumber: photo.connectionNumber) else {
             imageError = Self.photoRecipientLeftMessage
             return
         }
         imageError = nil
-        model.client.sendText(html: html, to: target, recipientArrivalNumber: targetRecipientArrivalNumber, connectionNumber: targetConnectionNumber)
+        model.client.sendText(html: html, to: photo.destination, recipientArrivalNumber: photo.recipientArrivalNumber, connectionNumber: photo.connectionNumber)
     }
 
     private func directRecipientArrivalNumber(for target: MessageScope) -> Int? {
@@ -404,6 +412,10 @@ struct NewMessagesButton: View {
 struct PendingPhoto: Identifiable {
     let id = UUID()
     let image: UIImage
+    let destination: MessageScope
+    let destinationTitle: String
+    let recipientArrivalNumber: Int?
+    let connectionNumber: Int
 }
 
 struct PhotoConfirmSheet: View {
@@ -456,7 +468,7 @@ struct MessageRow: View {
     /// The same person's previous message, close enough in time that this
     /// one joins its group: no avatar or name, a tighter gap.
     var continuesGroup = false
-    var onUser: (UInt32) -> Void
+    var onUser: (UInt32, Int?) -> Void
     @State private var viewedImage: ViewedImage?
 
     private static let bubbleWidth: CGFloat = 300
@@ -511,7 +523,7 @@ struct MessageRow: View {
                         if continuesGroup {
                             Color.clear.frame(width: 30, height: 1)
                         } else {
-                            Button { if let sender = message.senderSession { onUser(sender) } } label: {
+                            Button { if let sender = message.senderSession { onUser(sender, message.senderArrivalNumber) } } label: {
                                 Avatar(name: message.senderName, texture: model.session.users[message.senderSession ?? 0]?.texture, size: 30)
                             }
                             .buttonStyle(.plain)

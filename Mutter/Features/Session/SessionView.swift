@@ -62,7 +62,7 @@ struct SessionView: View {
         }
         .animation(ThemeMotion.animation(DesignMotion.panel), value: model.toast)
         .animation(ThemeMotion.animation(DesignMotion.panel), value: session.state)
-        .sheet(item: $userSheet) { id in UserSheet(sessionID: id.id) }
+        .sheet(item: $userSheet) { id in UserSheet(sessionID: id.id, expectedArrivalNumber: id.arrivalNumber) }
         .sheet(item: $channelSheet) { id in ChannelSheet(channelID: id.id) }
         .fullScreenCover(isPresented: Binding(
             get: { model.screenShare.watching != nil },
@@ -157,11 +157,11 @@ struct SessionView: View {
             switch tab {
             case .channels:
                 ChannelTreeView(
-                    onUser: { userSheet = SheetID(id: $0.session) },
+                    onUser: { userSheet = SheetID(id: $0.session, arrivalNumber: $0.arrivalNumber) },
                     onChannel: { channelSheet = SheetID(id: $0.id) }
                 )
             case .chat:
-                ChatView(onUser: { userSheet = SheetID(id: $0) })
+                ChatView(onUser: { sender, arrivalNumber in userSheet = SheetID(id: sender, arrivalNumber: arrivalNumber) })
             case .server:
                 ServerInfoView()
             }
@@ -208,4 +208,5 @@ struct SessionView: View {
 
 struct SheetID: Identifiable, Hashable {
     let id: UInt32
+    var arrivalNumber: Int?
 }
