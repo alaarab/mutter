@@ -6,7 +6,7 @@ import MumbleProtocol
 import MumbleClient
 
 struct TrustPrompt: Identifiable {
-    let id = UUID()
+    let id: UUID
     let question: CertificateTrustQuestion
     let respond: (Bool) -> Void
 }
@@ -74,8 +74,12 @@ final class AppModel {
                         continuation.resume(returning: false)
                         return
                     }
-                    self.trustPrompt = TrustPrompt(question: question) { ok in
-                        self.trustPrompt = nil
+                    let promptID = UUID()
+                    var hasAnswered = false
+                    self.trustPrompt = TrustPrompt(id: promptID, question: question) { ok in
+                        guard !hasAnswered else { return }
+                        hasAnswered = true
+                        if self.trustPrompt?.id == promptID { self.trustPrompt = nil }
                         continuation.resume(returning: ok)
                     }
                 }

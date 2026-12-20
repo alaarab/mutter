@@ -150,6 +150,18 @@ final class ScreenTourTests: XCTestCase {
 
     private func leaveStalledSession() {
         dismissUnsignedBuildStorageAlert()
+        if app.buttons["Trust & connect"].exists {
+            let declineTrustButton = app.buttons["Cancel"].firstMatch
+            if declineTrustButton.exists && declineTrustButton.isHittable {
+                declineTrustButton.tap()
+                settle(seconds: 2)
+            }
+        }
+        let connectionAlertButton = app.alerts.buttons["OK"].firstMatch
+        if connectionAlertButton.exists && connectionAlertButton.isHittable {
+            connectionAlertButton.tap()
+            settle()
+        }
         let leaveButton = app.buttons["Leave"].firstMatch
         let backButton = app.buttons["Back to servers"].firstMatch
         if leaveButton.exists && leaveButton.isHittable {
@@ -158,6 +170,9 @@ final class ScreenTourTests: XCTestCase {
             backButton.tap()
         }
         settle(seconds: 2)
+        if !app.navigationBars["Mutter"].waitForExistence(timeout: 10) {
+            print("screen tour: home screen not reachable after leaving, \(connectionStatusSummary())")
+        }
     }
 
     private func waitForConnectedSession(seconds: TimeInterval) -> Bool {
