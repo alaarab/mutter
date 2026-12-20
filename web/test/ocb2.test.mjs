@@ -53,7 +53,7 @@ function makePair(key, clientNonce, serverNonce) {
 
 {
   const key = new Uint8Array(16).fill(7);
-  const { client: sender, server: receiver } = makePair(key, new Uint8Array(16).fill(1), new Uint8Array(16).fill(2));
+  const { client: sender, server: receiver } = makePair(key, new Uint8Array(16), new Uint8Array(16).fill(2));
   const packets = Array.from({ length: 6 }, (_, i) => sender.encrypt(Uint8Array.from([i, i, i])));
   assert.deepEqual(Array.from(receiver.decrypt(packets[0])), [0, 0, 0]);
   assert.ok(receiver.decrypt(packets[1]));
