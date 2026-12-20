@@ -993,7 +993,7 @@ function renderTalkers(box = $('talkers')) {
     stack.append(avatar(user.name, 'xs'));
   }
   const names = talking.map((user) => (user.session === client.me ? 'you' : user.name)).join(', ');
-  box.append(stack, el('span', { textContent: names }));
+  box.append(stack, el('span', { className: 'names', textContent: names }));
 }
 
 function refreshMe() {

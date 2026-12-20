@@ -2212,9 +2212,10 @@ body[data-members="off"] #members {
 }
 
 .room-tile .avatar {
-  width: clamp(56px, 36cqi, 96px);
-  height: clamp(56px, 36cqi, 96px);
-  font-size: clamp(22px, 13cqi, 36px);
+  width: clamp(64px, 40cqi, 112px);
+  height: clamp(64px, 40cqi, 112px);
+  font-size: clamp(24px, 14cqi, 40px);
+  font-weight: 600;
 }
 
 .room-tile .avatar.speaking {
@@ -2477,11 +2478,31 @@ body[data-members="off"] #members {
   aspect-ratio: 16 / 9;
 }
 
+@container screens (aspect-ratio < 1.4) {
+  .stage .screens[data-count="2"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stage .screens[data-count="2"] .screen-tile {
+    justify-self: center;
+    width: min(100%, calc(max(88px, calc(50cqh - 54px)) * 16 / 9));
+  }
+
+  .stage .screens[data-count="2"] .frame {
+    max-height: max(88px, calc(50cqh - 54px));
+  }
+}
+
 .stage .screens:not(.spotlight):not([data-count="1"]):not([data-count="2"]):not([data-count="3"]) .frame {
   max-height: max(88px, calc(50cqh - 54px));
 }
 
 @container screens (width < 728px) {
+  .stage .screens[data-count="2"] .screen-tile {
+    justify-self: center;
+    width: min(100%, calc(max(88px, calc(50cqh - 54px)) * 16 / 9));
+  }
+
   .stage .screens[data-count="2"] .frame {
     max-height: max(88px, calc(50cqh - 54px));
   }
@@ -2756,8 +2777,21 @@ body[data-members="off"] #members {
   background: var(--hover);
 }
 
+.offers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+}
+
+.offers-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .offers .watch-all {
-  align-self: flex-start;
   height: 40px;
   padding: 0 18px;
   border-radius: var(--r8);
@@ -3650,5 +3684,36 @@ body[data-members="off"] #members {
 
   .offers .watch-all {
     height: 44px;
+  }
+}
+
+@media not (pointer: coarse) {
+  .stage .screens.spotlight .screen-tile:not(.spotlit) .stage-bar {
+    height: 34px;
+  }
+
+  .stage .screens.spotlight .screen-tile:not(.spotlit) .stage-bar .icon {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+@media (pointer: coarse) {
+  .stage .stage-bar button.ghost,
+  .stage .frame-note button.ghost,
+  .stage .stage-bar .segmented button {
+    min-height: 44px;
+    padding-inline: 16px;
+  }
+
+  .voice-strip .icon {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (max-width: 420px) {
+  .voice-strip .talkers .names {
+    display: none;
   }
 }

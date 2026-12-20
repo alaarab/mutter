@@ -386,7 +386,11 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const list = el('div', { className: 'offers' });
     if (offers.length > 1) {
       list.append(
-        el('button', {
+        el(
+          'div',
+          { className: 'offers-head' },
+          el('span', { className: 'offers-title', textContent: `${offers.length} screens available` }),
+          el('button', {
           type: 'button',
           className: 'watch-all',
           textContent: offers.length === 2 ? 'Watch both' : `Watch all ${offers.length}`,
@@ -394,7 +398,8 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
             share.watchAll();
             showTab('screen');
           },
-        })
+          })
+        )
       );
     }
     for (const [sender, offer] of offers) {
