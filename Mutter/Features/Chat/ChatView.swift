@@ -368,7 +368,7 @@ struct ChatView: View {
         let previous = session.messages[index - 1], message = session.messages[index]
         return !previous.isSystem && !message.isSystem && previous.isOwn == message.isOwn
             && previous.senderSession == message.senderSession && previous.senderArrivalNumber == message.senderArrivalNumber
-            && previous.scope == message.scope
+            && previous.scope == message.scope && previous.recipientArrivalNumber == message.recipientArrivalNumber
             && message.date.timeIntervalSince(previous.date) < Self.groupWindow
             && Calendar.current.isDate(previous.date, inSameDayAs: message.date)
     }
