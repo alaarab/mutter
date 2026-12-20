@@ -81,7 +81,11 @@ struct RootView: View {
             presentedTrustPrompt = nil
             return
         }
-        guard presentedTrustPrompt?.id != pendingPrompt.id, !hasStorageError, !isTrustSheetOnScreen else { return }
+        if let shownPrompt = presentedTrustPrompt, shownPrompt.id != pendingPrompt.id {
+            presentedTrustPrompt = nil
+            return
+        }
+        guard presentedTrustPrompt == nil, !hasStorageError, !isTrustSheetOnScreen else { return }
         trustPresentationTask = Task {
             try? await Task.sleep(for: Self.modalHandoffDelay)
             guard !Task.isCancelled, !hasStorageError, !isTrustSheetOnScreen, model.trustPrompt?.id == pendingPrompt.id else { return }
