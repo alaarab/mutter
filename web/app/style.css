@@ -1831,9 +1831,6 @@ body[data-tab="screen"] #stage {
   margin-top: 0;
 }
 
-.row.system .body {
-  flex: 0 1 auto;
-}
 
 .row.system .gutter {
   color: var(--muted);
@@ -1851,6 +1848,8 @@ body[data-tab="screen"] #stage {
 }
 
 .row.system time {
+  flex: none;
+  white-space: nowrap;
   font-size: 11px;
   color: var(--muted);
   margin-left: 8px;
@@ -2507,6 +2506,7 @@ body[data-members="off"] #members {
 }
 
 .stage .screens.spotlight .screen-tile.spotlit {
+  order: -1;
   flex: 1 1 100%;
   height: max(240px, calc(100% - 160px));
 }

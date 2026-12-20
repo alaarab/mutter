@@ -68,6 +68,7 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
 
   function makeTile(user) {
     const picture = avatar(user.name, 'xl');
+    picture.style.removeProperty('background');
     const name = el('span', { className: 'room-name' }, el('span', { className: 'glyph' }), el('span', { className: 'text' }));
     const live = el('span', { className: 'room-live', textContent: 'LIVE', hidden: true });
     const tile = el('button', { type: 'button', className: 'room-tile' }, picture, live, name);

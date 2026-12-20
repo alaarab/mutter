@@ -515,13 +515,14 @@ export class ScreenShare extends EventTarget {
     this.#emit('state');
   }
 
-  async watch(sender) {
+  async watch(sender, { restart = false } = {}) {
     const offer = this.available.get(sender);
     if (!offer) {
       return;
     }
     const current = this.watches.get(sender);
-    if (current?.id === offer.id && !ENDED_CONNECTION_STATES.has(current.state)) {
+    const restartable = restart && current?.state !== 'connected';
+    if (current?.id === offer.id && !ENDED_CONNECTION_STATES.has(current.state) && !restartable) {
       return;
     }
     this.#endWatch(sender);
