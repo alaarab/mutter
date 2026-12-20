@@ -84,7 +84,6 @@ function mountIcons() {
     $(id).innerHTML = ICON[icon];
   }
   $('backBtn').prepend(el('span', { innerHTML: ICON.back }));
-  $('leaveBtn').append(el('span', { textContent: 'Disconnect' }));
   $('shareBtn').append(el('span', { textContent: 'Share screen' }));
   document.querySelector('.search-icon').innerHTML = ICON.search;
   $('railHome').innerHTML = MARK;

@@ -278,7 +278,13 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       : failed ? `Couldn’t connect to ${name}’s screen`
       : interrupted ? 'Connection interrupted, reconnecting…'
       : stillConnecting ? 'Still connecting…' : 'Connecting…';
-    const note = el('div', { className: 'frame-note' }, el('span', { textContent: heading }));
+    const settling = !failed && !interrupted;
+    const note = el(
+      'div',
+      { className: `frame-note${failed ? ' failed' : ''}` },
+      ...(settling ? [el('span', { className: 'spinner', ariaHidden: 'true' })] : []),
+      el('span', { className: 'heading', textContent: heading })
+    );
     if (failed) {
       note.append(
         el(
