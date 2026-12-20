@@ -988,12 +988,12 @@ function renderTalkers(box = $('talkers')) {
   if (!talking.length) {
     return;
   }
-  const stack = el('span', { className: 'stack' });
+  const stack = el('span', { className: 'stack', ariaHidden: 'true' });
   for (const user of talking.slice(0, 4)) {
     stack.append(avatar(user.name, 'xs'));
   }
   const names = talking.map((user) => (user.session === client.me ? 'you' : user.name)).join(', ');
-  box.append(stack, el('span', { textContent: names }));
+  box.append(stack, el('span', { className: 'names', textContent: names }));
 }
 
 function refreshMe() {
