@@ -16,10 +16,11 @@ final class CryptoTests: XCTestCase {
         return bytes
     }
 
-    private func makePair() -> (sender: CryptState, receiver: CryptState) {
+    private func makePair(
+        senderIV: [UInt8] = [0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F]
+    ) -> (sender: CryptState, receiver: CryptState) {
         let sender = CryptState()
         let receiver = CryptState()
-        let senderIV: [UInt8] = [0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98, 0xA9, 0xBA, 0xCB, 0xDC, 0xED, 0xFE, 0x0F]
         let receiverIV: [UInt8] = [0xF0, 0xE1, 0xD2, 0xC3, 0xB4, 0xA5, 0x96, 0x87, 0x78, 0x69, 0x5A, 0x4B, 0x3C, 0x2D, 0x1E, 0x0F]
         _ = sender.setKey(key, encryptIV: senderIV, decryptIV: receiverIV)
         _ = receiver.setKey(key, encryptIV: receiverIV, decryptIV: senderIV)
@@ -98,6 +99,17 @@ final class CryptoTests: XCTestCase {
         let packet = sender.encrypt(Data([1, 2, 3]))!
         XCTAssertNotNil(receiver.decrypt(packet))
         XCTAssertNil(receiver.decrypt(packet))
+    }
+
+    func testLatePacketWithZeroSecondIVByteIsAcceptedOnlyOnce() {
+        let (sender, receiver) = makePair(senderIV: [UInt8](repeating: 0, count: CryptState.blockSize))
+        let packets = (0..<3).map { sender.encrypt(Data([UInt8($0)]))! }
+        XCTAssertEqual(receiver.decrypt(packets[0]), Data([0]))
+        XCTAssertEqual(receiver.decrypt(packets[2]), Data([2]))
+        XCTAssertEqual(receiver.lost, 1)
+        XCTAssertEqual(receiver.decrypt(packets[1]), Data([1]))
+        XCTAssertEqual(receiver.late, 1)
+        XCTAssertNil(receiver.decrypt(packets[1]))
     }
 
     func testLossAndReorderRecovery() {
