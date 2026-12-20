@@ -5,6 +5,15 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var presentedTrustPrompt: TrustPrompt?
+    @State private var isTrustSheetOnScreen = false
+    @State private var trustPresentationTask: Task<Void, Never>?
+
+    private static let modalHandoffDelay: Duration = .milliseconds(600)
+
+    private var hasStorageError: Bool {
+        model.settings.storageError != nil || model.servers.storageError != nil
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -23,7 +32,7 @@ struct RootView: View {
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .background(Theme.background.ignoresSafeArea())
         .alert("Couldn't save credentials", isPresented: Binding(
-            get: { model.settings.storageError != nil || model.servers.storageError != nil },
+            get: { hasStorageError && presentedTrustPrompt == nil && !isTrustSheetOnScreen },
             set: { if !$0 { model.settings.storageError = nil; model.servers.storageError = nil } }
         )) {
             Button("OK", role: .cancel) {}
@@ -35,9 +44,19 @@ struct RootView: View {
         } message: {
             Text(model.connectionProblem ?? "")
         }
-        .sheet(item: $model.trustPrompt) { prompt in
+        .sheet(item: $presentedTrustPrompt, onDismiss: {
+            isTrustSheetOnScreen = false
+            presentPendingTrustPrompt()
+        }) { prompt in
             CertificateTrustSheet(prompt: prompt)
                 .interactiveDismissDisabled()
+                .onAppear { isTrustSheetOnScreen = true }
+        }
+        .onChange(of: model.trustPrompt?.id, initial: true) { _, _ in
+            presentPendingTrustPrompt()
+        }
+        .onChange(of: hasStorageError) { _, _ in
+            presentPendingTrustPrompt()
         }
         .onChange(of: model.session.state) { _, state in
             model.sessionStateDidChange(state)
@@ -53,6 +72,25 @@ struct RootView: View {
         }
         .onChange(of: model.session.totalNoticesPosted) { _, _ in
             model.noticesDidChange(scenePhase: scenePhase)
+        }
+    }
+
+    private func presentPendingTrustPrompt() {
+        trustPresentationTask?.cancel()
+        trustPresentationTask = nil
+        guard let pendingPrompt = model.trustPrompt else {
+            presentedTrustPrompt = nil
+            return
+        }
+        if let shownPrompt = presentedTrustPrompt, shownPrompt.id != pendingPrompt.id {
+            presentedTrustPrompt = nil
+            if isTrustSheetOnScreen { return }
+        }
+        guard presentedTrustPrompt == nil, !hasStorageError, !isTrustSheetOnScreen else { return }
+        trustPresentationTask = Task {
+            try? await Task.sleep(for: Self.modalHandoffDelay)
+            guard !Task.isCancelled, !hasStorageError, !isTrustSheetOnScreen, model.trustPrompt?.id == pendingPrompt.id else { return }
+            presentedTrustPrompt = pendingPrompt
         }
     }
 }

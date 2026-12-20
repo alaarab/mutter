@@ -3,6 +3,7 @@ package com.alaarab.mutter.sharing
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjection
+import com.alaarab.mutter.bestEffort
 import com.alaarab.mutter.data.AppStore
 import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.protocol.MumbleConnection
@@ -147,7 +148,7 @@ class ScreenSharer(
         signals.send(ending.announced.toList(), JSONObject().put("t", "stop").put("id", ending.id))
         ending.viewers.values.forEach(::closeViewer)
         ending.viewers.clear()
-        runCatching { ending.capturer.stopCapture() }
+        bestEffort { ending.capturer.stopCapture() }
         ending.capturer.dispose()
         ending.track.dispose()
         ending.source.dispose()
@@ -299,7 +300,7 @@ class ScreenSharer(
     }
 
     private fun limitEncoding(transceiver: RtpTransceiver) {
-        runCatching {
+        bestEffort {
             val sender = transceiver.sender
             val parameters = sender.parameters
             parameters.encodings.firstOrNull()?.let { encoding ->

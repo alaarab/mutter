@@ -84,7 +84,6 @@ function mountIcons() {
     $(id).innerHTML = ICON[icon];
   }
   $('backBtn').prepend(el('span', { innerHTML: ICON.back }));
-  $('leaveBtn').append(el('span', { textContent: 'Disconnect' }));
   $('shareBtn').append(el('span', { textContent: 'Share screen' }));
   document.querySelector('.search-icon').innerHTML = ICON.search;
   $('railHome').innerHTML = MARK;
@@ -655,12 +654,38 @@ function renderChannelHead() {
     setChannelHead('Voice', where, where);
   } else if (tab === 'screen') {
     let who = '';
-    if (share.watching) {
-      who = `${client.users.get(share.watching.sender)?.name ?? ''}’s screen`;
-    } else if (share.sharing) {
-      who = 'You are sharing';
+    const available = [...share.available.keys()].filter((sender) => !share.watches.has(sender)).length;
+    const parts = [];
+    const watches = [...share.watches.values()];
+    const connected = watches.filter((watch) => watch.state === 'connected').length;
+    const failed = watches.filter((watch) => watch.state === 'failed').length;
+    const settling = watches.length - connected - failed;
+    const compactParts = share.sharing ? ['Sharing'] : [];
+    if (watches.length > 1) {
+      parts.push(`Watching ${connected}`);
+      compactParts.push(`${connected} live`);
+      if (settling) {
+        parts.push(`${settling} connecting`);
+        compactParts.push(`${settling} joining`);
+      }
+      if (failed) {
+        parts.push(`${failed} failed`);
+        compactParts.push(`${failed} failed`);
+      }
+    } else if (share.watching) {
+      const watchedScreen = `${client.users.get(share.watching.sender)?.name ?? ''}’s screen`;
+      parts.push(watchedScreen);
+      compactParts.push(watchedScreen);
     }
-    setChannelHead('Screen', who, who);
+    if (available) {
+      parts.push(`${available} available`);
+      compactParts.push(`${available} available`);
+    }
+    if (share.sharing) {
+      parts.push('You’re sharing');
+    }
+    who = parts.join(' · ');
+    setChannelHead('Screen', who, compactParts.join(' · '));
   } else {
     const channel = client.myChannel;
     setChannelHead(
@@ -967,9 +992,8 @@ function renderPanels() {
   $('micStatus').textContent = audio.captureError ? `${audio.captureError}. Check the site permissions in the address bar.` : '';
   $('shareBtn').classList.toggle('active', !!share.sharing);
   $('shareBtn').innerHTML = `${ICON[share.sharing ? 'screenOff' : 'screen']}<span>${share.sharing ? 'Stop sharing' : 'Share screen'}</span>`;
-  const screenLive = !!(share.watching || share.available.size || share.sharing);
+  const screenLive = !!(share.watches.size || share.available.size || share.sharing);
   $('screenBtn').hidden = !screenLive;
-  $('screenBtn').classList.toggle('live', !!(share.available.size && !share.watching));
   renderTalkers();
 }
 
@@ -981,12 +1005,12 @@ function renderTalkers(box = $('talkers')) {
   if (!talking.length) {
     return;
   }
-  const stack = el('span', { className: 'stack' });
+  const stack = el('span', { className: 'stack', ariaHidden: 'true' });
   for (const user of talking.slice(0, 4)) {
     stack.append(avatar(user.name, 'xs'));
   }
   const names = talking.map((user) => (user.session === client.me ? 'you' : user.name)).join(', ');
-  box.append(stack, el('span', { textContent: names }));
+  box.append(stack, el('span', { className: 'names', textContent: names }));
 }
 
 function refreshMe() {

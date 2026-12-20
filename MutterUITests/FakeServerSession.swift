@@ -6,10 +6,13 @@ enum FakeServer {
     static let port: UInt16 = 64740
     static let skipReason = "Start node web/test/fake-server.mjs on port \(port) on the test machine to run this test"
 
-    static func isListening() -> Bool {
+    static let screenTourPort: UInt16 = 64741
+    static let screenTourSkipReason = "Start node scripts/screen-tour-server.mjs \(screenTourPort) on the test machine to run the screen tour"
+
+    static func isListening(on probedPort: UInt16 = port) -> Bool {
         let connection = NWConnection(
             host: NWEndpoint.Host(host),
-            port: NWEndpoint.Port(rawValue: port)!,
+            port: NWEndpoint.Port(rawValue: probedPort)!,
             using: .tcp
         )
         let finished = DispatchSemaphore(value: 0)
@@ -65,7 +68,15 @@ extension XCTestCase {
     }
 
     func attachScreenshot(of app: XCUIApplication, named name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let screenshotTimeoutTolerance = XCTExpectedFailure.Options()
+        screenshotTimeoutTolerance.isStrict = false
+        screenshotTimeoutTolerance.issueMatcher = { issue in
+            issue.compactDescription.localizedCaseInsensitiveContains("Timed out while requesting screenshot")
+        }
+        let screenshot = XCTExpectFailure("The CI simulator sometimes times out taking a screenshot", options: screenshotTimeoutTolerance) {
+            app.screenshot()
+        }
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)

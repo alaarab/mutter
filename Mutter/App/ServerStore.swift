@@ -79,7 +79,7 @@ final class ServerStore {
     }
 
     var recents: [SavedServer] {
-        servers.filter { !$0.isFavorite && $0.lastConnectedAt != nil }
+        servers.filter { !$0.isFavorite }
             .sorted { ($0.lastConnectedAt ?? .distantPast) > ($1.lastConnectedAt ?? .distantPast) }
     }
 

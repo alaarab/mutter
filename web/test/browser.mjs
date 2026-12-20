@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,7 +7,38 @@ import { fileURLToPath } from 'node:url';
 
 const STARTUP_ATTEMPTS = 300;
 const STARTUP_POLL_MS = 100;
+const DEVTOOLS_READY_MS = 15_000;
+const EXIT_WAIT_MS = 3000;
 const VIEWPORT = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
+
+const unreferencedSleep = milliseconds => sleep(milliseconds, undefined, { ref: false });
+const hasExited = child => child.exitCode !== null || child.signalCode !== null;
+
+async function waitForExit(child, exited, milliseconds) {
+  if (!hasExited(child)) await Promise.race([exited, unreferencedSleep(milliseconds)]);
+  return hasExited(child);
+}
+
+export function exitOf(child) {
+  return hasExited(child) ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve));
+}
+
+export async function terminate(child, exited = exitOf(child), { gracefulMilliseconds = 2000, force = false } = {}) {
+  if (!child.pid || hasExited(child)) return;
+  child.kill(force ? 'SIGKILL' : 'SIGTERM');
+  if (await waitForExit(child, exited, gracefulMilliseconds)) return;
+  child.kill('SIGKILL');
+  if (!(await waitForExit(child, exited, EXIT_WAIT_MS))) throw new Error(`process ${child.pid} did not exit`);
+}
+
+async function removeDirectory(directory) {
+  await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+function withCleanupFailure(error, cleanupError) {
+  if (cleanupError) error.message += `; cleanup also failed: ${cleanupError.message}`;
+  return error;
+}
 
 export async function startBridge({ verbose = !!process.env.VERBOSE, port = 0 } = {}) {
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bridge', 'server.mjs');
@@ -23,18 +53,17 @@ export async function startBridge({ verbose = !!process.env.VERBOSE, port = 0 } 
     output = (output + bytes).slice(-4096);
     if (verbose) process.stdout.write(bytes);
   });
-  const exited = new Promise(resolve => child.once('exit', resolve));
+  const exited = exitOf(child);
   for (let attempt = 0; attempt < STARTUP_ATTEMPTS / 2; attempt++) {
     if (spawnError || child.exitCode !== null || child.signalCode !== null) break;
     const url = output.match(/Mutter\s+→\s+(http:\/\/localhost:\d+)/)?.[1];
     if (url) {
-      return { port: Number(new URL(url).port), url, proc: child, close: () => { child.kill(); return exited; } };
+      return { port: Number(new URL(url).port), url, proc: child, close: () => terminate(child, exited) };
     }
     await sleep(STARTUP_POLL_MS);
   }
-  child.kill();
-  if (child.pid) await exited;
-  throw new Error(`bridge did not start: ${spawnError?.message || output.trim() || `exit ${child.exitCode}`}`);
+  const cleanupError = await terminate(child, exited).then(() => null, error => error);
+  throw withCleanupFailure(new Error(`bridge did not start: ${spawnError?.message || output.trim() || `exit ${child.exitCode}`}`), cleanupError);
 }
 
 export async function launch({ fakeMedia = true, args: extraArgs = [], verbose = !!process.env.VERBOSE, profile: profileDirectory } = {}) {
@@ -61,7 +90,7 @@ export async function launch({ fakeMedia = true, args: extraArgs = [], verbose =
   child.once('error', error => { spawnError = error; });
   child.stderr.on('data', bytes => {
     diagnostics = (diagnostics + bytes.toString()).slice(-4096);
-    endpoint ??= diagnostics.match(/DevTools listening on (ws:\/\/\S+)/)?.[1];
+    endpoint ??= diagnostics.match(/DevTools listening on (ws:\/\/\S+)\r?\n/)?.[1];
     if (verbose) process.stderr.write(bytes);
   });
   for (let attempt = 0; attempt < STARTUP_ATTEMPTS && !endpoint; attempt++) {
@@ -69,16 +98,29 @@ export async function launch({ fakeMedia = true, args: extraArgs = [], verbose =
     await sleep(STARTUP_POLL_MS);
   }
   if (!endpoint) {
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
-      const exited = once(child, 'exit');
-      child.kill('SIGKILL');
-      await exited;
-    }
-    if (!profileDirectory) fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    throw new Error(`Chromium did not start: ${spawnError?.message || diagnostics.trim() || `exit ${child.exitCode}`}`);
+    const cleanupError = await terminate(child, undefined, { force: true })
+      .then(() => (profileDirectory ? null : removeDirectory(profile)))
+      .then(() => null, error => error);
+    throw withCleanupFailure(new Error(`Chromium did not start: ${spawnError?.message || diagnostics.trim() || `exit ${child.exitCode}`}`), cleanupError);
   }
   const devtools = new DevToolsConnection(endpoint);
-  await devtools.ready;
+  let readyTimer;
+  try {
+    await Promise.race([
+      devtools.ready,
+      new Promise((resolve, reject) => {
+        readyTimer = setTimeout(() => reject(new Error(`Chromium DevTools did not connect within ${DEVTOOLS_READY_MS / 1000} s`)), DEVTOOLS_READY_MS);
+      }),
+    ]);
+  } catch (error) {
+    devtools.socket.close();
+    const cleanupError = await terminate(child, undefined, { force: true })
+      .then(() => (profileDirectory ? null : removeDirectory(profile)))
+      .then(() => null, failure => failure);
+    throw withCleanupFailure(error, cleanupError);
+  } finally {
+    clearTimeout(readyTimer);
+  }
   return new Browser(devtools, child, profile, verbose, !profileDirectory);
 }
 
@@ -105,19 +147,17 @@ class Browser {
   }
 
   async close() {
+    const exited = exitOf(this.child);
     try {
-      await Promise.race([this.devtools.send('Browser.close'), sleep(1500)]);
+      await Promise.race([this.devtools.send('Browser.close'), unreferencedSleep(1500)]);
     } catch {}
-    if (this.child.exitCode === null && this.child.signalCode === null) {
-      const exited = once(this.child, 'exit');
-      await Promise.race([exited, sleep(1500)]);
-      if (this.child.exitCode === null && this.child.signalCode === null) this.child.kill('SIGKILL');
-      await exited;
+    if (!(await waitForExit(this.child, exited, 1500))) {
+      await terminate(this.child, exited, { force: true });
     }
     try {
       this.devtools.socket.close();
     } catch {}
-    if (this.ownsProfile) fs.rmSync(this.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (this.ownsProfile) await removeDirectory(this.profile);
   }
 }
 
@@ -155,6 +195,7 @@ export class Page {
 
   async goto(url) {
     const loaded = this.browser.devtools.once('Page.loadEventFired', this.sessionId);
+    loaded.catch(() => {});
     const navigation = await this.send('Page.navigate', { url });
     if (navigation.errorText) {
       throw new Error(`navigate ${url}: ${navigation.errorText}`);
@@ -242,7 +283,11 @@ export class DevToolsConnection {
       this.socket.onerror = () => reject(new Error('CDP socket failed'));
     });
     this.socket.onmessage = (event) => this.receive(JSON.parse(event.data));
+    this.closeWaiters = new Set();
     this.socket.onclose = () => {
+      for (const onClose of [...this.closeWaiters]) {
+        onClose();
+      }
       for (const pending of this.pending.values()) {
         clearTimeout(pending.timer);
         pending.reject(new Error('DevTools connection closed'));
@@ -297,16 +342,30 @@ export class DevToolsConnection {
     this.listeners.get(method).push(listener);
   }
 
-  once(method, sessionId) {
-    return new Promise((resolve) => {
+  once(method, sessionId, milliseconds = 30_000) {
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.closeWaiters.delete(onClose);
+        const listeners = this.listeners.get(method);
+        listeners.splice(listeners.indexOf(listener), 1);
+      };
       const listener = (params, session) => {
         if (session !== sessionId) {
           return;
         }
-        const listeners = this.listeners.get(method);
-        listeners.splice(listeners.indexOf(listener), 1);
+        finish();
         resolve(params);
       };
+      const onClose = () => {
+        finish();
+        reject(new Error(`DevTools connection closed while waiting for ${method}`));
+      };
+      const timer = setTimeout(() => {
+        finish();
+        reject(new Error(`DevTools timed out waiting for ${method}`));
+      }, milliseconds);
+      this.closeWaiters.add(onClose);
       this.on(method, listener);
     });
   }

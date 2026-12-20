@@ -13,7 +13,7 @@ public final class CryptState {
     private var cipher: BlockCipher?
     private(set) public var encryptIV = CryptState.zeroBlock
     private(set) public var decryptIV = CryptState.zeroBlock
-    private var decryptHistory = [UInt8](repeating: 0, count: 256)
+    private var decryptHistory = [Int16](repeating: -1, count: 256)
 
     public private(set) var good: UInt32 = 0
     public private(set) var late: UInt32 = 0
@@ -38,7 +38,7 @@ public final class CryptState {
         self.encryptIV = encryptIV
         self.decryptIV = decryptIV
         cipher = makeCipher(key)
-        decryptHistory = [UInt8](repeating: 0, count: 256)
+        decryptHistory = [Int16](repeating: -1, count: 256)
         good = 0
         late = 0
         lost = 0
@@ -90,7 +90,7 @@ public final class CryptState {
             decryptIV = saved
             return nil
         }
-        decryptHistory[Int(decryptIV[0])] = decryptIV[1]
+        decryptHistory[Int(decryptIV[0])] = Int16(decryptIV[1])
         if adjustment.restore { decryptIV = saved }
         good &+= 1
         late = Self.adjusted(late, by: adjustment.late)
@@ -143,7 +143,7 @@ public final class CryptState {
         } else {
             return nil
         }
-        if decryptHistory[Int(decryptIV[0])] == decryptIV[1] { return nil }
+        if decryptHistory[Int(decryptIV[0])] == Int16(decryptIV[1]) { return nil }
         return (restore: restore, lost: lost, late: late)
     }
 

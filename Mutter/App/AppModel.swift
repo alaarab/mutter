@@ -6,7 +6,7 @@ import MumbleProtocol
 import MumbleClient
 
 struct TrustPrompt: Identifiable {
-    let id = UUID()
+    let id: UUID
     let question: CertificateTrustQuestion
     let respond: (Bool) -> Void
 }
@@ -37,8 +37,11 @@ final class AppModel {
     var trustPrompt: TrustPrompt?
     var toast: SessionNotice?
     var pendingChatScope: MessageScope?
+    private(set) var pendingDirectRecipientArrivalNumber: Int?
     var chatDraft = ""
-    var chatScope: MessageScope?
+    private(set) var chatScope: MessageScope?
+    private(set) var chatDirectRecipientArrivalNumber: Int?
+    private(set) var chatScopeConnectionNumber = 0
     var collapsedChannels: [UUID: Set<UInt32>] = [:]
     var connectionProblem: String?
 
@@ -71,8 +74,13 @@ final class AppModel {
                         continuation.resume(returning: false)
                         return
                     }
-                    self.trustPrompt = TrustPrompt(question: question) { ok in
-                        self.trustPrompt = nil
+                    self.trustPrompt?.respond(false)
+                    let promptID = UUID()
+                    var hasAnswered = false
+                    self.trustPrompt = TrustPrompt(id: promptID, question: question) { ok in
+                        guard !hasAnswered else { return }
+                        hasAnswered = true
+                        if self.trustPrompt?.id == promptID { self.trustPrompt = nil }
                         continuation.resume(returning: ok)
                     }
                 }
@@ -142,15 +150,18 @@ final class AppModel {
             }
             options.identity = secIdentity
         }
-        if activeServer?.id != target.id {
+        let isSameServer = activeServer?.id == target.id && activeServer?.endpoint.matches(target.endpoint) == true
+        if !isSameServer {
             chatDraft = ""
-            chatScope = nil
+            selectChatScope(nil)
+            pendingChatScope = nil
+            pendingDirectRecipientArrivalNumber = nil
+            setWhisperTarget(nil)
         }
         activeServer = target
         collapsedChannels[target.id] = collapsedChannels[target.id] ?? []
         isSessionMinimized = false
         client.connect(to: target.endpoint, options: options)
-        requestNotificationPermission()
     }
 
     func quickConnect(host: String, port: UInt16, username: String) {
@@ -177,6 +188,7 @@ final class AppModel {
     }
 
     func disconnect() {
+        trustPrompt?.respond(false)
         client.disconnect()
         audio.stop()
         activeServer = nil
@@ -194,7 +206,8 @@ final class AppModel {
             applyShareSettings()
             screenSharer.prepare()
             audio.start()
-            UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake
+            applyKeepScreenAwake()
+            requestNotificationPermission()
             if let target = whisperTarget { client.setVoiceTarget(VoiceTargetID(1), entries: target.entries) }
             startPresence()
         case .disconnected:
@@ -206,6 +219,40 @@ final class AppModel {
         default:
             break
         }
+    }
+
+    func requestDirectMessage(to recipient: User) {
+        pendingDirectRecipientArrivalNumber = recipient.arrivalNumber
+        pendingChatScope = .user(recipient.session)
+    }
+
+    func applyPendingChatScope() {
+        guard let pending = pendingChatScope else { return }
+        let recipientArrivalNumber = pendingDirectRecipientArrivalNumber
+        pendingChatScope = nil
+        pendingDirectRecipientArrivalNumber = nil
+        selectChatScope(pending, recipientArrivalNumber: recipientArrivalNumber)
+    }
+
+    func selectChatScope(_ scope: MessageScope?, recipientArrivalNumber: Int? = nil) {
+        chatScope = scope
+        if case .user = scope {
+            chatDirectRecipientArrivalNumber = recipientArrivalNumber
+        } else {
+            chatDirectRecipientArrivalNumber = nil
+        }
+        chatScopeConnectionNumber = session.connectionNumber
+    }
+
+    func isDirectRecipientPresent(session recipientSession: UInt32, arrivalNumber: Int?, connectionNumber: Int) -> Bool {
+        guard let arrivalNumber, connectionNumber == session.connectionNumber,
+              let recipient = session.users[recipientSession] else { return false }
+        return recipient.arrivalNumber == arrivalNumber
+    }
+
+    var isChatDirectRecipientAvailable: Bool {
+        guard case .user(let recipientSession) = chatScope else { return true }
+        return isDirectRecipientPresent(session: recipientSession, arrivalNumber: chatDirectRecipientArrivalNumber, connectionNumber: chatScopeConnectionNumber)
     }
 
     func setBackgrounded(_ backgrounded: Bool) {
@@ -443,6 +490,10 @@ final class AppModel {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             if !Task.isCancelled { toast = nil }
         }
+    }
+
+    func applyKeepScreenAwake() {
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake && session.isConnected
     }
 
     private func requestNotificationPermission() {

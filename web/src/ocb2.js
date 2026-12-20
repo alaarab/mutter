@@ -85,7 +85,7 @@ export class CryptState {
     this.cipher = null;
     this.encryptIV = new Uint8Array(BLOCK);
     this.decryptIV = new Uint8Array(BLOCK);
-    this.history = new Uint8Array(256);
+    this.history = new Int16Array(256);
     this.good = 0;
     this.late = 0;
     this.lost = 0;
@@ -104,7 +104,7 @@ export class CryptState {
     this.cipher = this.makeCipher(Uint8Array.from(key));
     this.encryptIV = Uint8Array.from(encryptIV);
     this.decryptIV = Uint8Array.from(decryptIV);
-    this.history.fill(0);
+    this.history.fill(-1);
     this.good = 0;
     this.late = 0;
     this.lost = 0;

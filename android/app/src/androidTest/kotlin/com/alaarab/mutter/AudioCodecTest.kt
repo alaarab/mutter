@@ -86,9 +86,9 @@ class AudioCodecTest {
                 )
             assertTrue("Decoded signal is silent", rms > .1)
         } finally {
-            runCatching { encoder.stop() }
+            bestEffort { encoder.stop() }
             encoder.release()
-            runCatching { decoder.stop() }
+            bestEffort { decoder.stop() }
             decoder.release()
         }
     }

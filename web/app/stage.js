@@ -1,8 +1,10 @@
 import { ICON } from './icons.js';
 import { el } from './ui.js';
 
+const STILL_CONNECTING_MS = 8000;
 const NO_CONNECTION_HINT =
   'One of you is on a network that blocks direct connections. A relay (TURN) in Settings → Screen share fixes that.';
+const OWN_TILE_KEY = 'own';
 const HIDDEN_ADDRESSES_HINT =
   'Both browsers hid their local network addresses, so the computers couldn’t find each other. The Mutter desktop app or allowing microphone access shares the address; a relay (TURN) in Settings → Screen share works everywhere.';
 
@@ -17,12 +19,12 @@ function formatStats({ w, h, fps, kbps, codec }) {
   return `${w}×${h} · ${fps} fps · ${formatBitrate(kbps)}${codec ? ` · ${codec}` : ''}`;
 }
 
-function iconButton(icon, title, onclick) {
-  return el('button', { type: 'button', className: 'icon', title, innerHTML: ICON[icon], onclick });
+function iconButton(icon, title, onclick, extraClass = '') {
+  return el('button', { type: 'button', className: `icon ${extraClass}`.trim(), title, innerHTML: ICON[icon], onclick });
 }
 
 function contentHintPicker(value, onChange) {
-  const box = el('div', { className: 'segmented mini' });
+  const box = el('div', { className: 'segmented mini secondary' });
   for (const [hint, label] of [
     ['detail', 'Text'],
     ['motion', 'Motion'],
@@ -44,24 +46,26 @@ function titleBlock(strong, sub) {
 }
 
 export function mountStage({ share, client, stage, tabs, showTab, toast, applySink }) {
-  let video = null;
-  let preview = null;
-  // Holds the videos and stays in the page across renders: taking a <video>
-  // out of the document ends full screen and picture in picture, and the
-  // stage renders again whenever anyone on the server mutes or moves.
-  let frame = null;
+  const screens = el('div', { className: 'screens' });
+  const tiles = new Map();
+  let spotlightKey = null;
   let wasSharing = false;
 
   const nameOf = (session) => client.users.get(session)?.name ?? 'Someone';
 
   function render() {
-    const viewer = share.watching;
     const own = share.sharing;
-    const offers = [...share.available].filter(([sender]) => sender !== viewer?.sender);
-    const showStage = !!(viewer || own || offers.length);
+    const offers = [...share.available].filter(([sender]) => !share.watches.has(sender));
+    const showStage = !!(share.watches.size || own || offers.length);
     for (const tab of tabs) {
       tab.hidden = !showStage;
-      tab.classList.toggle('live', !!(viewer || offers.length));
+      tab.classList.toggle('live', offers.length > 0);
+      if (offers.length) {
+        tab.dataset.count = String(offers.length);
+      } else {
+        delete tab.dataset.count;
+      }
+      tab.dataset.tip = offers.length ? `Watch screens · ${offers.length} available` : 'Screens';
     }
     if (!showStage && document.body.dataset.tab === 'screen') {
       showTab('chat');
@@ -70,114 +74,372 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       showTab('screen');
     }
     wasSharing = !!own;
-    if (!own) {
-      preview = null;
-    }
-    if (!viewer) {
-      video = null;
-    }
-    frame = viewer || own ? frame ?? el('div', { className: 'frame' }) : null;
-    for (const child of [...stage.children]) {
-      if (child !== frame) child.remove();
-    }
-    if (!showStage) {
-      return;
-    }
-    if (frame) {
-      for (const child of [...frame.children]) {
-        if (child !== video && child !== preview) child.remove();
+    const keys = [...share.watches.keys(), ...(own ? [OWN_TILE_KEY] : [])];
+    const ownDocked = !!own && share.watches.size > 0;
+    const gridKeys = ownDocked ? [...share.watches.keys()] : keys;
+    for (const [key, tile] of tiles) {
+      if (!keys.includes(key)) {
+        removeTile(tile);
       }
-      if (!frame.isConnected) stage.append(frame);
     }
-    if (viewer) {
-      renderViewer(viewer);
+    if (!gridKeys.includes(spotlightKey) || gridKeys.length < 2) {
+      spotlightKey = null;
     }
-    if (own) {
-      renderOwnShare(own, viewer);
+    const ownTile = own ? tiles.get(OWN_TILE_KEY) ?? createTile(OWN_TILE_KEY) : null;
+    const offersScrollTop = stage.querySelector('.offers')?.scrollTop ?? 0;
+    for (const child of [...stage.children]) {
+      if (child !== screens && child !== ownTile?.element) child.remove();
     }
+    if (!gridKeys.length) {
+      screens.remove();
+    } else if (!screens.isConnected) {
+      stage.prepend(screens);
+    }
+    gridKeys.forEach((key, index) => {
+      const tile = tiles.get(key) ?? createTile(key);
+      if (tile.element.parentNode !== screens) {
+        const laterTile = gridKeys.slice(index + 1).map((laterKey) => tiles.get(laterKey)).find((later) => later?.element.parentNode === screens);
+        screens.insertBefore(tile.element, laterTile?.element ?? null);
+      }
+      tile.element.classList.toggle('spotlit', key === spotlightKey);
+    });
+    if (ownTile) {
+      ownTile.element.classList.toggle('docked', ownDocked);
+      if (ownDocked && ownTile.element.parentNode !== stage) {
+        screens.after(ownTile.element);
+      }
+      renderOwnTile(ownTile, own, gridKeys.length, ownDocked);
+      if (ownTile.video.paused) {
+        ownTile.video.play().catch(() => {});
+      }
+    }
+    for (const key of share.watches.keys()) {
+      renderWatchTile(tiles.get(key), share.watches.get(key), gridKeys.length);
+    }
+    screens.dataset.count = String(gridKeys.length);
+    screens.classList.toggle('spotlight', !!spotlightKey);
     if (offers.length) {
-      renderOffers(offers);
+      renderOffers(offers).scrollTop = offersScrollTop;
     }
-  }
-
-  function renderViewer(viewer) {
-    if (!video) {
-      video = el('video', { autoplay: true, playsInline: true, className: 'remote' });
-      video.srcObject = viewer.stream;
-      applySink?.(video);
-    }
-    const bar = el(
-      'div',
-      { className: 'stage-bar' },
-      titleBlock(nameOf(viewer.sender), share.available.get(viewer.sender)?.title ?? ''),
-      el('span', { className: 'stats', id: 'shareStats' }),
-      el('span', { className: 'spacer' }),
-      iconButton('pip', 'Picture in picture', () => video.requestPictureInPicture?.().catch(() => {})),
-      iconButton('fullscreen', 'Full screen', () => video.requestFullscreen?.().catch(() => {})),
-      iconButton('close', 'Stop watching', () => share.unwatch())
-    );
-    if (video.parentNode !== frame) {
-      frame.prepend(video);
-    }
-    if (viewer.state !== 'connected') {
-      frame.append(connectionNote(viewer));
-    }
-    stage.insertBefore(bar, frame);
     renderStats();
   }
 
-  function connectionNote(viewer) {
+  function removeTile(tile) {
+    clearTimeout(tile.stillConnectingTimer);
+    tile.element.remove();
+    tiles.delete(tile.key);
+  }
+
+  function setSpotlight(key) {
+    spotlightKey = key;
+    render();
+    screens.scrollTop = 0;
+  }
+
+  function createTile(key) {
+    const isOwn = key === OWN_TILE_KEY;
+    const video = el('video', { autoplay: true, playsInline: true, muted: isOwn, className: isOwn ? 'preview' : 'remote' });
+    if (!isOwn) {
+      applySink?.(video);
+    }
+    const bar = el('div');
+    const frame = el('div', { className: 'frame' }, video);
+    const tile = { key, video, bar, frame, note: null, stats: null, element: el('div', { className: isOwn ? 'screen-tile own' : 'screen-tile' }, bar, frame) };
+    if (!isOwn) {
+      tile.muted = false;
+      video.addEventListener('click', () => {
+        if (screens.dataset.count !== '1' && spotlightKey !== key) {
+          setSpotlight(key);
+        }
+      });
+    }
+    tiles.set(key, tile);
+    return tile;
+  }
+
+  function replaceBar(tile, bar) {
+    const focused = tile.bar.contains(document.activeElement) ? document.activeElement : null;
+    tile.bar.replaceWith(bar);
+    tile.bar = bar;
+    if (tile.element.classList.contains('menu-open')) {
+      placeMenu(tile.element);
+    }
+    if (focused) {
+      const buttons = [...bar.querySelectorAll('button')];
+      const read = (button, attribute) => attribute.split('.').reduce((value, part) => value?.[part], button);
+      const sameText = (attribute) => (button) => !!read(focused, attribute) && read(button, attribute) === read(focused, attribute);
+      const match =
+        buttons.find(sameText('dataset.action')) ??
+        buttons.find((button) => !!focused.getAttribute('aria-label') && button.getAttribute('aria-label') === focused.getAttribute('aria-label')) ??
+        buttons.find(sameText('title')) ??
+        buttons.find(sameText('textContent'));
+      if (match) {
+        match.focus();
+      } else {
+        closeMenus();
+      }
+    }
+  }
+
+  function labelled(button, label) {
+    button.setAttribute('aria-label', label);
+    return button;
+  }
+
+  function isShownAsPopover(menu) {
+    return !!menu?.showPopover && menu.matches(':popover-open');
+  }
+
+  function closeMenus(except = null) {
+    for (const open of stage.querySelectorAll('.screen-tile.menu-open')) {
+      if (open !== except) {
+        open.classList.remove('menu-open');
+        open.querySelector('.more')?.setAttribute('aria-expanded', 'false');
+        const menu = open.querySelector('.more-menu');
+        if (isShownAsPopover(menu)) {
+          menu.hidePopover();
+        }
+      }
+    }
+  }
+
+  function placeMenu(tileElement) {
+    const toggle = tileElement.querySelector('.more');
+    const menu = tileElement.querySelector('.more-menu');
+    if (!toggle || !menu?.showPopover || toggle.offsetParent === null) {
+      return;
+    }
+    const anchor = toggle.getBoundingClientRect();
+    if (anchor.bottom < 0 || anchor.top > window.innerHeight) {
+      closeMenus();
+      return;
+    }
+    if (!menu.matches(':popover-open')) {
+      menu.showPopover();
+    }
+    const margin = 8;
+    const width = menu.offsetWidth;
+    const height = menu.offsetHeight;
+    const left = Math.min(Math.max(margin, anchor.right - width), window.innerWidth - width - margin);
+    const below = anchor.bottom + 4;
+    const top = below + height <= window.innerHeight - margin ? below : Math.max(margin, anchor.top - height - 4);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
+  function moreMenu(tile, name, items) {
+    const toggle = labelled(iconButton('more', 'More', () => {
+      const opening = !tile.element.classList.contains('menu-open');
+      closeMenus(tile.element);
+      tile.element.classList.toggle('menu-open', opening);
+      toggle.setAttribute('aria-expanded', String(opening));
+      if (opening) {
+        placeMenu(tile.element);
+        menu.querySelector('button')?.focus();
+      } else if (isShownAsPopover(menu)) {
+        menu.hidePopover();
+      }
+    }, 'more'), `More for ${name}`);
+    const menuId = `more-menu-${tile.key}`;
+    toggle.setAttribute('aria-controls', menuId);
+    toggle.setAttribute('aria-expanded', String(tile.element.classList.contains('menu-open')));
+    for (const item of items) {
+      item.append(el('span', { className: 'menu-label', textContent: item.title }));
+      const action = item.onclick;
+      item.onclick = (event) => {
+        const wasOpen = tile.element.classList.contains('menu-open');
+        closeMenus();
+        if (wasOpen) {
+          toggle.focus();
+        }
+        action(event);
+      };
+    }
+    const menu = el('div', { className: 'more-menu', id: menuId, popover: 'manual' }, ...items);
+    return [toggle, menu];
+  }
+
+  function spotlightButton(key, tileCount, name) {
+    if (tileCount < 2) {
+      return [];
+    }
+    const spotlit = spotlightKey === key;
+    const button = labelled(
+      iconButton(spotlit ? 'grid' : 'spotlight', spotlit ? 'Show all screens' : 'Spotlight', () => setSpotlight(spotlit ? null : key)),
+      spotlit ? 'Show all screens' : `Spotlight ${name}`
+    );
+    button.dataset.action = 'spotlight';
+    return [button];
+  }
+
+  function showAudioState(button, tile, name) {
+    button.innerHTML = ICON[tile.muted ? 'volumeOff' : 'volume'];
+    button.title = tile.muted ? 'Unmute screen audio' : 'Mute screen audio';
+    button.setAttribute('aria-label', tile.muted ? `Unmute ${name}` : `Mute ${name}`);
+    button.setAttribute('aria-pressed', String(tile.muted));
+  }
+
+  function audioButton(tile, name) {
+    if (!tile.hasAudio) {
+      return [];
+    }
+    const button = iconButton('volume', '', () => {
+      tile.mutedByUser = true;
+      tile.muted = !tile.muted;
+      tile.video.muted = tile.muted;
+      showAudioState(button, tile, name);
+    });
+    showAudioState(button, tile, name);
+    return [button];
+  }
+
+  function hasLiveAudio(viewer) {
+    return !!viewer && viewer.state === 'connected' && viewer.stream.getAudioTracks().some((track) => track.readyState === 'live');
+  }
+
+  function anotherStreamIsAudible(tile) {
+    return [...tiles.values()].some(
+      (other) => other !== tile && other.key !== OWN_TILE_KEY && other.hasAudio && !other.muted && hasLiveAudio(share.watches.get(other.key))
+    );
+  }
+
+  function renderWatchTile(tile, viewer, tileCount) {
+    const sender = viewer.sender;
+    if (tile.video.srcObject !== viewer.stream) {
+      tile.video.srcObject = viewer.stream;
+    }
+    tile.name = client.users.has(sender) ? nameOf(sender) : tile.name ?? nameOf(sender);
+    const name = tile.name;
+    tile.hasAudio = hasLiveAudio(viewer);
+    if (tile.hasAudio && tile.audioDecidedFor !== viewer) {
+      tile.audioDecidedFor = viewer;
+      if (!tile.mutedByUser) {
+        tile.muted = anotherStreamIsAudible(tile);
+      }
+    }
+    tile.video.muted = !!tile.muted;
+    tile.stats = el('span', { className: 'stats' });
+    replaceBar(
+      tile,
+      el(
+        'div',
+        { className: 'stage-bar' },
+        titleBlock(tile.name, share.available.get(sender)?.title ?? ''),
+        tile.stats,
+        el('span', { className: 'spacer' }),
+        ...audioButton(tile, name),
+        ...spotlightButton(tile.key, tileCount, name),
+        ...moreMenu(tile, name, [
+          labelled(iconButton('pip', 'Picture in picture', () => tile.video.requestPictureInPicture?.().catch(() => {}), 'secondary'), `Picture in picture: ${name}`),
+          labelled(iconButton('fullscreen', 'Full screen', () => tile.video.requestFullscreen?.().catch(() => {}), 'secondary'), `Full screen: ${name}`),
+        ]),
+        labelled(iconButton('close', 'Stop watching', () => share.unwatch(sender)), `Stop watching ${name}`)
+      )
+    );
+    renderNote(tile, viewer);
+    if (viewer.state !== 'connecting') {
+      clearTimeout(tile.stillConnectingTimer);
+      tile.stillConnectingViewer = null;
+    } else if (tile.stillConnectingViewer !== viewer) {
+      clearTimeout(tile.stillConnectingTimer);
+      tile.stillConnectingViewer = viewer;
+      tile.stillConnectingTimer = setTimeout(() => {
+        if (tiles.get(tile.key) === tile && share.watches.get(tile.key) === viewer && viewer.state === 'connecting') {
+          renderNote(tile, viewer);
+        }
+      }, Math.max(0, STILL_CONNECTING_MS - (performance.now() - viewer.startedAt)) + 50);
+    }
+  }
+
+  function renderNote(tile, viewer) {
+    const detailsWereOpen = !!tile.note?.querySelector('details')?.open;
+    tile.note?.remove();
+    tile.note = viewer.state === 'connected' ? null : connectionNote(viewer, tile.name);
+    if (tile.note) {
+      const details = tile.note.querySelector('details');
+      if (details) {
+        details.open = detailsWereOpen;
+      }
+      tile.frame.append(tile.note);
+    }
+  }
+
+  function connectionNote(viewer, name) {
     const failed = viewer.state === 'failed';
     const interrupted = viewer.state === 'disconnected';
+    const stillConnecting = performance.now() - viewer.startedAt >= STILL_CONNECTING_MS;
     const heading = viewer.state === 'waiting' ? 'Too many watch requests. Retrying shortly…'
-      : failed ? 'Couldn’t connect' : interrupted ? 'Connection interrupted, reconnecting…' : 'Connecting…';
-    const note = el('div', { className: 'frame-note' }, el('span', { textContent: heading }));
+      : failed ? `Couldn’t connect to ${name}’s screen`
+      : interrupted ? 'Connection interrupted, reconnecting…'
+      : stillConnecting ? 'Still connecting…' : 'Connecting…';
+    const settling = !failed && !interrupted;
+    const note = el(
+      'div',
+      { className: `frame-note${failed ? ' failed' : ''}` },
+      ...(settling ? [el('span', { className: 'spinner', ariaHidden: 'true' })] : []),
+      el('span', { className: 'heading', textContent: heading })
+    );
     if (failed) {
-      note.append(el('span', { className: 'sub', textContent: viewer.failure === 'hidden-addresses' ? HIDDEN_ADDRESSES_HINT : NO_CONNECTION_HINT }));
-    }
-    if (failed || interrupted) {
       note.append(
-        el('button', { type: 'button', className: 'ghost', textContent: 'Retry', onclick: () => share.watch(viewer.sender) })
+        el(
+          'details',
+          { className: 'sub' },
+          el('summary', { textContent: 'Details' }),
+          el('span', { textContent: viewer.failure === 'hidden-addresses' ? HIDDEN_ADDRESSES_HINT : NO_CONNECTION_HINT })
+        )
+      );
+    }
+    if (failed || interrupted || (stillConnecting && viewer.state === 'connecting')) {
+      note.append(
+        el('button', { type: 'button', className: 'ghost', textContent: 'Retry', onclick: () => share.watch(viewer.sender, { restart: true }) })
       );
     }
     return note;
   }
 
-  function ownPreview(own, viewer) {
-    if (!preview) {
-      preview = el('video', { autoplay: true, playsInline: true, muted: true });
+  function renderOwnTile(tile, own, tileCount, docked) {
+    if (tile.video.srcObject !== own.stream) {
+      tile.video.srcObject = own.stream;
     }
-    if (preview.srcObject !== own.stream) {
-      preview.srcObject = own.stream;
-    }
-    preview.className = viewer ? 'preview small' : 'preview';
-    return preview;
-  }
-
-  function renderOwnShare(own, viewer) {
-    const preview = ownPreview(own, viewer);
     const watchers = share.viewerCount;
-    const bar = el(
-      'div',
-      { className: 'stage-bar own' },
-      titleBlock('You’re sharing', `${own.title} · ${watchers ? `${watchers} watching` : 'nobody watching yet'}`),
-      el('span', { className: 'stats', id: 'shareOwnStats' }),
-      el('span', { className: 'spacer' }),
-      contentHintPicker(own.contentHint, (hint) => share.setContentHint(hint)),
-      el('button', { type: 'button', className: 'ghost danger', textContent: 'Stop', onclick: () => share.stop() })
+    tile.stats = el('span', { className: 'stats' });
+    const heading = docked ? 'You’re live' : 'You’re sharing';
+    const details = docked ? `${own.title} · ${watchers} watching` : `${own.title} · ${watchers ? `${watchers} watching` : 'nobody watching yet'}`;
+    replaceBar(
+      tile,
+      el(
+        'div',
+        { className: 'stage-bar own' },
+        titleBlock(heading, details),
+        tile.stats,
+        el('span', { className: 'spacer' }),
+        ...(docked ? [] : spotlightButton(tile.key, tileCount, 'your screen')),
+        contentHintPicker(own.contentHint, (hint) => share.setContentHint(hint)),
+        el('button', { type: 'button', className: 'ghost danger', textContent: 'Stop', onclick: () => share.stop() })
+      )
     );
-    if (preview.parentNode !== frame) {
-      frame.append(preview);
-    }
-    if (viewer) {
-      stage.append(bar);
-    } else {
-      stage.insertBefore(bar, frame);
-    }
   }
 
   function renderOffers(offers) {
     const list = el('div', { className: 'offers' });
+    if (offers.length > 1) {
+      list.append(
+        el(
+          'div',
+          { className: 'offers-head' },
+          el('span', { className: 'offers-title', textContent: `${offers.length} screens available` }),
+          el('button', {
+          type: 'button',
+          className: 'watch-all',
+          textContent: offers.length === 2 ? 'Watch both' : `Watch all ${offers.length}`,
+          onclick: () => {
+            share.watchAll();
+            showTab('screen');
+          },
+          })
+        )
+      );
+    }
     for (const [sender, offer] of offers) {
       const details = `${offer.title}${offer.w ? ` · ${offer.w}×${offer.h}` : ''}${offer.audio ? ' · audio' : ''}`;
       list.append(
@@ -199,41 +461,82 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       );
     }
     stage.append(list);
+    return list;
   }
 
   function renderStats() {
-    const viewerStats = document.getElementById('shareStats');
-    if (share.watching && viewerStats) {
-      viewerStats.textContent = formatStats(share.watching.stats);
-    }
-    const ownStats = document.getElementById('shareOwnStats');
-    const own = share.sharing;
-    if (own && ownStats) {
-      ownStats.replaceChildren();
-      if (own.stats?.w) {
-        ownStats.append(formatStats(own.stats));
+    for (const tile of tiles.values()) {
+      if (!tile.stats) {
+        continue;
+      }
+      if (tile.key !== OWN_TILE_KEY) {
+        tile.stats.textContent = formatStats(share.watches.get(tile.key)?.stats ?? {});
+        continue;
+      }
+      const own = share.sharing;
+      tile.stats.replaceChildren();
+      if (own?.stats?.w) {
+        tile.stats.append(formatStats(own.stats));
         if (own.stats.limited) {
           const cause = own.stats.limited === 'cpu' ? 'CPU' : own.stats.limited;
-          ownStats.append(el('span', { className: 'limited', textContent: ` · limited by ${cause}` }));
+          tile.stats.append(el('span', { className: 'limited', textContent: ` · limited by ${cause}` }));
         }
       }
     }
   }
 
   share.addEventListener('state', render);
-  share.addEventListener('stream', () => {
-    if (video && share.watching) {
-      video.srcObject = share.watching.stream;
+  share.addEventListener('stream', (event) => {
+    const sender = event.detail?.sender;
+    const tile = tiles.get(sender);
+    const viewer = share.watches.get(sender);
+    if (tile && viewer) {
+      tile.video.srcObject = viewer.stream;
+      tile.video.play().catch(() => {});
+      render();
     }
-    video?.play().catch(() => {});
+  });
+  share.addEventListener('watchended', (event) => {
+    const tile = tiles.get(event.detail?.sender);
+    toast(`${tile?.name ?? nameOf(event.detail?.sender)} stopped sharing`, 'leave');
   });
   share.addEventListener('stats', renderStats);
   share.addEventListener('available', (event) => {
     render();
-    if (event.detail?.fresh) {
+    if (event.detail?.fresh && document.body.dataset.tab !== 'screen') {
       toast(`${nameOf(event.detail.sender)} started sharing`, 'join');
     }
   });
   client.addEventListener('users', render);
+  document.addEventListener('pointerdown', (event) => {
+    if (!event.target.closest?.('.screen-tile.menu-open .more, .screen-tile.menu-open .more-menu')) {
+      closeMenus();
+    }
+  });
+  const repositionMenus = () => {
+    for (const open of stage.querySelectorAll('.screen-tile.menu-open')) {
+      if (open.querySelector('.more')?.offsetParent) {
+        placeMenu(open);
+      } else {
+        closeMenus();
+      }
+    }
+  };
+  window.addEventListener('resize', repositionMenus);
+  screens.addEventListener('scroll', repositionMenus);
+  stage.addEventListener('focusout', (event) => {
+    const disclosure = (node) => node?.closest?.('.screen-tile.menu-open .more, .screen-tile.menu-open .more-menu');
+    const leaving = disclosure(event.target);
+    if (leaving && leaving.closest('.screen-tile') !== disclosure(event.relatedTarget)?.closest('.screen-tile') && event.relatedTarget) {
+      closeMenus();
+    }
+  });
+  stage.addEventListener('keydown', (event) => {
+    const open = event.target.closest?.('.screen-tile.menu-open');
+    if (event.key === 'Escape' && open) {
+      closeMenus();
+      open.querySelector('.more')?.focus();
+    }
+  });
   render();
 }

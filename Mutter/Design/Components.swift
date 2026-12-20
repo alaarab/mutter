@@ -471,3 +471,17 @@ struct ThemeSegmentedPicker<Value: Hashable>: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.radiusMedium).strokeBorder(Theme.separator, lineWidth: 1))
     }
 }
+
+struct LabeledTextField: View {
+    let label: String
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        LabeledContent(label) {
+            TextField(label, text: $text, prompt: Text(placeholder).foregroundStyle(Theme.muted))
+                .multilineTextAlignment(.trailing)
+                .foregroundStyle(Theme.ink)
+        }
+    }
+}
