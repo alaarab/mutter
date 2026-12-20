@@ -71,6 +71,9 @@ struct SessionView: View {
         .onChange(of: tab, initial: true) { _, selected in
             session.isChatVisible = (selected == .chat)
         }
+        .onChange(of: model.isChatDirectRecipientAvailable, initial: true) { _, available in
+            if !available { model.markChatDirectRecipientDeparted() }
+        }
         .onChange(of: model.pendingChatScope) { _, scope in
             if scope != nil { tab = .chat }
         }

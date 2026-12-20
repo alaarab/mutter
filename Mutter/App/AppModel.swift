@@ -38,7 +38,9 @@ final class AppModel {
     var toast: SessionNotice?
     var pendingChatScope: MessageScope?
     var chatDraft = ""
-    var chatScope: MessageScope?
+    private(set) var chatScope: MessageScope?
+    private(set) var chatDirectRecipientName: String?
+    private(set) var isChatDirectRecipientDeparted = false
     var collapsedChannels: [UUID: Set<UInt32>] = [:]
     var connectionProblem: String?
 
@@ -145,7 +147,7 @@ final class AppModel {
         let isSameServer = activeServer?.id == target.id && activeServer?.endpoint.matches(target.endpoint) == true
         if !isSameServer {
             chatDraft = ""
-            chatScope = nil
+            selectChatScope(nil)
             pendingChatScope = nil
             setWhisperTarget(nil)
         }
@@ -206,9 +208,37 @@ final class AppModel {
             screenShare.reset()
             UIApplication.shared.isIdleTimerDisabled = false
             stopPresence()
+            markChatDirectRecipientDeparted()
+        case .reconnecting:
+            markChatDirectRecipientDeparted()
         default:
             break
         }
+    }
+
+    func selectChatScope(_ scope: MessageScope?) {
+        chatScope = scope
+        isChatDirectRecipientDeparted = false
+        if case .user(let recipientSession) = scope {
+            chatDirectRecipientName = session.users[recipientSession]?.name
+        } else {
+            chatDirectRecipientName = nil
+        }
+    }
+
+    func isDirectRecipientPresent(session recipientSession: UInt32, named recipientName: String?) -> Bool {
+        guard let recipientName, let recipient = session.users[recipientSession] else { return false }
+        return recipient.name == recipientName
+    }
+
+    var isChatDirectRecipientAvailable: Bool {
+        guard case .user(let recipientSession) = chatScope else { return true }
+        return !isChatDirectRecipientDeparted && isDirectRecipientPresent(session: recipientSession, named: chatDirectRecipientName)
+    }
+
+    func markChatDirectRecipientDeparted() {
+        guard case .user = chatScope else { return }
+        isChatDirectRecipientDeparted = true
     }
 
     func setBackgrounded(_ backgrounded: Bool) {

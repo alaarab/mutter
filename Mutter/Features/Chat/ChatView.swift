@@ -14,7 +14,7 @@ struct ChatView: View {
 
     private var customScope: MessageScope? {
         get { model.chatScope }
-        nonmutating set { model.chatScope = newValue }
+        nonmutating set { model.selectChatScope(newValue) }
     }
 
     private var draftBinding: Binding<String> {
@@ -37,17 +37,17 @@ struct ChatView: View {
     private static let bottomTolerance: CGFloat = 32
     private static let dockTransitionSeconds = 0.25
     private static let messageInsertionSettleSeconds = 0.4
+    private static let photoRecipientLeftMessage = "That person has left or the connection dropped. Choose who to send the photo to."
 
     private var session: ServerSession { model.session }
 
     private var scope: MessageScope {
-        if let customScope, isValid(customScope) { return customScope }
+        if let customScope, isValid(customScope), !directRecipientLeft { return customScope }
         return .channel(session.me?.channelID ?? Channel.rootID)
     }
 
     private var directRecipientLeft: Bool {
-        guard let customScope, case .user = customScope else { return false }
-        return !isValid(customScope)
+        !model.isChatDirectRecipientAvailable
     }
 
     private func isValid(_ candidate: MessageScope) -> Bool {
@@ -190,18 +190,30 @@ struct ChatView: View {
         sendingImage = true
         defer { sendingImage = false }
         let limit = Int(session.serverInfo.imageMessageLength ?? UInt32(ImageMessageEncoder.defaultLimit))
+        guard !directRecipientLeft else {
+            imageError = Self.photoRecipientLeftMessage
+            return
+        }
         let target = scope
+        let targetRecipientName = model.chatDirectRecipientName
         let html = await Task.detached(priority: .userInitiated) { ImageMessageEncoder.html(for: image, limit: limit) }.value
         guard let html else {
             imageError = "That photo is too large for this server, even after shrinking it."
             return
         }
-        guard !directRecipientLeft else {
-            imageError = "That person has left. Choose who to send the photo to."
+        guard session.isConnected, isStillDeliverable(target, recipientName: targetRecipientName) else {
+            imageError = Self.photoRecipientLeftMessage
             return
         }
         imageError = nil
         model.client.sendText(html: html, to: target)
+    }
+
+    private func isStillDeliverable(_ target: MessageScope, recipientName: String?) -> Bool {
+        guard case .user(let recipientSession) = target else { return isValid(target) }
+        let isSameSelection = model.chatScope == target && model.chatDirectRecipientName == recipientName
+        if isSameSelection && model.isChatDirectRecipientDeparted { return false }
+        return model.isDirectRecipientPresent(session: recipientSession, named: recipientName)
     }
 
     private func beginFollowingThroughKeyboard(_ proxy: ScrollViewProxy) {
