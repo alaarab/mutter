@@ -50,6 +50,7 @@ struct RootView: View {
         }) { prompt in
             CertificateTrustSheet(prompt: prompt)
                 .interactiveDismissDisabled()
+                .onAppear { isTrustSheetOnScreen = true }
         }
         .onChange(of: model.trustPrompt?.id, initial: true) { _, _ in
             presentPendingTrustPrompt()
@@ -89,7 +90,6 @@ struct RootView: View {
         trustPresentationTask = Task {
             try? await Task.sleep(for: Self.modalHandoffDelay)
             guard !Task.isCancelled, !hasStorageError, !isTrustSheetOnScreen, model.trustPrompt?.id == pendingPrompt.id else { return }
-            isTrustSheetOnScreen = true
             presentedTrustPrompt = pendingPrompt
         }
     }
