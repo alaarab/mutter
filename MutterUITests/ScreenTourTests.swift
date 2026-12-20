@@ -85,7 +85,9 @@ final class ScreenTourTests: XCTestCase {
         capture("14-chat-typing")
         tapIfPresent(app.buttons["chat-send"])
         settle()
-        app.descendants(matching: .any)["chat-transcript"].firstMatch.swipeDown()
+        let transcript = app.descendants(matching: .any)["chat-transcript"].firstMatch
+        transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
         settle()
         capture("15-chat-after-send")
 
