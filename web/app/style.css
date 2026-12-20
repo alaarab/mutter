@@ -2479,13 +2479,10 @@ body[data-members="off"] #members {
 }
 
 @container screens (aspect-ratio < 1.4) {
-  .stage .screens[data-count="2"] {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .stage .screens[data-count="2"] .screen-tile {
+    grid-column: 1 / -1;
     justify-self: center;
-    width: min(100%, calc(max(88px, calc(50cqh - 54px)) * 16 / 9));
+    width: min(100%, max(240px, calc(max(88px, calc(50cqh - 54px)) * 16 / 9)));
   }
 
   .stage .screens[data-count="2"] .frame {
@@ -2500,7 +2497,7 @@ body[data-members="off"] #members {
 @container screens (width < 728px) {
   .stage .screens[data-count="2"] .screen-tile {
     justify-self: center;
-    width: min(100%, calc(max(88px, calc(50cqh - 54px)) * 16 / 9));
+    width: min(100%, max(240px, calc(max(88px, calc(50cqh - 54px)) * 16 / 9)));
   }
 
   .stage .screens[data-count="2"] .frame {
@@ -3692,7 +3689,7 @@ body[data-members="off"] #members {
     height: 34px;
   }
 
-  .stage .screens.spotlight .screen-tile:not(.spotlit) .stage-bar .icon {
+  .stage .screens.spotlight .screen-tile:not(.spotlit) .stage-bar > .icon {
     width: 28px;
     height: 28px;
   }
@@ -3714,6 +3711,11 @@ body[data-members="off"] #members {
 
 @media (max-width: 420px) {
   .voice-strip .talkers .names {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
