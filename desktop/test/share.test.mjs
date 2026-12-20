@@ -67,8 +67,9 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   boundedCleanup(t, 'fake server', () => server.close());
   const bridge = await phase('start the bridge', 20_000, () => startBridge());
   boundedCleanup(t, 'bridge', () => bridge.close());
-  const browser = await phase('launch the viewer browser', 45_000, () => launch({ fakeMedia: false }));
-  boundedCleanup(t, 'viewer browser', () => browser.close());
+  const launching = launch({ fakeMedia: false });
+  boundedCleanup(t, 'viewer browser', async () => (await launching.catch(() => null))?.close(), 60_000);
+  const browser = await phase('launch the viewer browser', 55_000, () => launching);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mutter-desktop-share-'));
   let electronProcess = null;
   let electronExited = null;
@@ -97,7 +98,7 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   child.once('error', error => { diagnostics += `\nElectron spawn failed: ${error.message}`; });
   const record = bytes => {
     diagnostics = (diagnostics + bytes).slice(-8000);
-    endpoint ??= diagnostics.match(/DevTools listening on (ws:\/\/\S+)/)?.[1];
+    endpoint ??= diagnostics.match(/DevTools listening on (ws:\/\/\S+)\r?\n/)?.[1];
     if (process.env.VERBOSE) process.stderr.write(bytes);
   };
   child.stdout.on('data', record);

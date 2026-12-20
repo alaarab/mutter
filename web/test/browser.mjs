@@ -90,7 +90,7 @@ export async function launch({ fakeMedia = true, args: extraArgs = [], verbose =
   child.once('error', error => { spawnError = error; });
   child.stderr.on('data', bytes => {
     diagnostics = (diagnostics + bytes.toString()).slice(-4096);
-    endpoint ??= diagnostics.match(/DevTools listening on (ws:\/\/\S+)/)?.[1];
+    endpoint ??= diagnostics.match(/DevTools listening on (ws:\/\/\S+)\r?\n/)?.[1];
     if (verbose) process.stderr.write(bytes);
   });
   for (let attempt = 0; attempt < STARTUP_ATTEMPTS && !endpoint; attempt++) {
@@ -195,6 +195,7 @@ export class Page {
 
   async goto(url) {
     const loaded = this.browser.devtools.once('Page.loadEventFired', this.sessionId);
+    loaded.catch(() => {});
     const navigation = await this.send('Page.navigate', { url });
     if (navigation.errorText) {
       throw new Error(`navigate ${url}: ${navigation.errorText}`);
@@ -282,7 +283,11 @@ export class DevToolsConnection {
       this.socket.onerror = () => reject(new Error('CDP socket failed'));
     });
     this.socket.onmessage = (event) => this.receive(JSON.parse(event.data));
+    this.closeWaiters = new Set();
     this.socket.onclose = () => {
+      for (const onClose of [...this.closeWaiters]) {
+        onClose();
+      }
       for (const pending of this.pending.values()) {
         clearTimeout(pending.timer);
         pending.reject(new Error('DevTools connection closed'));
@@ -337,16 +342,30 @@ export class DevToolsConnection {
     this.listeners.get(method).push(listener);
   }
 
-  once(method, sessionId) {
-    return new Promise((resolve) => {
+  once(method, sessionId, milliseconds = 30_000) {
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.closeWaiters.delete(onClose);
+        const listeners = this.listeners.get(method);
+        listeners.splice(listeners.indexOf(listener), 1);
+      };
       const listener = (params, session) => {
         if (session !== sessionId) {
           return;
         }
-        const listeners = this.listeners.get(method);
-        listeners.splice(listeners.indexOf(listener), 1);
+        finish();
         resolve(params);
       };
+      const onClose = () => {
+        finish();
+        reject(new Error(`DevTools connection closed while waiting for ${method}`));
+      };
+      const timer = setTimeout(() => {
+        finish();
+        reject(new Error(`DevTools timed out waiting for ${method}`));
+      }, milliseconds);
+      this.closeWaiters.add(onClose);
       this.on(method, listener);
     });
   }
