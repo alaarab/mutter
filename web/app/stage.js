@@ -158,8 +158,12 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   }
 
   function replaceBar(tile, bar) {
+    const focusedLabel = tile.bar.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
     tile.bar.replaceWith(bar);
     tile.bar = bar;
+    if (focusedLabel) {
+      [...bar.querySelectorAll('[aria-label]')].find((button) => button.getAttribute('aria-label') === focusedLabel)?.focus();
+    }
   }
 
   function labelled(button, label) {
@@ -186,17 +190,22 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
         menu.querySelector('button')?.focus();
       }
     }, 'more'), `More for ${name}`);
-    toggle.setAttribute('aria-haspopup', 'true');
+    const menuId = `more-menu-${tile.key}`;
+    toggle.setAttribute('aria-controls', menuId);
     toggle.setAttribute('aria-expanded', String(tile.element.classList.contains('menu-open')));
     for (const item of items) {
       item.append(el('span', { className: 'menu-label', textContent: item.title }));
       const action = item.onclick;
       item.onclick = (event) => {
+        const wasOpen = tile.element.classList.contains('menu-open');
         closeMenus();
+        if (wasOpen) {
+          toggle.focus();
+        }
         action(event);
       };
     }
-    const menu = el('div', { className: 'more-menu' }, ...items);
+    const menu = el('div', { className: 'more-menu', id: menuId }, ...items);
     return [toggle, menu];
   }
 
@@ -446,6 +455,13 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   client.addEventListener('users', render);
   document.addEventListener('pointerdown', (event) => {
     if (!event.target.closest?.('.screen-tile.menu-open .more, .screen-tile.menu-open .more-menu')) {
+      closeMenus();
+    }
+  });
+  stage.addEventListener('focusout', (event) => {
+    const disclosure = (node) => node?.closest?.('.screen-tile.menu-open .more, .screen-tile.menu-open .more-menu');
+    const leaving = disclosure(event.target);
+    if (leaving && leaving.closest('.screen-tile') !== disclosure(event.relatedTarget)?.closest('.screen-tile') && event.relatedTarget) {
       closeMenus();
     }
   });

@@ -2211,21 +2211,6 @@ body[data-members="off"] #members {
   box-shadow: none;
 }
 
-@container (max-width: 220px) {
-  .room-name {
-    left: 8px;
-    bottom: 8px;
-    max-width: calc(100% - 16px);
-    padding: 3px 8px;
-    font-size: 12px;
-  }
-
-  .room-live {
-    top: 8px;
-    right: 8px;
-  }
-}
-
 .room-tile video {
   position: absolute;
   inset: 0;
@@ -2290,6 +2275,21 @@ body[data-members="off"] #members {
   color: var(--on-status);
   font: 800 10.5px var(--display);
   letter-spacing: .04em;
+}
+
+@container (max-width: 220px) {
+  .room-name {
+    left: 8px;
+    bottom: 8px;
+    max-width: calc(100% - 16px);
+    padding: 3px 8px;
+    font-size: 12px;
+  }
+
+  .room-live {
+    top: 8px;
+    right: 8px;
+  }
 }
 
 .room-hint {
@@ -2457,18 +2457,18 @@ body[data-members="off"] #members {
 }
 
 .stage .screens:not(.spotlight):not([data-count="1"]):not([data-count="2"]):not([data-count="3"]) .frame {
-  max-height: calc(50cqh - 54px);
+  max-height: max(88px, calc(50cqh - 54px));
 }
 
 @container screens (width < 728px) {
   .stage .screens[data-count="2"] .frame {
-    max-height: calc(50cqh - 54px);
+    max-height: max(88px, calc(50cqh - 54px));
   }
 }
 
 @container screens (width < 1096px) {
   .stage .screens[data-count="3"] .frame {
-    max-height: calc(50cqh - 54px);
+    max-height: max(88px, calc(50cqh - 54px));
   }
 }
 
