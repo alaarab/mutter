@@ -64,6 +64,7 @@ public struct User: Identifiable, Hashable, Sendable {
     public var id: UInt32 { session }
     public var session: UInt32
     public var name: String
+    public var arrivalNumber = 0
     public var userID: UInt32?
     public var channelID: UInt32 = Channel.rootID
     public var isMuted = false
@@ -134,6 +135,7 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     public var isOwn = false
     /// Set on your own messages only.
     public var delivery: MessageDelivery?
+    public var recipientArrivalNumber: Int?
 
     public init(senderSession: UInt32?, senderName: String, html: String, scope: MessageScope, isOwn: Bool = false) {
         self.senderSession = senderSession

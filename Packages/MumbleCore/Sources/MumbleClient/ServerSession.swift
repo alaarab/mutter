@@ -21,6 +21,7 @@ public final class ServerSession {
     public internal(set) var registeredUsers: [RegisteredUser] = []
     public internal(set) var isTransmitting = false
     public internal(set) var unreadCount = 0
+    public internal(set) var connectionNumber = 0
     public internal(set) var serverCertificate: ServerCertificateInfo?
     public internal(set) var wasConnectedThisSession = false
     public var isChatVisible = false {

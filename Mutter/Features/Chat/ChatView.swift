@@ -12,10 +12,7 @@ struct ChatView: View {
         nonmutating set { model.chatDraft = newValue }
     }
 
-    private var customScope: MessageScope? {
-        get { model.chatScope }
-        nonmutating set { model.selectChatScope(newValue) }
-    }
+    private var customScope: MessageScope? { model.chatScope }
 
     private var draftBinding: Binding<String> {
         Binding(get: { model.chatDraft }, set: { model.chatDraft = $0 })
@@ -156,8 +153,7 @@ struct ChatView: View {
         .background(Theme.background)
         .onChange(of: model.pendingChatScope, initial: true) { _, pending in
             if let pending {
-                customScope = pending
-                model.pendingChatScope = nil
+                model.applyPendingChatScope()
                 composerFocused = true
             }
         }
@@ -195,25 +191,30 @@ struct ChatView: View {
             return
         }
         let target = scope
-        let targetRecipientName = model.chatDirectRecipientName
+        let targetRecipientArrivalNumber = directRecipientArrivalNumber(for: target)
+        let targetConnectionNumber = session.connectionNumber
         let html = await Task.detached(priority: .userInitiated) { ImageMessageEncoder.html(for: image, limit: limit) }.value
         guard let html else {
             imageError = "That photo is too large for this server, even after shrinking it."
             return
         }
-        guard session.isConnected, isStillDeliverable(target, recipientName: targetRecipientName) else {
+        guard isStillDeliverable(target, recipientArrivalNumber: targetRecipientArrivalNumber, connectionNumber: targetConnectionNumber) else {
             imageError = Self.photoRecipientLeftMessage
             return
         }
         imageError = nil
-        model.client.sendText(html: html, to: target)
+        model.client.sendText(html: html, to: target, recipientArrivalNumber: targetRecipientArrivalNumber, connectionNumber: targetConnectionNumber)
     }
 
-    private func isStillDeliverable(_ target: MessageScope, recipientName: String?) -> Bool {
+    private func directRecipientArrivalNumber(for target: MessageScope) -> Int? {
+        guard case .user = target else { return nil }
+        return model.chatDirectRecipientArrivalNumber
+    }
+
+    private func isStillDeliverable(_ target: MessageScope, recipientArrivalNumber: Int?, connectionNumber: Int) -> Bool {
+        guard session.isConnected, connectionNumber == session.connectionNumber else { return false }
         guard case .user(let recipientSession) = target else { return isValid(target) }
-        let isSameSelection = model.chatScope == target && model.chatDirectRecipientName == recipientName
-        if isSameSelection && model.isChatDirectRecipientDeparted { return false }
-        return model.isDirectRecipientPresent(session: recipientSession, named: recipientName)
+        return model.isDirectRecipientPresent(session: recipientSession, arrivalNumber: recipientArrivalNumber, connectionNumber: connectionNumber)
     }
 
     private func beginFollowingThroughKeyboard(_ proxy: ScrollViewProxy) {
@@ -256,16 +257,16 @@ struct ChatView: View {
                 Menu {
                     Section("Send to") {
                         if let mine = session.myChannel {
-                            Button { customScope = nil } label: { Label("#\(mine.name) (your channel)", systemImage: "number") }
+                            Button { model.selectChatScope(nil) } label: { Label("#\(mine.name) (your channel)", systemImage: "number") }
                             if !session.children(of: mine.id).isEmpty {
-                                Button { customScope = .tree(mine.id) } label: { Label("#\(mine.name) and sub-channels", systemImage: "arrow.triangle.branch") }
+                                Button { model.selectChatScope(.tree(mine.id)) } label: { Label("#\(mine.name) and sub-channels", systemImage: "arrow.triangle.branch") }
                             }
                         }
                         let others = session.users.values.filter { $0.session != session.mySession }.sorted { $0.name < $1.name }
-                        if !others.isEmpty {
+                        if !others.isEmpty && session.isConnected {
                             Menu("Direct message") {
                                 ForEach(others) { user in
-                                    Button { customScope = .user(user.session) } label: { Text(user.name) }
+                                    Button { model.selectChatScope(.user(user.session), recipientArrivalNumber: user.arrivalNumber) } label: { Text(user.name) }
                                 }
                             }
                         }
@@ -358,7 +359,12 @@ struct ChatView: View {
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
-        model.client.sendText(html: ChatMarkdown.html(from: text), to: scope)
+        model.client.sendText(
+            html: ChatMarkdown.html(from: text),
+            to: scope,
+            recipientArrivalNumber: directRecipientArrivalNumber(for: scope),
+            connectionNumber: session.connectionNumber
+        )
         draft = ""
         Haptics.impact(.light)
     }

@@ -37,10 +37,11 @@ final class AppModel {
     var trustPrompt: TrustPrompt?
     var toast: SessionNotice?
     var pendingChatScope: MessageScope?
+    private(set) var pendingDirectRecipientArrivalNumber: Int?
     var chatDraft = ""
     private(set) var chatScope: MessageScope?
-    private(set) var chatDirectRecipientName: String?
-    private(set) var isChatDirectRecipientDeparted = false
+    private(set) var chatDirectRecipientArrivalNumber: Int?
+    private(set) var chatScopeConnectionNumber = 0
     var collapsedChannels: [UUID: Set<UInt32>] = [:]
     var connectionProblem: String?
 
@@ -149,6 +150,7 @@ final class AppModel {
             chatDraft = ""
             selectChatScope(nil)
             pendingChatScope = nil
+            pendingDirectRecipientArrivalNumber = nil
             setWhisperTarget(nil)
         }
         activeServer = target
@@ -208,37 +210,43 @@ final class AppModel {
             screenShare.reset()
             UIApplication.shared.isIdleTimerDisabled = false
             stopPresence()
-            markChatDirectRecipientDeparted()
-        case .reconnecting:
-            markChatDirectRecipientDeparted()
         default:
             break
         }
     }
 
-    func selectChatScope(_ scope: MessageScope?) {
-        chatScope = scope
-        isChatDirectRecipientDeparted = false
-        if case .user(let recipientSession) = scope {
-            chatDirectRecipientName = session.users[recipientSession]?.name
-        } else {
-            chatDirectRecipientName = nil
-        }
+    func requestDirectMessage(to recipient: User) {
+        pendingDirectRecipientArrivalNumber = recipient.arrivalNumber
+        pendingChatScope = .user(recipient.session)
     }
 
-    func isDirectRecipientPresent(session recipientSession: UInt32, named recipientName: String?) -> Bool {
-        guard let recipientName, let recipient = session.users[recipientSession] else { return false }
-        return recipient.name == recipientName
+    func applyPendingChatScope() {
+        guard let pending = pendingChatScope else { return }
+        let recipientArrivalNumber = pendingDirectRecipientArrivalNumber
+        pendingChatScope = nil
+        pendingDirectRecipientArrivalNumber = nil
+        selectChatScope(pending, recipientArrivalNumber: recipientArrivalNumber)
+    }
+
+    func selectChatScope(_ scope: MessageScope?, recipientArrivalNumber: Int? = nil) {
+        chatScope = scope
+        if case .user = scope {
+            chatDirectRecipientArrivalNumber = recipientArrivalNumber
+        } else {
+            chatDirectRecipientArrivalNumber = nil
+        }
+        chatScopeConnectionNumber = session.connectionNumber
+    }
+
+    func isDirectRecipientPresent(session recipientSession: UInt32, arrivalNumber: Int?, connectionNumber: Int) -> Bool {
+        guard let arrivalNumber, connectionNumber == session.connectionNumber,
+              let recipient = session.users[recipientSession] else { return false }
+        return recipient.arrivalNumber == arrivalNumber
     }
 
     var isChatDirectRecipientAvailable: Bool {
         guard case .user(let recipientSession) = chatScope else { return true }
-        return !isChatDirectRecipientDeparted && isDirectRecipientPresent(session: recipientSession, named: chatDirectRecipientName)
-    }
-
-    func markChatDirectRecipientDeparted() {
-        guard case .user = chatScope else { return }
-        isChatDirectRecipientDeparted = true
+        return isDirectRecipientPresent(session: recipientSession, arrivalNumber: chatDirectRecipientArrivalNumber, connectionNumber: chatScopeConnectionNumber)
     }
 
     func setBackgrounded(_ backgrounded: Bool) {

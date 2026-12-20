@@ -65,7 +65,7 @@ struct UserSheet: View {
                                 })
                             }
                             Button {
-                                model.pendingChatScope = .user(user.session)
+                                model.requestDirectMessage(to: user)
                                 dismiss()
                             } label: { Label("Send a message", systemImage: "bubble.left") }
                         } header: { SectionLabel(text: "For you only") }
