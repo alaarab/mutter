@@ -5,15 +5,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alaarab.mutter.MutterApplication
@@ -71,8 +71,8 @@ fun IdentitiesScreen(app: MutterApplication) {
     val identities by app.store.identities.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var name by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val name = rememberTextFieldState()
+    val password = remember { TextFieldState() }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val picker =
@@ -88,11 +88,11 @@ fun IdentitiesScreen(app: MutterApplication) {
                                 } ?: error("Cannot read certificate")
                             app.identities.import(
                                 bytes,
-                                password.toCharArray(),
-                                name.ifBlank { "Imported identity" },
+                                password.text.toString().toCharArray(),
+                                name.text.toString().ifBlank { "Imported identity" },
                             )
                         }
-                        password = ""
+                        password.clearText()
                     } catch (failure: Exception) {
                         error = failure.message ?: "Cannot import this certificate"
                     } finally {
@@ -137,10 +137,9 @@ fun IdentitiesScreen(app: MutterApplication) {
         item {
             OutlinedTextField(
                 name,
-                { name = it },
                 Modifier.fillMaxWidth(),
                 label = { Text("Identity name") },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
             )
         }
         item {
@@ -150,7 +149,7 @@ fun IdentitiesScreen(app: MutterApplication) {
                         busy = true
                         try {
                             withContext(Dispatchers.IO) {
-                                app.identities.create(name.ifBlank { "Mutter" })
+                                app.identities.create(name.text.toString().ifBlank { "Mutter" })
                             }
                         } catch (failure: Exception) {
                             error = failure.message
@@ -166,12 +165,12 @@ fun IdentitiesScreen(app: MutterApplication) {
         }
         item {
             SectionLabel("Import .p12")
-            OutlinedTextField(
+            OutlinedSecureTextField(
                 password,
-                { password = it },
                 Modifier.fillMaxWidth(),
                 label = { Text("Certificate password") },
-                visualTransformation = PasswordVisualTransformation(),
+                textObfuscationMode = TextObfuscationMode.Hidden,
+                keyboardOptions = KeyboardOptions.Default,
             )
             OutlinedButton(
                 { picker.launch(arrayOf("application/x-pkcs12", "application/octet-stream")) },
