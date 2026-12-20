@@ -186,13 +186,17 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     return button;
   }
 
+  function isShownAsPopover(menu) {
+    return !!menu?.showPopover && menu.matches(':popover-open');
+  }
+
   function closeMenus(except = null) {
     for (const open of stage.querySelectorAll('.screen-tile.menu-open')) {
       if (open !== except) {
         open.classList.remove('menu-open');
         open.querySelector('.more')?.setAttribute('aria-expanded', 'false');
         const menu = open.querySelector('.more-menu');
-        if (menu?.matches(':popover-open')) {
+        if (isShownAsPopover(menu)) {
           menu.hidePopover();
         }
       }
@@ -205,11 +209,15 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     if (!toggle || !menu?.showPopover || toggle.offsetParent === null) {
       return;
     }
+    const anchor = toggle.getBoundingClientRect();
+    if (anchor.bottom < 0 || anchor.top > window.innerHeight) {
+      closeMenus();
+      return;
+    }
     if (!menu.matches(':popover-open')) {
       menu.showPopover();
     }
     const margin = 8;
-    const anchor = toggle.getBoundingClientRect();
     const width = menu.offsetWidth;
     const height = menu.offsetHeight;
     const left = Math.min(Math.max(margin, anchor.right - width), window.innerWidth - width - margin);
@@ -228,7 +236,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       if (opening) {
         placeMenu(tile.element);
         menu.querySelector('button')?.focus();
-      } else if (menu.matches(':popover-open')) {
+      } else if (isShownAsPopover(menu)) {
         menu.hidePopover();
       }
     }, 'more'), `More for ${name}`);
