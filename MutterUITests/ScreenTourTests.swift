@@ -6,6 +6,7 @@ final class ScreenTourTests: XCTestCase {
 
     private static let connectAttemptLimit = 3
     private static let connectAttemptSeconds: TimeInterval = 45
+    private static let leaveSessionSeconds: TimeInterval = 20
 
     func testScreenTour() throws {
         try XCTSkipUnless(FakeServer.isListening(on: FakeServer.screenTourPort), FakeServer.screenTourSkipReason)
@@ -149,32 +150,34 @@ final class ScreenTourTests: XCTestCase {
     }
 
     private func leaveStalledSession() -> Bool {
-        dismissUnsignedBuildStorageAlert()
-        if app.buttons["Trust & connect"].exists {
+        let homeNavigationBar = app.navigationBars["Mutter"]
+        let deadline = Date().addingTimeInterval(Self.leaveSessionSeconds)
+        while Date() < deadline {
+            if homeNavigationBar.exists { return true }
+            dismissUnsignedBuildStorageAlert()
             let declineTrustButton = app.buttons["Cancel"].firstMatch
-            if declineTrustButton.exists && declineTrustButton.isHittable {
+            if app.buttons["Trust & connect"].exists && declineTrustButton.exists && declineTrustButton.isHittable {
                 declineTrustButton.tap()
-                settle(seconds: 2)
+                settle()
+                continue
             }
-        }
-        let connectionAlertButton = app.alerts.buttons["OK"].firstMatch
-        if connectionAlertButton.exists && connectionAlertButton.isHittable {
-            connectionAlertButton.tap()
+            let connectionAlertButton = app.alerts.buttons["OK"].firstMatch
+            if connectionAlertButton.exists && connectionAlertButton.isHittable {
+                connectionAlertButton.tap()
+                settle()
+                continue
+            }
+            let leaveButton = app.buttons["Leave"].firstMatch
+            let backButton = app.buttons["Back to servers"].firstMatch
+            if leaveButton.exists && leaveButton.isHittable {
+                leaveButton.tap()
+            } else if backButton.exists && backButton.isHittable {
+                backButton.tap()
+            }
             settle()
         }
-        let leaveButton = app.buttons["Leave"].firstMatch
-        let backButton = app.buttons["Back to servers"].firstMatch
-        if leaveButton.exists && leaveButton.isHittable {
-            leaveButton.tap()
-        } else if backButton.exists && backButton.isHittable {
-            backButton.tap()
-        }
-        settle(seconds: 2)
-        guard app.navigationBars["Mutter"].waitForExistence(timeout: 10) else {
-            print("screen tour: home screen not reachable after leaving, \(connectionStatusSummary())")
-            return false
-        }
-        return true
+        print("screen tour: home screen not reachable after leaving, \(connectionStatusSummary())")
+        return false
     }
 
     private func waitForConnectedSession(seconds: TimeInterval) -> Bool {
