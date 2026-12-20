@@ -6,7 +6,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -15,39 +15,14 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-internal class FormFieldState(val state: TextFieldState, val input: InputTransformation)
-
-// The owner handles restoration, so passwords need no extra saved-state copy.
-@Composable
-internal fun rememberFormFieldState(value: String, change: (String) -> Unit): FormFieldState {
-    val onChange by rememberUpdatedState(change)
-    val sync = remember { FormFieldSync(value) }
-    val field = remember {
-        FormFieldState(
-            TextFieldState(value),
-            InputTransformation {
-                // Save and Connect can read the owner immediately after this edit.
-                val text = asCharSequence().toString()
-                if (!text.contentEquals(originalText)) sync.edit(text, onChange)
-            },
-        )
-    }
-    SideEffect {
-        sync.replacement(value)?.let { field.state.setTextAndPlaceCursorAtEnd(it) }
-    }
-    return field
-}
-
 @Composable
 fun FormField(
-    value: String,
-    change: (String) -> Unit,
+    state: TextFieldState,
     title: String,
     secret: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
 ) {
     val p = LocalPalette.current
-    val fieldState = rememberFormFieldState(value, change)
     val modifier =
         Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(vertical = 10.dp).semantics {
             contentDescription = title
@@ -55,15 +30,14 @@ fun FormField(
     val style = MaterialTheme.typography.bodyLarge.copy(color = p.ink)
     val cursor = SolidColor(p.accent)
     val decorator = TextFieldDecorator { field ->
-        if (fieldState.state.text.isEmpty())
+        if (state.text.isEmpty())
             Text(title, style = MaterialTheme.typography.bodyLarge, color = p.muted)
         field()
     }
     if (secret) {
         BasicSecureTextField(
-            fieldState.state,
+            state,
             modifier,
-            inputTransformation = fieldState.input,
             textStyle = style,
             cursorBrush = cursor,
             textObfuscationMode = TextObfuscationMode.Hidden,
@@ -73,9 +47,8 @@ fun FormField(
         )
     } else {
         BasicTextField(
-            fieldState.state,
+            state,
             modifier,
-            inputTransformation = fieldState.input,
             textStyle = style,
             cursorBrush = cursor,
             lineLimits = TextFieldLineLimits.SingleLine,

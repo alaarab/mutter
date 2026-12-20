@@ -11,6 +11,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -57,9 +58,30 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
+    val defaultUsername = remember { TextFieldState(settings.defaultUsername) }
+    val stun = remember { TextFieldState(settings.stun) }
+    val turn = remember { TextFieldState(settings.turn) }
+    val turnUser = remember { TextFieldState(settings.turnUser) }
+    val turnPassword = remember { TextFieldState(settings.turnPassword) }
+
+    fun withFields(value: Settings) =
+        value.copy(
+            defaultUsername = defaultUsername.text.toString(),
+            stun = stun.text.toString(),
+            turn = turn.text.toString(),
+            turnUser = turnUser.text.toString(),
+            turnPassword = turnPassword.text.toString(),
+        )
+
     fun save(value: Settings) {
-        app.store.saveSettings(value)
+        app.store.saveSettings(withFields(value))
     }
+
+    // Settings autosave. Flush the last edit even if the sheet closes before recomposition.
+    val edited = withFields(settings)
+    if (edited != settings) SideEffect { app.store.updateSettings(::withFields) }
+    DisposableEffect(app) { onDispose { app.store.updateSettings(::withFields) } }
+
     // The sheet's content view can compose before it is attached to the dialog.
     // Read the owner from its window so recreation still registers the handler.
     val view = LocalView.current
@@ -127,8 +149,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                 item {
                                     AppCard(Modifier.fillMaxWidth()) {
                                         FormField(
-                                            settings.defaultUsername,
-                                            { save(settings.copy(defaultUsername = it)) },
+                                            defaultUsername,
                                             "Default username",
                                         )
                                     }
@@ -207,21 +228,18 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                 item {
                                     AppCard(Modifier.fillMaxWidth()) {
                                         FormField(
-                                            settings.turn,
-                                            { save(settings.copy(turn = it)) },
+                                            turn,
                                             "TURN server",
                                             keyboardType = KeyboardType.Uri,
                                         )
                                         SectionDivider()
                                         FormField(
-                                            settings.turnUser,
-                                            { save(settings.copy(turnUser = it)) },
+                                            turnUser,
                                             "TURN username",
                                         )
                                         SectionDivider()
                                         FormField(
-                                            settings.turnPassword,
-                                            { save(settings.copy(turnPassword = it)) },
+                                            turnPassword,
                                             "TURN password",
                                             secret = true,
                                         )
@@ -387,53 +405,33 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                 }
                                 item { SectionLabel("Connection") }
                                 item {
-                                    val field =
-                                        rememberFormFieldState(settings.stun) {
-                                            save(settings.copy(stun = it))
-                                        }
                                     OutlinedTextField(
-                                        field.state,
+                                        stun,
                                         Modifier.fillMaxWidth(),
-                                        inputTransformation = field.input,
                                         label = { Text("STUN server") },
                                         lineLimits = TextFieldLineLimits.SingleLine,
                                     )
                                 }
                                 item {
-                                    val field =
-                                        rememberFormFieldState(settings.turn) {
-                                            save(settings.copy(turn = it))
-                                        }
                                     OutlinedTextField(
-                                        field.state,
+                                        turn,
                                         Modifier.fillMaxWidth(),
-                                        inputTransformation = field.input,
                                         label = { Text("TURN server (optional)") },
                                         lineLimits = TextFieldLineLimits.SingleLine,
                                     )
                                 }
                                 item {
-                                    val field =
-                                        rememberFormFieldState(settings.turnUser) {
-                                            save(settings.copy(turnUser = it))
-                                        }
                                     OutlinedTextField(
-                                        field.state,
+                                        turnUser,
                                         Modifier.fillMaxWidth(),
-                                        inputTransformation = field.input,
                                         label = { Text("TURN username") },
                                         lineLimits = TextFieldLineLimits.SingleLine,
                                     )
                                 }
                                 item {
-                                    val field =
-                                        rememberFormFieldState(settings.turnPassword) {
-                                            save(settings.copy(turnPassword = it))
-                                        }
                                     OutlinedSecureTextField(
-                                        field.state,
+                                        turnPassword,
                                         Modifier.fillMaxWidth(),
-                                        inputTransformation = field.input,
                                         label = { Text("TURN password") },
                                         textObfuscationMode = TextObfuscationMode.Hidden,
                                         keyboardOptions = KeyboardOptions.Default,
