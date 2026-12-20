@@ -55,6 +55,7 @@ jobs:
         env:
           FAKE_UDP: '0'
       - run: node web/test/share.test.mjs
+      - run: node web/test/share-group.test.mjs
       - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends coturn
       - run: node --test web/test/share-turn.test.mjs
       - run: node --test --test-concurrency=1 web/test/share-network.test.mjs

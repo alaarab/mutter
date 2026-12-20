@@ -70,7 +70,10 @@ sharer                                 viewer
 ```
 
 The sharer keeps one `RTCPeerConnection` per viewer (a small mesh; the typical channel has a
-handful of people). A viewer watches one share at a time.
+handful of people). Everyone in a channel can share at once. The web and desktop clients keep
+one connection per watched sharer, so a viewer can watch several shares side by side
+(`web/test/share-group.test.mjs` runs three sharers who all watch each other). The phone apps
+watch one share at a time; the wire protocol is the same either way.
 
 Rules both sides follow:
 

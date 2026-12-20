@@ -1,0 +1,154 @@
+import { startEnvironment, createReporter, openClient, sleep } from './harness.mjs';
+
+const environment = await startEnvironment({ chromeArgs: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+const { server, shots } = environment;
+const { check, step, checkNoPageErrors, finish } = createReporter();
+
+const rateLimited = [];
+server.on('drop', (event) => rateLimited.push(event));
+
+const SHARERS = [
+  { name: 'Alpha', width: 640, height: 360, hue: 10 },
+  { name: 'Bravo', width: 480, height: 270, hue: 130 },
+  { name: 'Charlie', width: 320, height: 180, hue: 250 },
+];
+
+function startCanvasShare({ name, width, height, hue }) {
+  return `(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = ${width};
+    canvas.height = ${height};
+    const context = canvas.getContext('2d');
+    let frame = 0;
+    setInterval(() => {
+      context.fillStyle = \`hsl(${hue} 70% \${35 + (frame++ % 30)}%)\`;
+      context.fillRect(0, 0, ${width}, ${height});
+      context.fillStyle = '#fff';
+      context.font = 'bold ${Math.round(height / 6)}px sans-serif';
+      context.fillText(${JSON.stringify(name)}, 20, ${Math.round(height / 2)});
+      context.font = '${Math.round(height / 12)}px sans-serif';
+      context.fillText('frame ' + frame, 20, ${Math.round(height * 0.75)});
+    }, 33);
+    return mutter.share.start({ stream: canvas.captureStream(30), contentHint: 'motion' });
+  })()`;
+}
+
+const sessionOf = (name) => `[...mutter.client.users.values()].find((user) => user.name === ${JSON.stringify(name)}).session`;
+
+try {
+  const pages = [];
+  for (const sharer of SHARERS) {
+    const page = await openClient(environment, sharer.name);
+    await page.eval(`mutter.settings.transmitMode = 'ptt'`);
+    pages.push({ ...sharer, page });
+  }
+  for (const { page } of pages) {
+    await page.waitFor(`mutter.client.users.size === ${SHARERS.length}`);
+  }
+
+  await step('three people share their screens at the same time', async () => {
+    await Promise.all(pages.map(({ page, ...sharer }) => page.eval(startCanvasShare(sharer))));
+    for (const { page } of pages) {
+      await page.waitFor('!!mutter.share.sharing', { label: 'sharing started' });
+      await page.waitFor(`mutter.share.available.size === ${SHARERS.length - 1}`, { timeout: 8000, label: 'every other share announced' });
+      await page.waitFor(`document.querySelector('.offers .watch-all')?.textContent === 'Watch all ${SHARERS.length - 1}'`);
+    }
+  });
+
+  await step('everyone watches both other shares at once and each tile shows its own sharer', async () => {
+    await Promise.all(pages.map(({ page }) => page.click('.offers .watch-all')));
+    for (const { name, page } of pages) {
+      for (const other of pages.filter((candidate) => candidate.name !== name)) {
+        const watch = `mutter.share.watches.get(${sessionOf(other.name)})`;
+        await page.waitFor(`${watch}?.state === 'connected'`, { timeout: 25_000, label: `${name} connected to ${other.name}` });
+        await page.waitFor(`${watch}?.stats.w === ${other.width} && ${watch}.stats.h === ${other.height}`, {
+          timeout: 15_000,
+          label: `${name} receives ${other.name}'s ${other.width}×${other.height}`,
+        });
+      }
+      await page.waitFor(
+        `[...document.querySelectorAll('#stage .screen-tile video.remote')].filter((video) => video.getVideoPlaybackQuality().totalVideoFrames > 2).length === ${SHARERS.length - 1}`,
+        { timeout: 10_000, label: `${name} decodes both remote videos` }
+      );
+      const tiles = await page.eval(`document.querySelectorAll('#stage .screen-tile').length`);
+      if (tiles !== SHARERS.length) {
+        throw new Error(`${name} shows ${tiles} tiles, expected ${SHARERS.length}`);
+      }
+      const titles = await page.eval(`[...document.querySelectorAll('#stage .stage-bar:not(.own) .title strong')].map((title) => title.textContent).sort().join(',')`);
+      const expected = pages.filter((candidate) => candidate.name !== name).map((candidate) => candidate.name).sort().join(',');
+      if (titles !== expected) {
+        throw new Error(`${name} tiles are titled ${titles}, expected ${expected}`);
+      }
+      await page.waitFor(`mutter.share.viewerCount === ${SHARERS.length - 1}`, { timeout: 8000, label: `${name} serves both viewers` });
+    }
+    if (shots) {
+      await pages[0].page.send('Page.bringToFront');
+      await sleep(500);
+      await pages[0].page.screenshot(`${shots}/group-01-three-shares.png`);
+    }
+  });
+
+  await step('spotlighting one share keeps every video in the page', async () => {
+    const { page } = pages[0];
+    await page.eval(`(() => {
+      window.groupVideos = [...document.querySelectorAll('#stage video')];
+      window.groupVideoLeftPage = false;
+      new MutationObserver((records) => {
+        if (records.some((record) => [...record.removedNodes].some((node) => window.groupVideos.some((video) => node === video || node.contains?.(video))))) {
+          window.groupVideoLeftPage = true;
+        }
+      }).observe(document.getElementById('stage'), { childList: true, subtree: true });
+    })()`);
+    await page.eval(`document.querySelector('#stage .stage-bar:not(.own) .icon[title="Spotlight"]').click()`);
+    await page.waitFor(`document.querySelector('#stage .screens').classList.contains('spotlight') && !!document.querySelector('#stage .screen-tile.spotlit video.remote')`);
+    if (shots) {
+      await sleep(300);
+      await page.screenshot(`${shots}/group-02-spotlight.png`);
+    }
+    await page.eval(`document.querySelector('#stage .icon[title="Show all screens"]').click()`);
+    await page.waitFor(`!document.querySelector('#stage .screens').classList.contains('spotlight')`);
+    const kept = await page.eval(`!window.groupVideoLeftPage && window.groupVideos.every((video) => video.isConnected && !video.paused)`);
+    if (!kept) {
+      throw new Error('switching the layout took a video out of the page');
+    }
+  });
+
+  await step('stopping one watch leaves the other watch connected', async () => {
+    const { page } = pages[0];
+    const bravo = sessionOf('Bravo');
+    const charlie = sessionOf('Charlie');
+    await page.eval(`mutter.share.unwatch(${bravo})`);
+    await page.waitFor(`!mutter.share.watches.has(${bravo}) && document.querySelectorAll('#stage .screen-tile').length === 2`);
+    await pages[1].page.waitFor('mutter.share.viewerCount === 1', { timeout: 5000, label: 'Bravo released Alpha' });
+    await sleep(1000);
+    if ((await page.eval(`mutter.share.watches.get(${charlie})?.state`)) !== 'connected') {
+      throw new Error('unwatching Bravo broke the watch on Charlie');
+    }
+    await page.eval(`mutter.share.watch(${bravo})`);
+    await page.waitFor(`mutter.share.watches.get(${bravo})?.state === 'connected'`, { timeout: 15_000, label: 'Alpha rewatched Bravo' });
+  });
+
+  await step('one sharer stopping removes only that share for everyone', async () => {
+    await pages[2].page.click('#shareBtn');
+    await pages[2].page.waitFor('!mutter.share.sharing');
+    for (const { name, page } of pages.slice(0, 2)) {
+      const other = name === 'Alpha' ? 'Bravo' : 'Alpha';
+      await page.waitFor(`mutter.share.available.size === 1 && mutter.share.watches.size === 1 && !mutter.share.watches.has(${sessionOf('Charlie')})`, {
+        timeout: 5000,
+        label: `${name} dropped Charlie's share`,
+      });
+      if ((await page.eval(`mutter.share.watches.get(${sessionOf(other)})?.state`)) !== 'connected') {
+        throw new Error(`${name} lost ${other}'s share when Charlie stopped`);
+      }
+    }
+  });
+
+  check(rateLimited.length === 0, `the server rate-limited or rejected nothing (${rateLimited.length} drops)`);
+  checkNoPageErrors(pages.map(({ name, page }) => [name, page]));
+} catch (error) {
+  check(false, `aborted: ${error.stack}`);
+} finally {
+  await environment.close();
+}
+
+finish();

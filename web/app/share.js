@@ -168,7 +168,7 @@ export class ScreenShare extends EventTarget {
   canFlip = false;
   available = new Map();
   cameras = new Map();
-  watching = null;
+  watches = new Map();
   feeds = new Map();
 
   #assembler = new SignalAssembler();
@@ -180,7 +180,6 @@ export class ScreenShare extends EventTarget {
   #tokensAt = Date.now();
   #pump = null;
   #ownSample = { bytes: 0, at: 0, lastLimit: null };
-  #viewerSample = { bytes: 0, at: 0 };
   #screenGeneration = 0;
   #screenStart = null;
   #sessionGeneration = 0;
@@ -212,6 +211,14 @@ export class ScreenShare extends EventTarget {
 
   static get cameraSupported() {
     return !!(globalThis.RTCPeerConnection && navigator.mediaDevices?.getUserMedia);
+  }
+
+  get watching() {
+    return [...this.watches.values()].at(-1) ?? null;
+  }
+
+  #isCurrentWatch(viewer) {
+    return !!viewer && this.watches.get(viewer.sender) === viewer;
   }
 
   get viewerCount() {
@@ -466,8 +473,9 @@ export class ScreenShare extends EventTarget {
   }
 
   #viewerFor(sender, id) {
-    if (this.watching?.sender === sender && this.watching.id === id) {
-      return this.watching;
+    const screenWatch = this.watches.get(sender);
+    if (screenWatch?.id === id) {
+      return screenWatch;
     }
     const feed = this.feeds.get(sender);
     return feed?.id === id ? feed : null;
@@ -512,11 +520,11 @@ export class ScreenShare extends EventTarget {
     if (!offer) {
       return;
     }
-    const current = this.watching;
-    if (current?.sender === sender && current.id === offer.id && !ENDED_CONNECTION_STATES.has(current.state)) {
+    const current = this.watches.get(sender);
+    if (current?.id === offer.id && !ENDED_CONNECTION_STATES.has(current.state)) {
       return;
     }
-    this.unwatch(false);
+    this.#endWatch(sender);
     const connection = this.#newPeer();
     const viewer = {
       sender,
@@ -527,15 +535,15 @@ export class ScreenShare extends EventTarget {
       stream: new MediaStream(),
       state: 'connecting',
       stats: { fps: 0, kbps: 0, w: 0, h: 0, codec: '' },
+      sample: { bytes: 0, at: performance.now() },
     };
-    this.watching = viewer;
-    this.#viewerSample = { bytes: 0, at: performance.now() };
+    this.watches.set(sender, viewer);
     connection.ontrack = (event) => {
       viewer.stream.addTrack(event.track);
-      this.#emit('stream');
+      this.#emit('stream', { sender });
     };
     connection.onconnectionstatechange = () => {
-      if (this.watching !== viewer) {
+      if (!this.#isCurrentWatch(viewer)) {
         return;
       }
       viewer.state = connection.connectionState;
@@ -556,7 +564,7 @@ export class ScreenShare extends EventTarget {
   }
 
   #giveUpIfStillConnecting(viewer) {
-    if (this.watching !== viewer || viewer.state === 'connected' || ENDED_CONNECTION_STATES.has(viewer.state)) {
+    if (!this.#isCurrentWatch(viewer) || viewer.state === 'connected' || ENDED_CONNECTION_STATES.has(viewer.state)) {
       return;
     }
     this.#diag(`viewer gave up after ${VIEWER_CONNECT_TIMEOUT_MS / 1000} s without a connection`);
@@ -567,22 +575,34 @@ export class ScreenShare extends EventTarget {
     viewer.state = 'failed';
     this.#emit('state');
     await this.#explainPath(viewer.pc, 'viewer', { gaveUp });
-    if (this.watching !== viewer) return;
+    if (!this.#isCurrentWatch(viewer)) return;
     this.#closeConnection(viewer.pc);
     if (viewer.requested) this.#send([viewer.sender], { t: 'leave', id: viewer.id });
   }
 
-  unwatch(emitState = true) {
-    const viewer = this.watching;
-    if (!viewer) {
-      return;
-    }
-    this.watching = null;
-    this.#closeConnection(viewer.pc);
-    if (viewer.requested) this.#send([viewer.sender], { t: 'leave', id: viewer.id });
-    if (emitState) {
+  unwatch(sender) {
+    const senders = sender === undefined ? [...this.watches.keys()] : [sender];
+    const ended = senders.filter((watchedSender) => this.#endWatch(watchedSender));
+    if (ended.length) {
       this.#emit('state');
     }
+  }
+
+  watchAll() {
+    for (const sender of this.available.keys()) {
+      this.watch(sender);
+    }
+  }
+
+  #endWatch(sender) {
+    const viewer = this.watches.get(sender);
+    if (!viewer) {
+      return false;
+    }
+    this.watches.delete(sender);
+    this.#closeConnection(viewer.pc);
+    if (viewer.requested) this.#send([viewer.sender], { t: 'leave', id: viewer.id });
+    return true;
   }
 
   #endShare(share) {
@@ -601,16 +621,13 @@ export class ScreenShare extends EventTarget {
     this.#queue = this.#queue.filter((item) => item.replaces !== `offer:${viewer}:${share.id}`);
   }
 
-  #closeViewer() {
-    if (this.watching) this.#closeConnection(this.watching.pc);
-    this.watching = null;
-  }
-
-  #dropViewer() {
-    if (!this.watching) {
+  #dropViewer(sender) {
+    const viewer = this.watches.get(sender);
+    if (!viewer) {
       return;
     }
-    this.#closeViewer();
+    this.watches.delete(sender);
+    this.#closeConnection(viewer.pc);
     this.#emit('state');
   }
 
@@ -719,8 +736,8 @@ export class ScreenShare extends EventTarget {
         .join('');
       const noRelay = failed && !local.relay ? ' · no relay (TURN) configured' : '';
       this.#diag(`${who} ${connection.connectionState}: local ${describe(local)} · remote ${describe(remote)}${path}${hiddenNote}${noRelay}`);
-      const viewer = this.watching;
-      if (failed && viewer?.pc === connection) {
+      const viewer = [...this.watches.values()].find((screenWatch) => screenWatch.pc === connection);
+      if (failed && viewer) {
         viewer.failure = localAddressesHidden && remoteAddressesHidden && !local.relay ? 'hidden-addresses' : 'blocked';
         this.#emit('state');
       }
@@ -837,7 +854,7 @@ export class ScreenShare extends EventTarget {
         return;
       }
       this.#diag(`answer failed: ${error.message}`);
-      if (viewer === this.watching) {
+      if (this.#isCurrentWatch(viewer)) {
         this.#failViewer(viewer);
       } else {
         viewer.state = 'failed';
@@ -981,8 +998,8 @@ export class ScreenShare extends EventTarget {
       this.available.delete(sender);
       this.#emit('available', { sender, ended: true });
     }
-    if (this.watching?.sender === sender && this.watching.id === message.id) {
-      this.#dropViewer();
+    if (this.watches.get(sender)?.id === message.id) {
+      this.#dropViewer(sender);
     }
   }
 
@@ -1078,8 +1095,10 @@ export class ScreenShare extends EventTarget {
         this.#announceSource(source, newcomers);
       }
     }
-    if (this.watching && !this.#isChannelMember(this.watching.sender)) {
-      this.#dropViewer();
+    for (const sender of [...this.watches.keys()]) {
+      if (!this.#isChannelMember(sender)) {
+        this.#dropViewer(sender);
+      }
     }
     for (const sender of [...this.available.keys()]) {
       if (!this.#isChannelMember(sender)) {
@@ -1097,8 +1116,8 @@ export class ScreenShare extends EventTarget {
   }
 
   #tick() {
-    if (this.watching) {
-      this.#pollViewerStats();
+    for (const viewer of this.watches.values()) {
+      this.#pollViewerStats(viewer);
     }
     if (this.sharing) {
       this.#pollOwnStats();
@@ -1138,14 +1157,13 @@ export class ScreenShare extends EventTarget {
     } catch {}
   }
 
-  async #pollViewerStats() {
-    const viewer = this.watching;
+  async #pollViewerStats(viewer) {
     try {
       const report = await viewer.pc.getStats();
-      if (this.watching !== viewer) {
+      if (!this.#isCurrentWatch(viewer)) {
         return;
       }
-      const sampled = videoStats(report, 'inbound-rtp', this.#viewerSample);
+      const sampled = videoStats(report, 'inbound-rtp', viewer.sample);
       if (!sampled) {
         return;
       }
@@ -1185,7 +1203,7 @@ export class ScreenShare extends EventTarget {
       if (!oldest) return;
       this.#queue = this.#queue.filter((item) => item.messageId !== oldest.messageId);
       const watcher = oldest.watcher;
-      if (watcher === this.watching && watcher) {
+      if (this.#isCurrentWatch(watcher)) {
         this.#failViewer(watcher);
       } else if (watcher && this.feeds.get(watcher.sender) === watcher) {
         this.unwatchCamera(watcher.sender);
@@ -1202,7 +1220,7 @@ export class ScreenShare extends EventTarget {
       const item = this.#queue[index];
       const watcher = item.watcher;
       if (watcher) {
-        const isScreen = watcher === this.watching;
+        const isScreen = this.#isCurrentWatch(watcher);
         if ((!isScreen && this.feeds.get(watcher.sender) !== watcher) || watcher.state === 'failed') {
           this.#queue.splice(index, 1);
           continue;
@@ -1259,7 +1277,10 @@ export class ScreenShare extends EventTarget {
     this.#outgoingWatchTokens.clear();
     this.sharing = null;
     this.camera = null;
-    this.#closeViewer();
+    for (const viewer of this.watches.values()) {
+      this.#closeConnection(viewer.pc);
+    }
+    this.watches.clear();
     for (const feed of this.feeds.values()) {
       this.#closeConnection(feed.pc);
     }
