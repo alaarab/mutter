@@ -1,5 +1,6 @@
 package com.alaarab.mutter.protocol
 
+import com.alaarab.mutter.bestEffort
 import com.alaarab.mutter.data.*
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -226,7 +227,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
 
     private fun rememberSelfFlags() {
         scope.launch {
-            runCatching {
+            bestEffort {
                 store.updateSettings { it.copy(selfMute = desiredMute, selfDeaf = desiredDeaf) }
             }
         }
@@ -816,9 +817,9 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
 
         fun close() {
             closed = true
-            runCatching { raw?.close() }
-            runCatching { socket?.close() }
-            runCatching { udp?.close() }
+            bestEffort { raw?.close() }
+            bestEffort { socket?.close() }
+            bestEffort { udp?.close() }
             output = null
         }
     }
