@@ -660,25 +660,32 @@ function renderChannelHead() {
     const connected = watches.filter((watch) => watch.state === 'connected').length;
     const failed = watches.filter((watch) => watch.state === 'failed').length;
     const settling = watches.length - connected - failed;
+    const compactParts = share.sharing ? ['Sharing'] : [];
     if (watches.length > 1) {
       parts.push(`Watching ${connected}`);
+      compactParts.push(`${connected} live`);
       if (settling) {
         parts.push(`${settling} connecting`);
+        compactParts.push(`${settling} joining`);
       }
       if (failed) {
         parts.push(`${failed} failed`);
+        compactParts.push(`${failed} failed`);
       }
     } else if (share.watching) {
-      parts.push(`${client.users.get(share.watching.sender)?.name ?? ''}’s screen`);
+      const watchedScreen = `${client.users.get(share.watching.sender)?.name ?? ''}’s screen`;
+      parts.push(watchedScreen);
+      compactParts.push(watchedScreen);
     }
     if (available) {
       parts.push(`${available} available`);
+      compactParts.push(`${available} available`);
     }
     if (share.sharing) {
       parts.push('You’re sharing');
     }
     who = parts.join(' · ');
-    setChannelHead('Screen', who, who);
+    setChannelHead('Screen', who, compactParts.join(' · '));
   } else {
     const channel = client.myChannel;
     setChannelHead(
