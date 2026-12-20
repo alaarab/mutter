@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -40,7 +40,7 @@ jobs:
     env:
       CHROME: google-chrome
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
@@ -55,6 +55,7 @@ jobs:
         env:
           FAKE_UDP: '0'
       - run: node web/test/share.test.mjs
+      - run: node web/test/share-group.test.mjs
       - run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends coturn
       - run: node --test web/test/share-turn.test.mjs
       - run: node --test --test-concurrency=1 web/test/share-network.test.mjs

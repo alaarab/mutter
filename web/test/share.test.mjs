@@ -82,7 +82,7 @@ try {
       `(() => { const v = document.querySelector('#stage video'); return v && v.videoWidth === 640 && v.getVideoPlaybackQuality().totalVideoFrames > 2; })()`,
       { timeout: 8000, label: 'video element decoding frames' }
     );
-    await bravo.waitFor(`document.getElementById('shareStats')?.textContent.includes('640×360')`);
+    await bravo.waitFor(`document.querySelector('#stage .stage-bar:not(.own) .stats')?.textContent.includes('640×360')`);
     if ((await bravo.eval(`document.querySelector('.stage-bar .title .sub')?.textContent`)) !== 'Screen') {
       throw new Error('opaque track label leaked into the title');
     }
