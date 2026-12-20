@@ -2427,13 +2427,13 @@ body[data-members="off"] #members {
   max-height: calc(50cqh - 54px);
 }
 
-@container screens (max-width: 735px) {
+@container screens (width < 728px) {
   .stage .screens[data-count="2"] .frame {
     max-height: calc(50cqh - 54px);
   }
 }
 
-@container screens (max-width: 1111px) {
+@container screens (width < 1096px) {
   .stage .screens[data-count="3"] .frame {
     max-height: calc(50cqh - 54px);
   }
