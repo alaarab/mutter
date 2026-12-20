@@ -35,7 +35,8 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
   const hangup = barButton('leave', 'Disconnect');
   hangup.classList.add('danger');
   const bar = el('div', { className: 'room-bar' }, talk, mute, deafen, camera, flip, screen, hangup);
-  container.append(grid, hint, bar);
+  grid.append(hint);
+  container.append(grid, bar);
 
   mute.onclick = () => audio.setMuted(!audio.muted);
   deafen.onclick = () => audio.setDeafened(!audio.deafened);

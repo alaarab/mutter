@@ -161,6 +161,9 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const focused = tile.bar.contains(document.activeElement) ? document.activeElement : null;
     tile.bar.replaceWith(bar);
     tile.bar = bar;
+    if (tile.element.classList.contains('menu-open')) {
+      placeMenu(tile.element);
+    }
     if (focused) {
       const buttons = [...bar.querySelectorAll('button')];
       const read = (button, attribute) => attribute.split('.').reduce((value, part) => value?.[part], button);
@@ -183,13 +186,45 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     return button;
   }
 
+  function isShownAsPopover(menu) {
+    return !!menu?.showPopover && menu.matches(':popover-open');
+  }
+
   function closeMenus(except = null) {
     for (const open of stage.querySelectorAll('.screen-tile.menu-open')) {
       if (open !== except) {
         open.classList.remove('menu-open');
         open.querySelector('.more')?.setAttribute('aria-expanded', 'false');
+        const menu = open.querySelector('.more-menu');
+        if (isShownAsPopover(menu)) {
+          menu.hidePopover();
+        }
       }
     }
+  }
+
+  function placeMenu(tileElement) {
+    const toggle = tileElement.querySelector('.more');
+    const menu = tileElement.querySelector('.more-menu');
+    if (!toggle || !menu?.showPopover || toggle.offsetParent === null) {
+      return;
+    }
+    const anchor = toggle.getBoundingClientRect();
+    if (anchor.bottom < 0 || anchor.top > window.innerHeight) {
+      closeMenus();
+      return;
+    }
+    if (!menu.matches(':popover-open')) {
+      menu.showPopover();
+    }
+    const margin = 8;
+    const width = menu.offsetWidth;
+    const height = menu.offsetHeight;
+    const left = Math.min(Math.max(margin, anchor.right - width), window.innerWidth - width - margin);
+    const below = anchor.bottom + 4;
+    const top = below + height <= window.innerHeight - margin ? below : Math.max(margin, anchor.top - height - 4);
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
   }
 
   function moreMenu(tile, name, items) {
@@ -199,7 +234,10 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       tile.element.classList.toggle('menu-open', opening);
       toggle.setAttribute('aria-expanded', String(opening));
       if (opening) {
+        placeMenu(tile.element);
         menu.querySelector('button')?.focus();
+      } else if (isShownAsPopover(menu)) {
+        menu.hidePopover();
       }
     }, 'more'), `More for ${name}`);
     const menuId = `more-menu-${tile.key}`;
@@ -217,7 +255,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
         action(event);
       };
     }
-    const menu = el('div', { className: 'more-menu', id: menuId }, ...items);
+    const menu = el('div', { className: 'more-menu', id: menuId, popover: 'manual' }, ...items);
     return [toggle, menu];
   }
 
@@ -475,6 +513,17 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       closeMenus();
     }
   });
+  const repositionMenus = () => {
+    for (const open of stage.querySelectorAll('.screen-tile.menu-open')) {
+      if (open.querySelector('.more')?.offsetParent) {
+        placeMenu(open);
+      } else {
+        closeMenus();
+      }
+    }
+  };
+  window.addEventListener('resize', repositionMenus);
+  screens.addEventListener('scroll', repositionMenus);
   stage.addEventListener('focusout', (event) => {
     const disclosure = (node) => node?.closest?.('.screen-tile.menu-open .more, .screen-tile.menu-open .more-menu');
     const leaving = disclosure(event.target);
