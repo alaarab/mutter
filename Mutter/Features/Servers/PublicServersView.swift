@@ -65,10 +65,13 @@ struct PublicServersView: View {
     private func row(_ server: PublicServer) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(server.name).font(.display(17)).foregroundStyle(Theme.ink).lineLimit(1)
+                Text(server.name).font(.display(17)).foregroundStyle(Theme.ink).lineLimit(2)
                 HStack(spacing: 6) {
-                    Text(server.endpoint.displayString).lineLimit(1)
-                    if !server.region.isEmpty { Text("·"); Text(server.region) }
+                    Text(server.endpoint.displayString).lineLimit(1).truncationMode(.middle)
+                    if !server.region.isEmpty {
+                        Text("·")
+                        Text(server.region).lineLimit(1).layoutPriority(1)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
@@ -76,6 +79,7 @@ struct PublicServersView: View {
             Spacer()
             if let ping = pings[server.id] {
                 Pill(text: "\(ping.users)/\(ping.maxUsers)", symbol: "person.2.fill", color: ping.users > 0 ? Theme.speaking : Theme.muted)
+                    .fixedSize()
             }
         }
     }

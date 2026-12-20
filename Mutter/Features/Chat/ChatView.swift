@@ -36,12 +36,18 @@ struct ChatView: View {
     private static let transcriptSpace = "chat-transcript-space"
     private static let bottomTolerance: CGFloat = 32
     private static let dockTransitionSeconds = 0.25
+    private static let messageInsertionSettleSeconds = 0.4
 
     private var session: ServerSession { model.session }
 
     private var scope: MessageScope {
         if let customScope, isValid(customScope) { return customScope }
         return .channel(session.me?.channelID ?? Channel.rootID)
+    }
+
+    private var directRecipientLeft: Bool {
+        guard let customScope, case .user = customScope else { return false }
+        return !isValid(customScope)
     }
 
     private func isValid(_ candidate: MessageScope) -> Bool {
@@ -73,6 +79,7 @@ struct ChatView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.top, 8)
+                        .padding(.bottom, 8)
                         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: session.messages.last?.id)
                         Color.clear
                             .frame(height: 1)
@@ -133,6 +140,9 @@ struct ChatView: View {
                     let newestIsOwn = session.messages.last?.isOwn ?? false
                     if isAtBottom || newestIsOwn || previous == current {
                         scrollToBottom(proxy)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + Self.messageInsertionSettleSeconds) {
+                            if isAtBottom || newestIsOwn { proxy.scrollTo("bottom", anchor: .bottom) }
+                        }
                     } else {
                         unseenBelow += current - previous
                     }
@@ -179,6 +189,10 @@ struct ChatView: View {
     private func sendPhoto(_ image: UIImage) async {
         sendingImage = true
         defer { sendingImage = false }
+        guard !directRecipientLeft else {
+            imageError = "That person has left. Choose who to send the photo to."
+            return
+        }
         let limit = Int(session.serverInfo.imageMessageLength ?? UInt32(ImageMessageEncoder.defaultLimit))
         let target = scope
         let html = await Task.detached(priority: .userInitiated) { ImageMessageEncoder.html(for: image, limit: limit) }.value
@@ -289,10 +303,11 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.isConnected
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.isConnected && !directRecipientLeft
     }
 
     private var scopeTitle: String {
+        if directRecipientLeft { return "Recipient left" }
         switch scope {
         case .channel(let id): return session.channels[id]?.name ?? "Channel"
         case .tree(let id): return "\(session.channels[id]?.name ?? "Channel") +subs"
@@ -302,6 +317,7 @@ struct ChatView: View {
     }
 
     private var scopeSymbol: String {
+        if directRecipientLeft { return "person.slash" }
         switch scope {
         case .channel: return "number"
         case .tree: return "arrow.triangle.branch"
@@ -311,6 +327,7 @@ struct ChatView: View {
     }
 
     private var scopeColor: Color {
+        if directRecipientLeft { return Theme.danger }
         if case .user = scope { return Theme.whisper }
         return Theme.accent
     }
@@ -328,7 +345,7 @@ struct ChatView: View {
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard canSend else { return }
         model.client.sendText(html: ChatMarkdown.html(from: text), to: scope)
         draft = ""
         Haptics.impact(.light)

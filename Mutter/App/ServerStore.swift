@@ -13,7 +13,7 @@ struct SavedServer: Identifiable, Codable, Hashable {
     var certificateFingerprint: Data?
     var lastConnectedAt: Date?
     var isFavorite = true
-    var accentIndex: Int = Int.random(in: 0..<8)
+    var accentIndex: Int = Int.random(in: 0..<Theme.avatarColorCount)
 
     var endpoint: ServerEndpoint { ServerEndpoint(host: host, port: port) }
 
@@ -79,7 +79,7 @@ final class ServerStore {
     }
 
     var recents: [SavedServer] {
-        servers.filter { !$0.isFavorite && $0.lastConnectedAt != nil }
+        servers.filter { !$0.isFavorite }
             .sorted { ($0.lastConnectedAt ?? .distantPast) > ($1.lastConnectedAt ?? .distantPast) }
     }
 

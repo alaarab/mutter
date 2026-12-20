@@ -33,7 +33,7 @@ struct SettingsView: View {
                 .themedRows()
 
                 Section {
-                    TextField("Default username", text: $settings.defaultUsername, prompt: Text("Default username").foregroundStyle(Theme.muted))
+                    LabeledTextField(label: "Username", placeholder: "Required", text: $settings.defaultUsername)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: { SectionLabel(text: "Identity") } footer: {
@@ -68,10 +68,10 @@ struct SettingsView: View {
                 .themedRows()
 
                 Section {
-                    TextField("TURN server", text: $settings.turnURL, prompt: Text("turn:host:3478"))
+                    LabeledTextField(label: "TURN server", placeholder: "turn:host:3478", text: $settings.turnURL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    TextField("Username", text: $settings.turnUsername).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    SecureField("Password", text: $settings.turnPassword)
+                    LabeledTextField(label: "Username", placeholder: "Optional", text: $settings.turnUsername).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    SecureField("Password", text: $settings.turnPassword, prompt: Text("Password (optional)").foregroundStyle(Theme.muted))
                 } header: { SectionLabel(text: "Screen share") } footer: {
                     Text("Only needed if watching a share fails on a strict network.")
                 }
@@ -103,6 +103,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .doneToolbar(dismiss)
             .onChange(of: settings.turnPreferences) { _, _ in model.applyShareSettings() }
+            .onChange(of: settings.keepScreenAwake) { _, _ in model.applyKeepScreenAwake() }
         }
         .preferredColorScheme(settings.appearance.colorScheme)
     }

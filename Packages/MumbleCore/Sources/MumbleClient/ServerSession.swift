@@ -136,7 +136,7 @@ public final class ServerSession {
         messages.append(message)
         totalMessagesPosted += 1
         if messages.count > 2000 { messages.removeFirst(messages.count - 2000) }
-        if !message.isOwn && !isChatVisible { unreadCount += 1 }
+        if !message.isOwn && !message.isSystem && !isChatVisible { unreadCount += 1 }
     }
 }
 #endif

@@ -26,29 +26,30 @@ struct ServerEditView: View {
         _tokens = State(initialValue: server?.tokens.joined(separator: ", ") ?? "")
         _identityID = State(initialValue: server?.identityID)
         _isFavorite = State(initialValue: server?.isFavorite ?? true)
-        _accentIndex = State(initialValue: server?.accentIndex ?? Int.random(in: 0..<8))
+        let colorCount = Theme.avatarColorCount
+        _accentIndex = State(initialValue: ((server?.accentIndex ?? Int.random(in: 0..<colorCount)) % colorCount + colorCount) % colorCount)
     }
 
     private var isValid: Bool {
-        !host.trimmingCharacters(in: .whitespaces).isEmpty && UInt16(port) != nil
+        !host.trimmingCharacters(in: .whitespaces).isEmpty && (UInt16(port) ?? 0) > 0
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Name", text: $name)
-                    TextField("Address", text: $host)
+                    LabeledTextField(label: "Name", placeholder: "Optional", text: $name)
+                    LabeledTextField(label: "Address", placeholder: "mumble.example.com", text: $host)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("Port", text: $port)
+                    LabeledTextField(label: "Port", placeholder: "64738", text: $port)
                         .keyboardType(.numberPad)
                 } header: { SectionLabel(text: "Server") }
                 .themedRows()
 
                 Section {
-                    TextField("Username", text: $username)
+                    LabeledTextField(label: "Username", placeholder: "Required", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField("Password (optional)", text: $password)
@@ -77,12 +78,19 @@ struct ServerEditView: View {
                     HStack {
                         Text("Colour")
                         Spacer()
-                        ForEach(0..<Theme.palette.count, id: \.self) { index in
-                            Circle()
-                                .fill(Theme.color(index: index))
-                                .frame(width: 22, height: 22)
-                                .overlay(Circle().strokeBorder(Theme.ink, lineWidth: accentIndex == index ? 2 : 0))
-                                .onTapGesture { accentIndex = index }
+                        ForEach(Theme.palette.indices, id: \.self) { index in
+                            Button { accentIndex = index } label: {
+                                Circle()
+                                    .fill(Theme.color(index: index))
+                                    .frame(width: 24, height: 24)
+                                    .padding(3)
+                                    .overlay(Circle().strokeBorder(Theme.ink, lineWidth: accentIndex == index ? 2 : 0))
+                                    .frame(width: 34, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Colour \(index + 1)")
+                            .accessibilityAddTraits(accentIndex == index ? .isSelected : [])
                         }
                     }
                 }

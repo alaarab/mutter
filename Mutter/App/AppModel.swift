@@ -145,12 +145,12 @@ final class AppModel {
         if activeServer?.id != target.id {
             chatDraft = ""
             chatScope = nil
+            setWhisperTarget(nil)
         }
         activeServer = target
         collapsedChannels[target.id] = collapsedChannels[target.id] ?? []
         isSessionMinimized = false
         client.connect(to: target.endpoint, options: options)
-        requestNotificationPermission()
     }
 
     func quickConnect(host: String, port: UInt16, username: String) {
@@ -194,7 +194,8 @@ final class AppModel {
             applyShareSettings()
             screenSharer.prepare()
             audio.start()
-            UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake
+            applyKeepScreenAwake()
+            requestNotificationPermission()
             if let target = whisperTarget { client.setVoiceTarget(VoiceTargetID(1), entries: target.entries) }
             startPresence()
         case .disconnected:
@@ -443,6 +444,10 @@ final class AppModel {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             if !Task.isCancelled { toast = nil }
         }
+    }
+
+    func applyKeepScreenAwake() {
+        UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake && session.isConnected
     }
 
     private func requestNotificationPermission() {

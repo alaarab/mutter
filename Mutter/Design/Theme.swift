@@ -45,16 +45,17 @@ enum Theme {
     static var muted: Color { color(\.muted) }
     static var shadow: Color { color(\.shadow) }
 
-    static var palette: [Color] { (0..<6).map { color(index: $0) } }
+    static let avatarColorCount = 6
+    static var palette: [Color] { (0..<avatarColorCount).map { color(index: $0) } }
 
     static func color(for name: String) -> Color {
         var hash: UInt32 = 5381
         for byte in name.utf8 { hash = (hash &* 33) &+ UInt32(byte) }
-        return color(index: Int(hash % 6))
+        return color(index: Int(hash % UInt32(avatarColorCount)))
     }
 
     static func color(index: Int) -> Color {
-        let index = ((index % 6) + 6) % 6
+        let index = ((index % avatarColorCount) + avatarColorCount) % avatarColorCount
         let palette = style.palette
         return Color(uiColor: UIColor { traits in
             UIColor(hex: (traits.userInterfaceStyle == .dark ? palette.dark : palette.light).avatars[index])

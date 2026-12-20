@@ -100,6 +100,7 @@ public final class MumbleClient {
             self.ui { session in
                 session.reset()
                 session.messages = []
+                session.unreadCount = 0
                 session.notices = []
                 session.lastError = nil
                 session.wasConnectedThisSession = false
