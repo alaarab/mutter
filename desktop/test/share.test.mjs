@@ -42,8 +42,8 @@ function phase(label, milliseconds, work) {
   return within(label, allowed, work);
 }
 
-function boundedCleanup(t, label, work) {
-  t.after(() => within(`cleanup: ${label}`, 10_000, async () => work()).catch(error => {
+function boundedCleanup(t, label, work, milliseconds = 10_000) {
+  t.after(() => within(`cleanup: ${label}`, milliseconds, async () => work()).catch(error => {
     console.log(error.message);
     process.exitCode = 1;
   }));
@@ -70,7 +70,15 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   const browser = await phase('launch the viewer browser', 45_000, () => launch({ fakeMedia: false }));
   boundedCleanup(t, 'viewer browser', () => browser.close());
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mutter-desktop-share-'));
-  boundedCleanup(t, 'Electron data folder', () => fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  let electronProcess = null;
+  let electronExited = null;
+  boundedCleanup(t, 'Electron and its data folder', async () => {
+    try {
+      if (electronProcess) await terminate(electronProcess, electronExited);
+    } finally {
+      await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  }, 20_000);
   const port = await phase('find a free port', 10_000, () => unusedPort());
   const env = { ...process.env, PORT: String(port), PORTABLE_EXECUTABLE_DIR: directory };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -82,8 +90,11 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
     '--password-store=basic',
     '--autoplay-policy=no-user-gesture-required', '--remote-debugging-port=0'], { cwd: desktop, env });
   const exited = exitOf(child);
+  electronProcess = child;
+  electronExited = exited;
   let diagnostics = '';
   let endpoint;
+  child.once('error', error => { diagnostics += `\nElectron spawn failed: ${error.message}`; });
   const record = bytes => {
     diagnostics = (diagnostics + bytes).slice(-8000);
     endpoint ??= diagnostics.match(/DevTools listening on (ws:\/\/\S+)/)?.[1];
@@ -91,7 +102,6 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   };
   child.stdout.on('data', record);
   child.stderr.on('data', record);
-  boundedCleanup(t, 'Electron', () => terminate(child, exited));
   console.log('Phase: start Electron');
   for (let attempt = 0; attempt < 150 && !endpoint && child.exitCode === null; attempt++) {
     await sleep(100);

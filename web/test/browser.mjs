@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,7 +20,7 @@ async function waitForExit(child, exited, milliseconds) {
 }
 
 export function exitOf(child) {
-  return hasExited(child) ? Promise.resolve() : once(child, 'exit');
+  return hasExited(child) ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve));
 }
 
 export async function terminate(child, exited = exitOf(child), { gracefulMilliseconds = 2000, force = false } = {}) {
