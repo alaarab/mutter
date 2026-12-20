@@ -68,7 +68,15 @@ extension XCTestCase {
     }
 
     func attachScreenshot(of app: XCUIApplication, named name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let screenshotTimeoutTolerance = XCTExpectedFailure.Options()
+        screenshotTimeoutTolerance.isStrict = false
+        screenshotTimeoutTolerance.issueMatcher = { issue in
+            issue.compactDescription.localizedCaseInsensitiveContains("screenshot")
+        }
+        let screenshot = XCTExpectFailure("The CI simulator sometimes times out taking a screenshot", options: screenshotTimeoutTolerance) {
+            app.screenshot()
+        }
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
