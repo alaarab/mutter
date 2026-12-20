@@ -2421,7 +2421,16 @@ body[data-members="off"] #members {
 .stage .screens:not(.spotlight):not([data-count="1"]) .frame {
   flex: none;
   aspect-ratio: 16 / 9;
+}
+
+.stage .screens:not(.spotlight):not([data-count="1"]):not([data-count="2"]) .frame {
   max-height: calc(50cqh - 54px);
+}
+
+@container (max-width: 735px) {
+  .stage .screens[data-count="2"]:not(.spotlight) .frame {
+    max-height: calc(50cqh - 54px);
+  }
 }
 
 .stage .screens.spotlight {
@@ -2516,9 +2525,11 @@ body[data-members="off"] #members {
   }
 }
 
-@container (max-width: 320px) {
-  .stage .screens:not([data-count="1"]) .screen-tile:not(:hover):not(:focus-within) .stage-bar .secondary {
-    display: none;
+@media (hover: hover) and (pointer: fine) {
+  @container (max-width: 320px) {
+    .stage .screens:not([data-count="1"]) .screen-tile:not(:hover):not(:focus-within) .stage-bar .secondary {
+      display: none;
+    }
   }
 }
 
