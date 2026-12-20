@@ -163,8 +163,10 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     tile.bar = bar;
     if (focused) {
       const buttons = [...bar.querySelectorAll('button')];
-      const sameText = (attribute) => (button) => !!focused[attribute] && button[attribute] === focused[attribute];
+      const read = (button, attribute) => attribute.split('.').reduce((value, part) => value?.[part], button);
+      const sameText = (attribute) => (button) => !!read(focused, attribute) && read(button, attribute) === read(focused, attribute);
       const match =
+        buttons.find(sameText('dataset.action')) ??
         buttons.find((button) => !!focused.getAttribute('aria-label') && button.getAttribute('aria-label') === focused.getAttribute('aria-label')) ??
         buttons.find(sameText('title')) ??
         buttons.find(sameText('textContent'));
@@ -224,12 +226,12 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       return [];
     }
     const spotlit = spotlightKey === key;
-    return [
-      labelled(
-        iconButton(spotlit ? 'grid' : 'spotlight', spotlit ? 'Show all screens' : 'Spotlight', () => setSpotlight(spotlit ? null : key)),
-        spotlit ? 'Show all screens' : `Spotlight ${name}`
-      ),
-    ];
+    const button = labelled(
+      iconButton(spotlit ? 'grid' : 'spotlight', spotlit ? 'Show all screens' : 'Spotlight', () => setSpotlight(spotlit ? null : key)),
+      spotlit ? 'Show all screens' : `Spotlight ${name}`
+    );
+    button.dataset.action = 'spotlight';
+    return [button];
   }
 
   function showAudioState(button, tile, name) {
