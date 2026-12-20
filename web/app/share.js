@@ -629,6 +629,7 @@ export class ScreenShare extends EventTarget {
     if (!viewer) {
       return;
     }
+    this.#emit('watchended', { sender });
     this.watches.delete(sender);
     this.#closeConnection(viewer.pc);
     this.#emit('state');

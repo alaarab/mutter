@@ -29,7 +29,14 @@ function startCanvasShare({ name, width, height, hue }) {
       context.font = '${Math.round(height / 12)}px sans-serif';
       context.fillText('frame ' + frame, 20, ${Math.round(height * 0.75)});
     }, 33);
-    return mutter.share.start({ stream: canvas.captureStream(30), contentHint: 'motion' });
+    const stream = canvas.captureStream(30);
+    const audioContext = new AudioContext();
+    const oscillator = new OscillatorNode(audioContext, { frequency: 0 });
+    const destination = new MediaStreamAudioDestinationNode(audioContext);
+    oscillator.connect(destination);
+    oscillator.start();
+    stream.addTrack(destination.stream.getAudioTracks()[0]);
+    return mutter.share.start({ stream, contentHint: 'motion' });
   })()`;
 }
 
@@ -87,14 +94,27 @@ try {
         );
       }
       await page.waitFor(`mutter.share.viewerCount === ${SHARERS.length - 1}`, { timeout: 8000, label: `${name} serves both viewers` });
-      const layout = await page.eval(`({
-        firstIsFriend: !document.querySelector('#stage .screens .screen-tile').classList.contains('own'),
-        ownFloats: document.querySelector('#stage .screen-tile.own').classList.contains('floating'),
-        gridCount: document.querySelector('#stage .screens').dataset.count,
-        badge: document.getElementById('screenBtn').dataset.count ?? null,
-      })`);
-      if (!layout.firstIsFriend || !layout.ownFloats || layout.gridCount !== '2' || layout.badge !== null) {
+      const layout = await page.eval(`(() => {
+        const own = document.querySelector('#stage .screen-tile.own');
+        const ownBox = own.getBoundingClientRect();
+        const overlaps = (box) => box.left < ownBox.right && box.right > ownBox.left && box.top < ownBox.bottom && box.bottom > ownBox.top;
+        const covered = [...document.querySelectorAll('#stage .screens .screen-tile')].filter((tile) => overlaps(tile.getBoundingClientRect())).length;
+        return {
+          gridHasNoOwnTile: !document.querySelector('#stage .screens .screen-tile.own'),
+          ownDocked: own.classList.contains('docked') && own.parentNode === document.getElementById('stage'),
+          covered,
+          gridCount: document.querySelector('#stage .screens').dataset.count,
+          badge: document.getElementById('screenBtn').dataset.count ?? null,
+          ownPlaying: !own.querySelector('video').paused,
+        };
+      })()`);
+      if (!layout.gridHasNoOwnTile || !layout.ownDocked || layout.covered !== 0 || layout.gridCount !== '2' || layout.badge !== null || !layout.ownPlaying) {
         throw new Error(`${name} layout after watching both: ${JSON.stringify(layout)}`);
+      }
+      await page.waitFor(`document.querySelectorAll('#stage .screens .icon[aria-label^="Mute "], #stage .screens .icon[aria-label^="Unmute "]').length === 2`, { timeout: 8000, label: `${name} shows an audio toggle per tile` });
+      const audible = await page.eval(`[...document.querySelectorAll('#stage .screens video.remote')].filter((video) => !video.muted).length`);
+      if (audible !== 1) {
+        throw new Error(`${name} plays audio from ${audible} streams at once, expected 1`);
       }
     }
     if (shots) {
@@ -115,8 +135,10 @@ try {
         }
       }).observe(document.getElementById('stage'), { childList: true, subtree: true });
     })()`);
+    await page.eval(`${tileOf('Charlie')}.querySelector('video.remote').click()`);
+    await page.waitFor(`document.querySelector('#stage .screens').classList.contains('spotlight') && ${tileOf('Charlie')}.classList.contains('spotlit')`, { label: 'clicking a video spotlights it' });
     await page.eval(`document.querySelector('#stage .stage-bar:not(.own) .icon[title="Spotlight"]').click()`);
-    await page.waitFor(`document.querySelector('#stage .screens').classList.contains('spotlight') && !!document.querySelector('#stage .screen-tile.spotlit video.remote')`);
+    await page.waitFor(`${tileOf('Bravo')}.classList.contains('spotlit') && !${tileOf('Charlie')}.classList.contains('spotlit')`, { label: 'spotlight button moves focus' });
     if (shots) {
       await sleep(300);
       await page.screenshot(`${shots}/group-02-spotlight.png`);
@@ -172,6 +194,9 @@ try {
       });
       if ((await page.eval(`mutter.share.watches.get(${sessionOf(other)})?.state`)) !== 'connected') {
         throw new Error(`${name} lost ${other}'s share when Charlie stopped`);
+      }
+      if (name === 'Alpha') {
+        await page.waitFor(`[...document.querySelectorAll('.toast')].some((toast) => toast.textContent.includes('Charlie stopped sharing'))`, { timeout: 3000, label: 'a toast says Charlie stopped sharing' });
       }
     }
   });

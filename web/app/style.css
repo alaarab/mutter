@@ -2405,31 +2405,33 @@ body[data-members="off"] #members {
   background: var(--media);
 }
 
-.stage .screens[data-count="1"] .screen-tile:not(.floating) {
+.stage .screens[data-count="1"] .screen-tile {
   border: 0;
   border-radius: 0;
 }
 
-#stage {
-  position: relative;
-}
-
-.stage .screen-tile.floating {
-  position: absolute;
-  right: 12px;
-  width: min(260px, 45%);
-  height: auto;
-  z-index: 2;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
-}
-
-.stage .screen-tile.floating .frame {
+.stage .screen-tile.docked {
   flex: none;
-  aspect-ratio: 16 / 9;
+  flex-direction: row-reverse;
+  height: 72px;
+  margin: 0 8px 8px;
 }
 
-.stage .screen-tile.floating .stage-bar .secondary,
-.stage .screen-tile.floating .stage-bar .stats {
+.stage .screen-tile.docked .stage-bar {
+  flex: 1;
+  height: auto;
+  border-bottom: 0;
+  min-width: 0;
+}
+
+.stage .screen-tile.docked .frame {
+  flex: none;
+  width: 128px;
+  height: 100%;
+}
+
+.stage .screen-tile.docked .stage-bar .secondary,
+.stage .screen-tile.docked .stage-bar .stats {
   display: none;
 }
 

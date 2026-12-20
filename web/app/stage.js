@@ -75,54 +75,59 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     }
     wasSharing = !!own;
     const keys = [...share.watches.keys(), ...(own ? [OWN_TILE_KEY] : [])];
-    const ownFloats = !!own && share.watches.size > 0;
-    const gridCount = ownFloats ? share.watches.size : keys.length;
+    const ownDocked = !!own && share.watches.size > 0;
+    const gridKeys = ownDocked ? [...share.watches.keys()] : keys;
     for (const [key, tile] of tiles) {
       if (!keys.includes(key)) {
-        tile.element.remove();
-        tiles.delete(key);
+        removeTile(tile);
       }
     }
-    if (!keys.includes(spotlightKey) || gridCount < 2 || (ownFloats && spotlightKey === OWN_TILE_KEY)) {
+    if (!gridKeys.includes(spotlightKey) || gridKeys.length < 2) {
       spotlightKey = null;
     }
+    const ownTile = own ? tiles.get(OWN_TILE_KEY) ?? createTile(OWN_TILE_KEY) : null;
     const offersScrollTop = stage.querySelector('.offers')?.scrollTop ?? 0;
     for (const child of [...stage.children]) {
-      if (child !== screens) child.remove();
+      if (child !== screens && child !== ownTile?.element) child.remove();
     }
-    if (!keys.length) {
+    if (!gridKeys.length) {
       screens.remove();
     } else if (!screens.isConnected) {
-      stage.append(screens);
+      stage.prepend(screens);
     }
-    keys.forEach((key, index) => {
+    gridKeys.forEach((key, index) => {
       const tile = tiles.get(key) ?? createTile(key);
-      if (!tile.element.isConnected) {
-        const laterTile = keys.slice(index + 1).map((laterKey) => tiles.get(laterKey)).find((later) => later?.element.isConnected);
+      if (tile.element.parentNode !== screens) {
+        const laterTile = gridKeys.slice(index + 1).map((laterKey) => tiles.get(laterKey)).find((later) => later?.element.parentNode === screens);
         screens.insertBefore(tile.element, laterTile?.element ?? null);
       }
       tile.element.classList.toggle('spotlit', key === spotlightKey);
-      if (key === OWN_TILE_KEY) {
-        tile.element.classList.toggle('floating', ownFloats);
-        renderOwnTile(tile, own, gridCount, ownFloats);
-      } else {
-        renderWatchTile(tile, share.watches.get(key), gridCount);
-      }
     });
-    screens.dataset.count = String(gridCount);
-    screens.classList.toggle('spotlight', !!spotlightKey);
-    const offersList = offers.length ? renderOffers(offers) : null;
-    if (offersList) {
-      offersList.scrollTop = offersScrollTop;
-    }
-    const ownTile = tiles.get(OWN_TILE_KEY);
     if (ownTile) {
-      ownTile.element.style.bottom = ownFloats ? `${(offersList?.offsetHeight ?? 0) + 12}px` : '';
+      ownTile.element.classList.toggle('docked', ownDocked);
+      if (ownDocked && ownTile.element.parentNode !== stage) {
+        screens.after(ownTile.element);
+      }
+      renderOwnTile(ownTile, own, gridKeys.length, ownDocked);
       if (ownTile.video.paused) {
         ownTile.video.play().catch(() => {});
       }
     }
+    for (const key of share.watches.keys()) {
+      renderWatchTile(tiles.get(key), share.watches.get(key), gridKeys.length);
+    }
+    screens.dataset.count = String(gridKeys.length);
+    screens.classList.toggle('spotlight', !!spotlightKey);
+    if (offers.length) {
+      renderOffers(offers).scrollTop = offersScrollTop;
+    }
     renderStats();
+  }
+
+  function removeTile(tile) {
+    clearTimeout(tile.stillConnectingTimer);
+    tile.element.remove();
+    tiles.delete(tile.key);
   }
 
   function setSpotlight(key) {
@@ -141,8 +146,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const frame = el('div', { className: 'frame' }, video);
     const tile = { key, video, bar, frame, note: null, stats: null, element: el('div', { className: isOwn ? 'screen-tile own' : 'screen-tile' }, bar, frame) };
     if (!isOwn) {
-      tile.muted = [...tiles.values()].some((other) => other.key !== OWN_TILE_KEY && other.hasAudio && !other.muted);
-      video.muted = tile.muted;
+      tile.muted = false;
       video.addEventListener('click', () => {
         if (screens.dataset.count !== '1' && spotlightKey !== key) {
           setSpotlight(key);
@@ -176,21 +180,34 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     ];
   }
 
+  function showAudioState(button, tile, name) {
+    button.innerHTML = ICON[tile.muted ? 'volumeOff' : 'volume'];
+    button.title = tile.muted ? 'Unmute screen audio' : 'Mute screen audio';
+    button.setAttribute('aria-label', tile.muted ? `Unmute ${name}` : `Mute ${name}`);
+    button.setAttribute('aria-pressed', String(tile.muted));
+  }
+
   function audioButton(tile, name) {
     if (!tile.hasAudio) {
       return [];
     }
-    const label = tile.muted ? `Unmute ${name}` : `Mute ${name}`;
-    return [
-      labelled(
-        iconButton(tile.muted ? 'volumeOff' : 'volume', tile.muted ? 'Unmute screen audio' : 'Mute screen audio', () => {
-          tile.muted = !tile.muted;
-          tile.video.muted = tile.muted;
-          render();
-        }),
-        label
-      ),
-    ];
+    const button = iconButton('volume', '', () => {
+      tile.muted = !tile.muted;
+      tile.video.muted = tile.muted;
+      showAudioState(button, tile, name);
+    });
+    showAudioState(button, tile, name);
+    return [button];
+  }
+
+  function hasLiveAudio(viewer) {
+    return !!viewer && viewer.state !== 'failed' && viewer.stream.getAudioTracks().some((track) => track.readyState === 'live');
+  }
+
+  function anotherStreamIsAudible(tile) {
+    return [...tiles.values()].some(
+      (other) => other !== tile && other.key !== OWN_TILE_KEY && other.hasAudio && !other.muted && hasLiveAudio(share.watches.get(other.key))
+    );
   }
 
   function renderWatchTile(tile, viewer, tileCount) {
@@ -199,7 +216,13 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       tile.video.srcObject = viewer.stream;
     }
     const name = nameOf(sender);
-    tile.hasAudio = share.settings.shareAudio !== false && !!share.available.get(sender)?.audio;
+    tile.name = name;
+    const hadAudio = !!tile.hasAudio;
+    tile.hasAudio = hasLiveAudio(viewer);
+    if (tile.hasAudio && !hadAudio && !tile.audioDecided) {
+      tile.audioDecided = true;
+      tile.muted = anotherStreamIsAudible(tile);
+    }
     tile.video.muted = !!tile.muted;
     tile.stats = el('span', { className: 'stats' });
     replaceBar(
@@ -217,14 +240,31 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
         labelled(iconButton('close', 'Stop watching', () => share.unwatch(sender)), `Stop watching ${name}`)
       )
     );
-    tile.note?.remove();
-    tile.note = viewer.state === 'connected' ? null : connectionNote(viewer, name);
-    if (tile.note) {
-      tile.frame.append(tile.note);
-    }
-    if (viewer.state === 'connecting' && tile.stillConnectingViewer !== viewer) {
+    renderNote(tile, viewer);
+    if (viewer.state !== 'connecting') {
+      clearTimeout(tile.stillConnectingTimer);
+      tile.stillConnectingViewer = null;
+    } else if (tile.stillConnectingViewer !== viewer) {
+      clearTimeout(tile.stillConnectingTimer);
       tile.stillConnectingViewer = viewer;
-      setTimeout(render, Math.max(0, STILL_CONNECTING_MS - (performance.now() - viewer.startedAt)) + 50);
+      tile.stillConnectingTimer = setTimeout(() => {
+        if (tiles.get(tile.key) === tile && share.watches.get(tile.key) === viewer && viewer.state === 'connecting') {
+          renderNote(tile, viewer);
+        }
+      }, Math.max(0, STILL_CONNECTING_MS - (performance.now() - viewer.startedAt)) + 50);
+    }
+  }
+
+  function renderNote(tile, viewer) {
+    const detailsWereOpen = !!tile.note?.querySelector('details')?.open;
+    tile.note?.remove();
+    tile.note = viewer.state === 'connected' ? null : connectionNote(viewer, tile.name);
+    if (tile.note) {
+      const details = tile.note.querySelector('details');
+      if (details) {
+        details.open = detailsWereOpen;
+      }
+      tile.frame.append(tile.note);
     }
   }
 
@@ -255,14 +295,14 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     return note;
   }
 
-  function renderOwnTile(tile, own, tileCount, floating) {
+  function renderOwnTile(tile, own, tileCount, docked) {
     if (tile.video.srcObject !== own.stream) {
       tile.video.srcObject = own.stream;
     }
     const watchers = share.viewerCount;
     tile.stats = el('span', { className: 'stats' });
-    const heading = floating ? 'You’re live' : 'You’re sharing';
-    const details = floating ? `${watchers} watching` : `${own.title} · ${watchers ? `${watchers} watching` : 'nobody watching yet'}`;
+    const heading = docked ? 'You’re live' : 'You’re sharing';
+    const details = docked ? `${own.title} · ${watchers} watching` : `${own.title} · ${watchers ? `${watchers} watching` : 'nobody watching yet'}`;
     replaceBar(
       tile,
       el(
@@ -271,7 +311,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
         titleBlock(heading, details),
         tile.stats,
         el('span', { className: 'spacer' }),
-        ...(floating ? [] : spotlightButton(tile.key, tileCount, 'your screen')),
+        ...(docked ? [] : spotlightButton(tile.key, tileCount, 'your screen')),
         contentHintPicker(own.contentHint, (hint) => share.setContentHint(hint)),
         el('button', { type: 'button', className: 'ghost danger', textContent: 'Stop', onclick: () => share.stop() })
       )
@@ -346,15 +386,16 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     if (tile && viewer) {
       tile.video.srcObject = viewer.stream;
       tile.video.play().catch(() => {});
+      render();
     }
+  });
+  share.addEventListener('watchended', (event) => {
+    const tile = tiles.get(event.detail?.sender);
+    toast(`${tile?.name ?? nameOf(event.detail?.sender)} stopped sharing`, 'leave');
   });
   share.addEventListener('stats', renderStats);
   share.addEventListener('available', (event) => {
-    const endedWhileWatched = event.detail?.ended && tiles.has(event.detail.sender);
     render();
-    if (endedWhileWatched) {
-      toast(`${nameOf(event.detail.sender)} stopped sharing`, 'leave');
-    }
     if (event.detail?.fresh) {
       toast(`${nameOf(event.detail.sender)} started sharing`, 'join');
     }
