@@ -17,6 +17,27 @@ const desktop = fileURLToPath(new URL('../', import.meta.url));
 const macSystemPicker = process.platform === 'darwin' && Number(os.release().split('.')[0]) >= 24;
 const waylandPicker = process.platform === 'linux' && process.env.MUTTER_TEST_OZONE === 'wayland';
 
+async function within(label, milliseconds, work) {
+  let timer;
+  const deadline = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} did not finish within ${milliseconds / 1000} s`)), milliseconds);
+  });
+  try {
+    return await Promise.race([work(), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function phase(label, milliseconds, work) {
+  console.log(`Phase: ${label}`);
+  return within(label, milliseconds, work);
+}
+
+function boundedCleanup(t, label, work) {
+  t.after(() => within(`cleanup: ${label}`, 10_000, async () => work()).catch(error => console.log(error.message)));
+}
+
 async function unusedPort() {
   const socket = net.createServer();
   socket.listen(0, '127.0.0.1');
@@ -28,12 +49,12 @@ async function unusedPort() {
 
 // Use a private display on Linux, or select the test window on macOS. No capture API is mocked.
 test('Electron desktop capture reaches an independent viewer, changes pixels, and stops cleanly', { timeout: macSystemPicker || waylandPicker ? 180_000 : 120_000 }, async t => {
-  const server = await startFakeServer({ port: 0, quiet: true });
-  t.after(() => server.close());
-  const bridge = await startBridge();
-  t.after(() => bridge.close());
-  const browser = await launch({ fakeMedia: false });
-  t.after(() => browser.close());
+  const server = await phase('start the fake Mumble server', 15_000, () => startFakeServer({ port: 0, quiet: true }));
+  boundedCleanup(t, 'fake server', () => server.close());
+  const bridge = await phase('start the bridge', 20_000, () => startBridge());
+  boundedCleanup(t, 'bridge', () => bridge.close());
+  const browser = await phase('launch the viewer browser', 45_000, () => launch({ fakeMedia: false }));
+  boundedCleanup(t, 'viewer browser', () => browser.close());
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mutter-desktop-share-'));
   const port = await unusedPort();
   const env = { ...process.env, PORT: String(port), PORTABLE_EXECUTABLE_DIR: directory };
@@ -55,21 +76,22 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   };
   child.stdout.on('data', record);
   child.stderr.on('data', record);
-  t.after(async () => {
+  boundedCleanup(t, 'Electron', async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await Promise.race([exited, sleep(2000)]);
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await exited;
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
+  console.log('Phase: start Electron');
   for (let attempt = 0; attempt < 150 && !endpoint && child.exitCode === null; attempt++) {
     await sleep(100);
   }
   assert.ok(endpoint, diagnostics);
   console.log('Electron started on the isolated display');
   const devtools = new DevToolsConnection(endpoint);
-  await devtools.ready;
-  t.after(() => devtools.socket.close());
+  boundedCleanup(t, 'Electron DevTools', () => devtools.socket.close());
+  await phase('connect to Electron DevTools', 15_000, () => devtools.ready);
   async function findPage(suffix) {
     for (let attempt = 0; attempt < (ozone === 'wayland' ? 600 : 150); attempt++) {
       const { targetInfos } = await devtools.send('Target.getTargets');
@@ -95,25 +117,27 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
     }
     throw new Error(`Missing Electron page ${suffix}\n${diagnostics}`);
   }
-  const sharer = await findPage('/');
+  const sharer = await phase('open the Electron main window', 30_000, () => findPage('/'));
   console.log('Electron main window ready');
   await sharer.waitFor('!!globalThis.mutter', { timeout: 30_000, label: 'Electron app initialized' }).catch(error => {
     throw new Error(`${error.message}\n${diagnostics}\n${JSON.stringify(sharer.logs)}`);
   });
   assert.equal(await sharer.eval('typeof mutterCredentials?.read'), 'function', 'credential preload loaded');
-  await sharer.eval(`history.replaceState(null, '', '/?source=tone')`);
-  await sharer.eval(`mutter.settings.stun = ''; mutter.settings.transmitMode = 'ptt'`);
-  await sharer.type('#host', '127.0.0.1');
-  await sharer.type('#port', String(server.port));
-  await sharer.type('#username', 'ElectronSharer');
-  await sharer.click('#connectBtn');
-  await sharer.waitFor(`document.getElementById('certificateDialog').open`);
-  assert.equal(await sharer.eval(`document.getElementById('certificateFingerprint').textContent.replaceAll(':', '')`), server.fingerprint);
-  await sharer.click('#certificateTrustBtn');
-  await sharer.waitFor(`mutter.client.state === 'connected'`);
-  const viewer = await openClient({ server, bridge, browser }, 'IndependentViewer', {
-    beforeConnect: page => page.eval(`mutter.settings.stun = ''; mutter.settings.shareAudio = false`),
+  await phase('connect the Electron sharer', 30_000, async () => {
+    await sharer.eval(`history.replaceState(null, '', '/?source=tone')`);
+    await sharer.eval(`mutter.settings.stun = ''; mutter.settings.transmitMode = 'ptt'`);
+    await sharer.type('#host', '127.0.0.1');
+    await sharer.type('#port', String(server.port));
+    await sharer.type('#username', 'ElectronSharer');
+    await sharer.click('#connectBtn');
+    await sharer.waitFor(`document.getElementById('certificateDialog').open`);
+    assert.equal(await sharer.eval(`document.getElementById('certificateFingerprint').textContent.replaceAll(':', '')`), server.fingerprint);
+    await sharer.click('#certificateTrustBtn');
+    await sharer.waitFor(`mutter.client.state === 'connected'`);
   });
+  const viewer = await phase('connect the independent viewer', 30_000, () => openClient({ server, bridge, browser }, 'IndependentViewer', {
+    beforeConnect: page => page.eval(`mutter.settings.stun = ''; mutter.settings.shareAudio = false`),
+  }));
   await sharer.waitFor('mutter.client.users.size === 2');
   console.log('Both clients connected to the local Mumble test server');
   // Record capture rejection before the UI dismisses its temporary toast.
@@ -124,7 +148,7 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
       throw error;
     });
   })()`);
-  if (!macSystemPicker && ozone !== 'wayland') {
+  if (!macSystemPicker && ozone !== 'wayland') await phase('cancel the capture picker', 30_000, async () => {
     await sharer.send('Runtime.evaluate', { expression: `document.getElementById('shareBtn').click()`, userGesture: true });
     const canceledPicker = await findPage('/app/picker.html');
     // Navigation can commit before the renderer's module attaches UI handlers.
@@ -144,13 +168,13 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
     assert.equal(await viewer.eval('mutter.share.available.size'), 0);
     await sharer.eval('delete window.captureError');
     console.log('Canceling the picker settled capture; a fresh attempt can start');
-  }
+  });
   await sharer.send('Runtime.evaluate', { expression: `document.getElementById('shareBtn').click()`, userGesture: true });
   if (macSystemPicker) {
     console.log('Select only the Mutter window in the macOS system sharing picker');
   } else if (ozone === 'wayland') {
     console.log('Select the isolated test monitor in the Wayland system sharing picker');
-  } else {
+  } else await phase('choose a screen in the capture picker', 30_000, async () => {
     const picker = await findPage('/app/picker.html');
     console.log('Desktop capture picker opened');
     await picker.waitFor(`!!document.querySelector('.src[data-source^="screen:"]')`).catch(async error => {
@@ -159,7 +183,7 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
     await picker.click('.src[data-source^="screen:"]');
     // Return the CDP result before the selection closes the picker target.
     await picker.eval(`setTimeout(() => document.getElementById('share').click(), 50); true`);
-  }
+  });
   await sharer.waitFor('!!mutter.share.sharing || !!window.captureError', { timeout: macSystemPicker || ozone === 'wayland' ? 120_000 : 10_000 }).catch(async error => {
     throw new Error(`${error.message}\n${diagnostics}\n${JSON.stringify(sharer.logs)}\n${JSON.stringify(await sharer.eval('mutter.client.log'))}`);
   });
@@ -179,9 +203,11 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
     Object.assign(pattern.style, { position: 'fixed', inset: '0', zIndex: '2147483647', background: 'rgb(220, 20, 20)' });
     document.body.append(pattern);
   })()`);
-  await viewer.waitFor('mutter.share.available.size === 1');
-  await viewer.click('.offer .watch');
-  await viewer.waitFor(`mutter.share.watching?.state === 'connected'`, { timeout: 25_000 });
+  await phase('watch the desktop share', 40_000, async () => {
+    await viewer.waitFor('mutter.share.available.size === 1');
+    await viewer.click('.offer .watch');
+    await viewer.waitFor(`mutter.share.watching?.state === 'connected'`, { timeout: 25_000 });
+  });
   console.log('Independent viewer connected over WebRTC');
   const hasColor = channel => `(() => {
     const video = document.querySelector('#stage video.remote');
@@ -208,8 +234,10 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   t.diagnostic(`Desktop capture decoded by a separate Chromium process: ${settings.width}×${settings.height}; red → blue pixels verified.`);
   const audioTracks = await sharer.eval('mutter.share.sharing.stream.getAudioTracks().length');
   t.diagnostic(`Optional system audio tracks: ${audioTracks}.`);
-  await sharer.eval(`window.capturedTracks = mutter.share.sharing.stream.getTracks(); mutter.share.stop()`);
-  await viewer.waitFor('!mutter.share.watching && mutter.share.available.size === 0');
+  await phase('stop sharing', 20_000, async () => {
+    await sharer.eval(`window.capturedTracks = mutter.share.sharing.stream.getTracks(); mutter.share.stop()`);
+    await viewer.waitFor('!mutter.share.watching && mutter.share.available.size === 0');
+  });
   assert.equal(await sharer.eval(`capturedTracks.every(track => track.readyState === 'ended')`), true);
   assert.deepEqual(sharer.errors(), []);
   assert.deepEqual(viewer.errors(), []);
