@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import {
   FrameParser,
@@ -83,8 +84,8 @@ export class FakeMumbleServer extends EventEmitter {
     this.blobRequests = [];
   }
 
-  listen(port) {
-    const identity = ensureCertificate();
+  async listen(port) {
+    const identity = await ensureCertificate();
     this.fingerprint = crypto.createHash('sha256').update(new crypto.X509Certificate(identity.cert).raw).digest('hex');
     this.tls = tls.createServer(identity, (socket) => this.accept(socket));
     return new Promise((resolve, reject) => {
@@ -793,16 +794,16 @@ export function xmlWellFormed(html) {
   return stack.length === 0;
 }
 
-function ensureCertificate() {
+async function ensureCertificate() {
   const dir = path.join(os.tmpdir(), 'mutter-fake-mumble');
   const keyFile = path.join(dir, 'key.pem');
   const certFile = path.join(dir, 'cert.pem');
   if (!fs.existsSync(keyFile) || !fs.existsSync(certFile)) {
     fs.mkdirSync(dir, { recursive: true });
-    execFileSync(
+    await promisify(execFile)(
       'openssl',
       ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', keyFile, '-out', certFile, '-days', '3650', '-subj', '/CN=Fake Mumble'],
-      { stdio: 'ignore', timeout: 20_000 }
+      { timeout: 10_000, killSignal: 'SIGKILL' }
     );
   }
   return { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) };
