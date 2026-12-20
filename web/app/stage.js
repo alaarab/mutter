@@ -167,6 +167,39 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     return button;
   }
 
+  function closeMenus(except = null) {
+    for (const open of stage.querySelectorAll('.screen-tile.menu-open')) {
+      if (open !== except) {
+        open.classList.remove('menu-open');
+        open.querySelector('.more')?.setAttribute('aria-expanded', 'false');
+      }
+    }
+  }
+
+  function moreMenu(tile, name, items) {
+    const toggle = labelled(iconButton('more', 'More', () => {
+      const opening = !tile.element.classList.contains('menu-open');
+      closeMenus(tile.element);
+      tile.element.classList.toggle('menu-open', opening);
+      toggle.setAttribute('aria-expanded', String(opening));
+      if (opening) {
+        menu.querySelector('button')?.focus();
+      }
+    }, 'more'), `More for ${name}`);
+    toggle.setAttribute('aria-haspopup', 'true');
+    toggle.setAttribute('aria-expanded', String(tile.element.classList.contains('menu-open')));
+    for (const item of items) {
+      item.append(el('span', { className: 'menu-label', textContent: item.title }));
+      const action = item.onclick;
+      item.onclick = (event) => {
+        closeMenus();
+        action(event);
+      };
+    }
+    const menu = el('div', { className: 'more-menu' }, ...items);
+    return [toggle, menu];
+  }
+
   function spotlightButton(key, tileCount, name) {
     if (tileCount < 2) {
       return [];
@@ -237,8 +270,10 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
         el('span', { className: 'spacer' }),
         ...audioButton(tile, name),
         ...spotlightButton(tile.key, tileCount, name),
-        labelled(iconButton('pip', 'Picture in picture', () => tile.video.requestPictureInPicture?.().catch(() => {}), 'secondary'), `Picture in picture: ${name}`),
-        labelled(iconButton('fullscreen', 'Full screen', () => tile.video.requestFullscreen?.().catch(() => {}), 'secondary'), `Full screen: ${name}`),
+        ...moreMenu(tile, name, [
+          labelled(iconButton('pip', 'Picture in picture', () => tile.video.requestPictureInPicture?.().catch(() => {}), 'secondary'), `Picture in picture: ${name}`),
+          labelled(iconButton('fullscreen', 'Full screen', () => tile.video.requestFullscreen?.().catch(() => {}), 'secondary'), `Full screen: ${name}`),
+        ]),
         labelled(iconButton('close', 'Stop watching', () => share.unwatch(sender)), `Stop watching ${name}`)
       )
     );
@@ -404,10 +439,22 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   share.addEventListener('stats', renderStats);
   share.addEventListener('available', (event) => {
     render();
-    if (event.detail?.fresh) {
+    if (event.detail?.fresh && document.body.dataset.tab !== 'screen') {
       toast(`${nameOf(event.detail.sender)} started sharing`, 'join');
     }
   });
   client.addEventListener('users', render);
+  document.addEventListener('pointerdown', (event) => {
+    if (!event.target.closest?.('.screen-tile.menu-open .more, .screen-tile.menu-open .more-menu')) {
+      closeMenus();
+    }
+  });
+  stage.addEventListener('keydown', (event) => {
+    const open = event.target.closest?.('.screen-tile.menu-open');
+    if (event.key === 'Escape' && open) {
+      closeMenus();
+      open.querySelector('.more')?.focus();
+    }
+  });
   render();
 }
