@@ -150,10 +150,9 @@ final class ScreenTourTests: XCTestCase {
     }
 
     private func leaveStalledSession() -> Bool {
-        let homeNavigationBar = app.navigationBars["Mutter"]
+        let homeAddButton = app.buttons["Add"].firstMatch
         let deadline = Date().addingTimeInterval(Self.leaveSessionSeconds)
         while Date() < deadline {
-            if homeNavigationBar.exists { return true }
             dismissUnsignedBuildStorageAlert()
             let declineTrustButton = app.buttons["Cancel"].firstMatch
             if app.buttons["Trust & connect"].exists && declineTrustButton.exists && declineTrustButton.isHittable {
@@ -167,6 +166,7 @@ final class ScreenTourTests: XCTestCase {
                 settle()
                 continue
             }
+            if app.navigationBars["Mutter"].exists && homeAddButton.exists && homeAddButton.isHittable { return true }
             let leaveButton = app.buttons["Leave"].firstMatch
             let backButton = app.buttons["Back to servers"].firstMatch
             if leaveButton.exists && leaveButton.isHittable {
