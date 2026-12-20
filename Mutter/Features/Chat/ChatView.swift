@@ -152,7 +152,7 @@ struct ChatView: View {
         }
         .background(Theme.background)
         .onChange(of: model.pendingChatScope, initial: true) { _, pending in
-            if let pending {
+            if pending != nil {
                 model.applyPendingChatScope()
                 composerFocused = true
             }
@@ -174,21 +174,29 @@ struct ChatView: View {
             sendingImage = false
             photoItem = nil
         }
+        guard !directRecipientLeft else {
+            imageError = Self.photoRecipientLeftMessage
+            return
+        }
+        let destination = scope
+        let destinationTitle = scopeTitle
+        let recipientArrivalNumber = directRecipientArrivalNumber(for: destination)
+        let connectionNumber = session.connectionNumber
         guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
             imageError = "Couldn't read that photo."
             return
         }
-        guard !directRecipientLeft else {
+        guard isStillDeliverable(destination, recipientArrivalNumber: recipientArrivalNumber, connectionNumber: connectionNumber) else {
             imageError = Self.photoRecipientLeftMessage
             return
         }
         imageError = nil
         pendingPhoto = PendingPhoto(
             image: image,
-            destination: scope,
-            destinationTitle: scopeTitle,
-            recipientArrivalNumber: directRecipientArrivalNumber(for: scope),
-            connectionNumber: session.connectionNumber
+            destination: destination,
+            destinationTitle: destinationTitle,
+            recipientArrivalNumber: recipientArrivalNumber,
+            connectionNumber: connectionNumber
         )
     }
 
@@ -359,7 +367,8 @@ struct ChatView: View {
         guard index > 0 else { return false }
         let previous = session.messages[index - 1], message = session.messages[index]
         return !previous.isSystem && !message.isSystem && previous.isOwn == message.isOwn
-            && previous.senderSession == message.senderSession && previous.scope == message.scope
+            && previous.senderSession == message.senderSession && previous.senderArrivalNumber == message.senderArrivalNumber
+            && previous.scope == message.scope
             && message.date.timeIntervalSince(previous.date) < Self.groupWindow
             && Calendar.current.isDate(previous.date, inSameDayAs: message.date)
     }
@@ -476,6 +485,12 @@ struct MessageRow: View {
 
     private var rendered: HTMLText.Rendered { HTMLText.render(message.html) }
 
+    private var senderTexture: Data? {
+        guard let senderSession = message.senderSession, let sender = model.session.users[senderSession],
+              sender.arrivalNumber == message.senderArrivalNumber else { return nil }
+        return sender.texture
+    }
+
     private var hasText: Bool {
         !String(rendered.text.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -524,7 +539,7 @@ struct MessageRow: View {
                             Color.clear.frame(width: 30, height: 1)
                         } else {
                             Button { if let sender = message.senderSession { onUser(sender, message.senderArrivalNumber) } } label: {
-                                Avatar(name: message.senderName, texture: model.session.users[message.senderSession ?? 0]?.texture, size: 30)
+                                Avatar(name: message.senderName, texture: senderTexture, size: 30)
                             }
                             .buttonStyle(.plain)
                         }

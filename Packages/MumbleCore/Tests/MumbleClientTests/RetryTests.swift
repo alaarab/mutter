@@ -6,6 +6,7 @@ final class RetryTests: XCTestCase {
     private func ownMessage(_ delivery: MessageDelivery) -> ChatMessage {
         var message = ChatMessage(senderSession: 1, senderName: "Me", html: "hello", scope: .channel(0), isOwn: true)
         message.delivery = delivery
+        message.serverNumber = 0
         return message
     }
 
@@ -52,5 +53,18 @@ final class RetryTests: XCTestCase {
         }
         XCTAssertEqual(client.session.messages.map(\.id), [before.id, lost.id, after.id])
         XCTAssertEqual(client.session.totalMessagesPosted, 0, "nothing new was posted")
+    }
+
+    func testRetryFromAnotherServerIsDropped() async throws {
+        let client = MumbleClient()
+        var fromAnotherServer = ownMessage(.failed(reason: "connection lost", canRetry: true))
+        fromAnotherServer.serverNumber = 1
+        client.session.state = .connected
+        client.session.messages = [fromAnotherServer]
+
+        client.retry(fromAnotherServer)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(client.session.messages.isEmpty)
+        XCTAssertEqual(client.session.totalMessagesPosted, 0)
     }
 }
