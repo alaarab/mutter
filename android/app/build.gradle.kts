@@ -5,7 +5,12 @@ plugins {
 
 android {
     namespace = "com.alaarab.mutter"
-    compileSdk = 37
+    // Compose 1.13 (BOM 2026.12) requires compiling against API 37.1.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
     defaultConfig {
         applicationId = "com.alaarab.mutter"
         minSdk = 29
