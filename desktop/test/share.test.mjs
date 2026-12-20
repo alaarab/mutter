@@ -96,13 +96,17 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   let diagnostics = '';
   let endpoint;
   child.once('error', error => { diagnostics += `\nElectron spawn failed: ${error.message}`; });
+  let errorOutput = '';
   const record = bytes => {
     diagnostics = (diagnostics + bytes).slice(-8000);
-    endpoint ??= diagnostics.match(/DevTools listening on (ws:\/\/\S+)\r?\n/)?.[1];
     if (process.env.VERBOSE) process.stderr.write(bytes);
   };
   child.stdout.on('data', record);
-  child.stderr.on('data', record);
+  child.stderr.on('data', bytes => {
+    record(bytes);
+    errorOutput = (errorOutput + bytes).slice(-8000);
+    endpoint ??= errorOutput.match(/DevTools listening on (ws:\/\/\S+)\r?\n/)?.[1];
+  });
   console.log('Phase: start Electron');
   for (let attempt = 0; attempt < 150 && !endpoint && child.exitCode === null; attempt++) {
     await sleep(100);
