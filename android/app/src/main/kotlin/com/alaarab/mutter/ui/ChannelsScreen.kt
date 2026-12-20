@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.*
@@ -41,7 +44,8 @@ fun ChannelsScreen(
 ) {
     val p = LocalPalette.current
     val now = sessionTime()
-    var query by rememberSaveable { mutableStateOf("") }
+    val searchField = rememberTextFieldState()
+    val query = searchField.text.toString()
     var collapsed by rememberSaveable { mutableStateOf(emptyList<Int>()) }
     val rows =
         remember(state.channels, state.users, query, collapsed, hideEmpty) {
@@ -107,13 +111,12 @@ fun ChannelsScreen(
         ) {
             Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = p.muted)
             BasicTextField(
-                query,
-                { query = it },
+                searchField,
                 Modifier.weight(1f).heightIn(min = 42.dp).padding(vertical = 10.dp),
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = p.ink),
                 cursorBrush = SolidColor(p.accent),
-                decorationBox = { field ->
+                decorator = { field ->
                     if (query.isEmpty())
                         Text(
                             "Find a channel or person",
@@ -130,7 +133,7 @@ fun ChannelsScreen(
                 else if (hideEmpty) "Show empty channels" else "Hide empty channels",
                 if (hideEmpty && query.isEmpty()) p.accent else p.muted,
             ) {
-                if (query.isNotEmpty()) query = "" else onHideEmpty()
+                if (query.isNotEmpty()) searchField.clearText() else onHideEmpty()
             }
         }
     }
