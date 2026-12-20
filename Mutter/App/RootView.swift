@@ -84,7 +84,7 @@ struct RootView: View {
         }
         if let shownPrompt = presentedTrustPrompt, shownPrompt.id != pendingPrompt.id {
             presentedTrustPrompt = nil
-            return
+            if isTrustSheetOnScreen { return }
         }
         guard presentedTrustPrompt == nil, !hasStorageError, !isTrustSheetOnScreen else { return }
         trustPresentationTask = Task {
