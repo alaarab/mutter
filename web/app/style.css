@@ -2208,7 +2208,7 @@ body[data-members="off"] #members {
 }
 
 .room-tile.speaking {
-  box-shadow: 0 0 0 2px var(--speaking), 0 0 22px color-mix(in srgb, var(--speaking) 12%, transparent);
+  box-shadow: 0 0 0 3px var(--speaking), 0 0 24px color-mix(in srgb, var(--speaking) 18%, transparent);
 }
 
 .room-tile {
@@ -2324,8 +2324,9 @@ body[data-members="off"] #members {
 }
 
 .room-hint {
+  grid-column: 1 / -1;
   margin: 0;
-  padding: 0 16px 12px;
+  padding: 4px 16px 0;
   text-align: center;
   color: var(--muted);
   font-size: 13px;
@@ -2534,15 +2535,20 @@ body[data-members="off"] #members {
   align-content: flex-start;
 }
 
+.stage .screens.spotlight {
+  container: spotlight / size;
+}
+
 .stage .screens.spotlight .screen-tile {
+  --thumbnail-height: clamp(136px, 22cqh, 176px);
   flex: 0 1 min(288px, calc((100% - 8px) / 2));
-  height: 176px;
+  height: var(--thumbnail-height);
 }
 
 .stage .screens.spotlight .screen-tile.spotlit {
   order: -1;
   flex: 1 1 100%;
-  height: max(240px, calc(100% - 184px));
+  height: max(240px, calc(100cqh - var(--thumbnail-height) - 24px));
 }
 
 .stage .screens.spotlight .screen-tile:not(.spotlit) .stage-bar .title .sub {
@@ -2634,7 +2640,7 @@ body[data-members="off"] #members {
     z-index: 3;
     display: none;
     flex-direction: column;
-    min-width: 168px;
+    min-width: 192px;
     padding: 4px;
     border: 1px solid var(--separator);
     border-radius: var(--r8);
@@ -2659,7 +2665,7 @@ body[data-members="off"] #members {
 
   .stage .screens:not([data-count="1"]) .stage-bar .more-menu .menu-label {
     display: inline;
-    font-size: 12.5px;
+    font-size: 14px;
     font-weight: 500;
   }
 }
@@ -3627,7 +3633,7 @@ body[data-members="off"] #members {
     aspect-ratio: 4 / 5;
   }
 
-  .room-grid[data-count="3"] .room-tile:last-child {
+  .room-grid[data-count="3"] .room-tile:nth-child(3) {
     grid-column: 1 / -1;
     justify-self: center;
     width: calc(50% - 5px);
@@ -3725,9 +3731,18 @@ body[data-members="off"] #members {
   }
 
   .chan-head .actions .icon,
-  .icon.back {
+  .icon.back,
+  .composer .icon {
     width: 44px;
     height: 44px;
+  }
+
+  .composer .icon {
+    margin-bottom: 0;
+  }
+
+  .composer textarea {
+    font-size: 16px;
   }
 }
 

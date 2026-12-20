@@ -656,8 +656,18 @@ function renderChannelHead() {
     let who = '';
     const available = [...share.available.keys()].filter((sender) => !share.watches.has(sender)).length;
     const parts = [];
-    if (share.watches.size > 1) {
-      parts.push(`Watching ${share.watches.size}`);
+    const watches = [...share.watches.values()];
+    const connected = watches.filter((watch) => watch.state === 'connected').length;
+    const failed = watches.filter((watch) => watch.state === 'failed').length;
+    const settling = watches.length - connected - failed;
+    if (watches.length > 1) {
+      parts.push(`Watching ${connected}`);
+      if (settling) {
+        parts.push(`${settling} connecting`);
+      }
+      if (failed) {
+        parts.push(`${failed} failed`);
+      }
     } else if (share.watching) {
       parts.push(`${client.users.get(share.watching.sender)?.name ?? ''}’s screen`);
     }
