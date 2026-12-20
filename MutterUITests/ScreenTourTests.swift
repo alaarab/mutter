@@ -123,7 +123,7 @@ final class ScreenTourTests: XCTestCase {
             }
             print("screen tour: attempt \(attempt) timed out, \(connectionStatusSummary())")
             attachScreenshot(of: app, named: "connect-attempt-\(attempt)-timed-out")
-            leaveStalledSession()
+            guard leaveStalledSession() else { return false }
         }
         return false
     }
@@ -148,7 +148,7 @@ final class ScreenTourTests: XCTestCase {
         return "connecting: \(app.staticTexts["Connecting…"].exists), trust prompt: \(app.buttons["Trust & connect"].exists), alerts: \(alertTitles)"
     }
 
-    private func leaveStalledSession() {
+    private func leaveStalledSession() -> Bool {
         dismissUnsignedBuildStorageAlert()
         if app.buttons["Trust & connect"].exists {
             let declineTrustButton = app.buttons["Cancel"].firstMatch
@@ -170,9 +170,11 @@ final class ScreenTourTests: XCTestCase {
             backButton.tap()
         }
         settle(seconds: 2)
-        if !app.navigationBars["Mutter"].waitForExistence(timeout: 10) {
+        guard app.navigationBars["Mutter"].waitForExistence(timeout: 10) else {
             print("screen tour: home screen not reachable after leaving, \(connectionStatusSummary())")
+            return false
         }
+        return true
     }
 
     private func waitForConnectedSession(seconds: TimeInterval) -> Bool {

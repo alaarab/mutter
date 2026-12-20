@@ -74,6 +74,7 @@ final class AppModel {
                         continuation.resume(returning: false)
                         return
                     }
+                    self.trustPrompt?.respond(false)
                     let promptID = UUID()
                     var hasAnswered = false
                     self.trustPrompt = TrustPrompt(id: promptID, question: question) { ok in
