@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -25,7 +28,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
@@ -386,39 +388,43 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                 item { SectionLabel("Connection") }
                                 item {
                                     OutlinedTextField(
-                                        settings.stun,
-                                        { save(settings.copy(stun = it)) },
+                                        rememberFormFieldState(settings.stun) {
+                                            save(settings.copy(stun = it))
+                                        },
                                         Modifier.fillMaxWidth(),
                                         label = { Text("STUN server") },
-                                        singleLine = true,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
                                     )
                                 }
                                 item {
                                     OutlinedTextField(
-                                        settings.turn,
-                                        { save(settings.copy(turn = it)) },
+                                        rememberFormFieldState(settings.turn) {
+                                            save(settings.copy(turn = it))
+                                        },
                                         Modifier.fillMaxWidth(),
                                         label = { Text("TURN server (optional)") },
-                                        singleLine = true,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
                                     )
                                 }
                                 item {
                                     OutlinedTextField(
-                                        settings.turnUser,
-                                        { save(settings.copy(turnUser = it)) },
+                                        rememberFormFieldState(settings.turnUser) {
+                                            save(settings.copy(turnUser = it))
+                                        },
                                         Modifier.fillMaxWidth(),
                                         label = { Text("TURN username") },
-                                        singleLine = true,
+                                        lineLimits = TextFieldLineLimits.SingleLine,
                                     )
                                 }
                                 item {
-                                    OutlinedTextField(
-                                        settings.turnPassword,
-                                        { save(settings.copy(turnPassword = it)) },
+                                    OutlinedSecureTextField(
+                                        rememberFormFieldState(settings.turnPassword) {
+                                            save(settings.copy(turnPassword = it))
+                                        },
                                         Modifier.fillMaxWidth(),
                                         label = { Text("TURN password") },
-                                        visualTransformation = PasswordVisualTransformation(),
-                                        singleLine = true,
+                                        textObfuscationMode = TextObfuscationMode.Hidden,
+                                        keyboardOptions = KeyboardOptions.Default,
                                     )
                                 }
                             }
