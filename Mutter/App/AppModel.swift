@@ -183,6 +183,7 @@ final class AppModel {
     }
 
     func disconnect() {
+        trustPrompt?.respond(false)
         client.disconnect()
         audio.stop()
         activeServer = nil

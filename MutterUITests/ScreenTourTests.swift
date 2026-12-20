@@ -2,6 +2,10 @@ import XCTest
 
 final class ScreenTourTests: XCTestCase {
     private var app: XCUIApplication!
+    private var trustPromptCaptured = false
+
+    private static let connectAttemptLimit = 3
+    private static let connectAttemptSeconds: TimeInterval = 45
 
     func testScreenTour() throws {
         try XCTSkipUnless(FakeServer.isListening(on: FakeServer.screenTourPort), FakeServer.screenTourSkipReason)
@@ -45,16 +49,7 @@ final class ScreenTourTests: XCTestCase {
             tapRequiredElement(app.buttons["Cancel"])
         }
 
-        tapRequiredElement(app.buttons["Add"])
-        tapRequiredElement(app.buttons["Quick connect"])
-        let address = app.textFields["host or host:port"]
-        XCTAssertTrue(address.waitForExistence(timeout: 5))
-        address.tap()
-        address.typeText("\(FakeServer.host):\(FakeServer.screenTourPort)")
-        capture("08-quick-connect")
-        tapRequiredElement(app.buttons["Connect"])
-
-        XCTAssertTrue(waitForConnectedSession())
+        XCTAssertTrue(connectThroughQuickConnect())
         settle(seconds: 4)
         capture("10-channels")
 
@@ -118,18 +113,64 @@ final class ScreenTourTests: XCTestCase {
         capture("21-home-connected")
     }
 
-    private func waitForConnectedSession() -> Bool {
+    private func connectThroughQuickConnect() -> Bool {
+        for attempt in 1...Self.connectAttemptLimit {
+            print("screen tour: connect attempt \(attempt) of \(Self.connectAttemptLimit)")
+            startQuickConnect(capturingForm: attempt == 1)
+            if waitForConnectedSession(seconds: Self.connectAttemptSeconds) {
+                print("screen tour: connected on attempt \(attempt)")
+                return true
+            }
+            print("screen tour: attempt \(attempt) timed out, \(connectionStatusSummary())")
+            attachScreenshot(of: app, named: "connect-attempt-\(attempt)-timed-out")
+            leaveStalledSession()
+        }
+        return false
+    }
+
+    private func startQuickConnect(capturingForm: Bool) {
+        XCTAssertTrue(app.navigationBars["Mutter"].waitForExistence(timeout: 10))
+        tapRequiredElement(app.buttons["Add"])
+        tapRequiredElement(app.buttons["Quick connect"])
+        let address = app.textFields["host or host:port"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        address.tap()
+        if let existingAddress = address.value as? String, !existingAddress.isEmpty, existingAddress != address.placeholderValue {
+            address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: existingAddress.count))
+        }
+        address.typeText("\(FakeServer.host):\(FakeServer.screenTourPort)")
+        if capturingForm { capture("08-quick-connect") }
+        tapRequiredElement(app.buttons["Connect"])
+    }
+
+    private func connectionStatusSummary() -> String {
+        let alertTitles = app.alerts.allElementsBoundByIndex.map(\.label)
+        return "connecting: \(app.staticTexts["Connecting…"].exists), trust prompt: \(app.buttons["Trust & connect"].exists), alerts: \(alertTitles)"
+    }
+
+    private func leaveStalledSession() {
+        dismissUnsignedBuildStorageAlert()
+        let leaveButton = app.buttons["Leave"].firstMatch
+        let backButton = app.buttons["Back to servers"].firstMatch
+        if leaveButton.exists && leaveButton.isHittable {
+            leaveButton.tap()
+        } else if backButton.exists && backButton.isHittable {
+            backButton.tap()
+        }
+        settle(seconds: 2)
+    }
+
+    private func waitForConnectedSession(seconds: TimeInterval) -> Bool {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let trustButton = app.buttons["Trust & connect"]
         let peerInRoster = app.staticTexts["Avery"]
-        var trustCaptured = false
-        let deadline = Date().addingTimeInterval(90)
+        let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             if trustButton.exists && trustButton.isHittable {
-                if !trustCaptured {
+                if !trustPromptCaptured {
                     settle()
                     capture("09-certificate-trust")
-                    trustCaptured = true
+                    trustPromptCaptured = true
                 }
                 trustButton.tap()
             }

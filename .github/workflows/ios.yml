@@ -89,10 +89,14 @@ jobs:
       - name: Start the fake server with peers
         run: |
           node scripts/screen-tour-server.mjs 64741 > screen-tour-server.log 2>&1 &
-          for attempt in $(seq 1 30); do
-            nc -z 127.0.0.1 64741 && break
+          screen_tour_server_pid=$!
+          for attempt in $(seq 1 60); do
+            grep -q "screen tour server ready" screen-tour-server.log && break
+            kill -0 "$screen_tour_server_pid" || break
             sleep 1
           done
+          cat screen-tour-server.log
+          grep -q "screen tour server ready" screen-tour-server.log
           nc -z 127.0.0.1 64741
       - name: Run the screen tour
         shell: bash

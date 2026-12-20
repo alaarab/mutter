@@ -5,6 +5,13 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var presentedTrustPrompt: TrustPrompt?
+
+    private static let modalHandoffDelay: Duration = .milliseconds(600)
+
+    private var hasStorageError: Bool {
+        model.settings.storageError != nil || model.servers.storageError != nil
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -23,7 +30,7 @@ struct RootView: View {
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .background(Theme.background.ignoresSafeArea())
         .alert("Couldn't save credentials", isPresented: Binding(
-            get: { model.settings.storageError != nil || model.servers.storageError != nil },
+            get: { hasStorageError && presentedTrustPrompt == nil },
             set: { if !$0 { model.settings.storageError = nil; model.servers.storageError = nil } }
         )) {
             Button("OK", role: .cancel) {}
@@ -35,9 +42,15 @@ struct RootView: View {
         } message: {
             Text(model.connectionProblem ?? "")
         }
-        .sheet(item: $model.trustPrompt) { prompt in
+        .sheet(item: $presentedTrustPrompt) { prompt in
             CertificateTrustSheet(prompt: prompt)
                 .interactiveDismissDisabled()
+        }
+        .onChange(of: model.trustPrompt?.id, initial: true) { _, _ in
+            presentPendingTrustPrompt()
+        }
+        .onChange(of: hasStorageError) { _, _ in
+            presentPendingTrustPrompt()
         }
         .onChange(of: model.session.state) { _, state in
             model.sessionStateDidChange(state)
@@ -53,6 +66,19 @@ struct RootView: View {
         }
         .onChange(of: model.session.totalNoticesPosted) { _, _ in
             model.noticesDidChange(scenePhase: scenePhase)
+        }
+    }
+
+    private func presentPendingTrustPrompt() {
+        guard let pendingPrompt = model.trustPrompt else {
+            presentedTrustPrompt = nil
+            return
+        }
+        guard presentedTrustPrompt?.id != pendingPrompt.id else { return }
+        Task {
+            try? await Task.sleep(for: Self.modalHandoffDelay)
+            guard !hasStorageError, model.trustPrompt?.id == pendingPrompt.id, presentedTrustPrompt?.id != pendingPrompt.id else { return }
+            presentedTrustPrompt = pendingPrompt
         }
     }
 }

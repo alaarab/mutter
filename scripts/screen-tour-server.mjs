@@ -17,6 +17,15 @@ const greetings = [
 
 const port = Number(process.argv[2] ?? 64740);
 const server = await startFakeServer({ port });
+server.tls.on('connection', (socket) => {
+  console.log(`tcp connection from port ${socket.remotePort}`);
+});
+server.tls.on('secureConnection', (socket) => {
+  console.log(`tls handshake finished for port ${socket.remotePort}`);
+});
+server.tls.on('tlsClientError', (error, socket) => {
+  console.log(`tls handshake failed for port ${socket?.remotePort}: ${error.message}`);
+});
 const sockets = new Map();
 
 function connectPeer(peer) {
