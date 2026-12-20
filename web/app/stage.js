@@ -163,9 +163,11 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     tile.bar = bar;
     if (focused) {
       const buttons = [...bar.querySelectorAll('button')];
+      const sameText = (attribute) => (button) => !!focused[attribute] && button[attribute] === focused[attribute];
       const match =
-        buttons.find((button) => button.getAttribute('aria-label') === focused.getAttribute('aria-label')) ??
-        buttons.find((button) => button.title && button.title === focused.title);
+        buttons.find((button) => !!focused.getAttribute('aria-label') && button.getAttribute('aria-label') === focused.getAttribute('aria-label')) ??
+        buttons.find(sameText('title')) ??
+        buttons.find(sameText('textContent'));
       if (match) {
         match.focus();
       } else {
