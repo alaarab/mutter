@@ -140,9 +140,9 @@ final class ScreenTourTests: XCTestCase {
     }
 
     private func dismissUnsignedBuildStorageAlert() {
-        let storageAlert = app.alerts["Couldn't save credentials"]
-        if storageAlert.exists {
-            storageAlert.buttons["OK"].tap()
+        let storageAlertButton = app.alerts["Couldn't save credentials"].buttons["OK"]
+        if storageAlertButton.exists && storageAlertButton.isHittable {
+            storageAlertButton.tap()
             settle()
         }
     }
