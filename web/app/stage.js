@@ -204,6 +204,19 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
 
   function renderOffers(offers) {
     const list = el('div', { className: 'offers' });
+    if (offers.length > 1) {
+      list.append(
+        el('button', {
+          type: 'button',
+          className: 'watch-all',
+          textContent: `Watch all ${offers.length}`,
+          onclick: () => {
+            share.watchAll();
+            showTab('screen');
+          },
+        })
+      );
+    }
     for (const [sender, offer] of offers) {
       const details = `${offer.title}${offer.w ? ` · ${offer.w}×${offer.h}` : ''}${offer.audio ? ' · audio' : ''}`;
       list.append(
@@ -222,19 +235,6 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
             },
           })
         )
-      );
-    }
-    if (offers.length > 1) {
-      list.append(
-        el('button', {
-          type: 'button',
-          className: 'watch-all',
-          textContent: `Watch all ${offers.length}`,
-          onclick: () => {
-            share.watchAll();
-            showTab('screen');
-          },
-        })
       );
     }
     stage.append(list);

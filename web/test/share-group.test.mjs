@@ -33,6 +33,8 @@ function startCanvasShare({ name, width, height, hue }) {
   })()`;
 }
 
+const tileOf = (name) => `[...document.querySelectorAll('#stage .screen-tile')].find((tile) => tile.querySelector('.stage-bar:not(.own) .title strong')?.textContent === ${JSON.stringify(name)})`;
+
 const sessionOf = (name) => `[...mutter.client.users.values()].find((user) => user.name === ${JSON.stringify(name)}).session`;
 
 try {
@@ -74,10 +76,15 @@ try {
       if (tiles !== SHARERS.length) {
         throw new Error(`${name} shows ${tiles} tiles, expected ${SHARERS.length}`);
       }
-      const titles = await page.eval(`[...document.querySelectorAll('#stage .stage-bar:not(.own) .title strong')].map((title) => title.textContent).sort().join(',')`);
-      const expected = pages.filter((candidate) => candidate.name !== name).map((candidate) => candidate.name).sort().join(',');
-      if (titles !== expected) {
-        throw new Error(`${name} tiles are titled ${titles}, expected ${expected}`);
+      for (const other of pages.filter((candidate) => candidate.name !== name)) {
+        await page.waitFor(
+          `(() => {
+            const video = ${tileOf(other.name)}?.querySelector('video.remote');
+            return !!video && video.srcObject === mutter.share.watches.get(${sessionOf(other.name)}).stream
+              && video.videoWidth === ${other.width} && video.videoHeight === ${other.height};
+          })()`,
+          { timeout: 10_000, label: `${name}'s ${other.name} tile plays ${other.name}'s stream` }
+        );
       }
       await page.waitFor(`mutter.share.viewerCount === ${SHARERS.length - 1}`, { timeout: 8000, label: `${name} serves both viewers` });
     }
@@ -117,12 +124,23 @@ try {
     const { page } = pages[0];
     const bravo = sessionOf('Bravo');
     const charlie = sessionOf('Charlie');
-    await page.eval(`mutter.share.unwatch(${bravo})`);
+    await page.eval(`(() => {
+      window.charlieVideo = ${tileOf('Charlie')}.querySelector('video.remote');
+      window.charliePeer = mutter.share.watches.get(${charlie}).pc;
+      ${tileOf('Bravo')}.querySelector('.icon[title="Stop watching"]').click();
+    })()`);
     await page.waitFor(`!mutter.share.watches.has(${bravo}) && document.querySelectorAll('#stage .screen-tile').length === 2`);
     await pages[1].page.waitFor('mutter.share.viewerCount === 1', { timeout: 5000, label: 'Bravo released Alpha' });
+    const framesBefore = await page.eval('window.charlieVideo.getVideoPlaybackQuality().totalVideoFrames');
     await sleep(1000);
-    if ((await page.eval(`mutter.share.watches.get(${charlie})?.state`)) !== 'connected') {
-      throw new Error('unwatching Bravo broke the watch on Charlie');
+    const charlieAfter = await page.eval(`({
+      state: mutter.share.watches.get(${charlie})?.state,
+      samePeer: mutter.share.watches.get(${charlie})?.pc === window.charliePeer,
+      sameVideo: ${tileOf('Charlie')}?.querySelector('video.remote') === window.charlieVideo && window.charlieVideo.isConnected,
+      frames: window.charlieVideo.getVideoPlaybackQuality().totalVideoFrames,
+    })`);
+    if (charlieAfter.state !== 'connected' || !charlieAfter.samePeer || !charlieAfter.sameVideo || charlieAfter.frames <= framesBefore) {
+      throw new Error(`closing Bravo's tile disturbed Charlie's: ${JSON.stringify({ ...charlieAfter, framesBefore })}`);
     }
     await page.eval(`mutter.share.watch(${bravo})`);
     await page.waitFor(`mutter.share.watches.get(${bravo})?.state === 'connected'`, { timeout: 15_000, label: 'Alpha rewatched Bravo' });

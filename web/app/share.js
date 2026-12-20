@@ -590,7 +590,9 @@ export class ScreenShare extends EventTarget {
 
   watchAll() {
     for (const sender of this.available.keys()) {
-      this.watch(sender);
+      if (!this.watches.has(sender)) {
+        this.watch(sender);
+      }
     }
   }
 
