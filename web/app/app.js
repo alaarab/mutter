@@ -655,11 +655,20 @@ function renderChannelHead() {
     setChannelHead('Voice', where, where);
   } else if (tab === 'screen') {
     let who = '';
-    if (share.watching) {
-      who = `${client.users.get(share.watching.sender)?.name ?? ''}’s screen`;
-    } else if (share.sharing) {
-      who = 'You are sharing';
+    const available = [...share.available.keys()].filter((sender) => !share.watches.has(sender)).length;
+    const parts = [];
+    if (share.watches.size > 1) {
+      parts.push(`Watching ${share.watches.size}`);
+    } else if (share.watching) {
+      parts.push(`${client.users.get(share.watching.sender)?.name ?? ''}’s screen`);
     }
+    if (available) {
+      parts.push(`${available} available`);
+    }
+    if (share.sharing) {
+      parts.push('You’re sharing');
+    }
+    who = parts.join(' · ');
     setChannelHead('Screen', who, who);
   } else {
     const channel = client.myChannel;
@@ -967,9 +976,8 @@ function renderPanels() {
   $('micStatus').textContent = audio.captureError ? `${audio.captureError}. Check the site permissions in the address bar.` : '';
   $('shareBtn').classList.toggle('active', !!share.sharing);
   $('shareBtn').innerHTML = `${ICON[share.sharing ? 'screenOff' : 'screen']}<span>${share.sharing ? 'Stop sharing' : 'Share screen'}</span>`;
-  const screenLive = !!(share.watching || share.available.size || share.sharing);
+  const screenLive = !!(share.watches.size || share.available.size || share.sharing);
   $('screenBtn').hidden = !screenLive;
-  $('screenBtn').classList.toggle('live', !!(share.available.size && !share.watching));
   renderTalkers();
 }
 
