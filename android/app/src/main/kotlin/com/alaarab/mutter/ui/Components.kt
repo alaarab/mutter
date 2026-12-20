@@ -334,10 +334,12 @@ fun AppSlider(
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
     val p = LocalPalette.current
+    // Material3 1.5 dropped the value overload that takes thumb and track.
+    val state = remember(valueRange) { SliderState(value, trackRange = valueRange) }
+    state.value = value
     Slider(
-        value,
+        state,
         onValueChange,
-        valueRange = valueRange,
         onValueChangeFinished = onValueChangeFinished,
         thumb = {
             Box(
