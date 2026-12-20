@@ -127,6 +127,12 @@ try {
     await page.eval(`(() => {
       window.charlieVideo = ${tileOf('Charlie')}.querySelector('video.remote');
       window.charliePeer = mutter.share.watches.get(${charlie}).pc;
+      window.charlieVideoLeftPage = false;
+      new MutationObserver((records) => {
+        if (records.some((record) => [...record.removedNodes].some((node) => node === window.charlieVideo || node.contains?.(window.charlieVideo)))) {
+          window.charlieVideoLeftPage = true;
+        }
+      }).observe(document.getElementById('stage'), { childList: true, subtree: true });
       ${tileOf('Bravo')}.querySelector('.icon[title="Stop watching"]').click();
     })()`);
     await page.waitFor(`!mutter.share.watches.has(${bravo}) && document.querySelectorAll('#stage .screen-tile').length === 2`);
@@ -136,7 +142,7 @@ try {
     const charlieAfter = await page.eval(`({
       state: mutter.share.watches.get(${charlie})?.state,
       samePeer: mutter.share.watches.get(${charlie})?.pc === window.charliePeer,
-      sameVideo: ${tileOf('Charlie')}?.querySelector('video.remote') === window.charlieVideo && window.charlieVideo.isConnected,
+      sameVideo: ${tileOf('Charlie')}?.querySelector('video.remote') === window.charlieVideo && window.charlieVideo.isConnected && !window.charlieVideoLeftPage,
       frames: window.charlieVideo.getVideoPlaybackQuality().totalVideoFrames,
     })`);
     if (charlieAfter.state !== 'connected' || !charlieAfter.samePeer || !charlieAfter.sameVideo || charlieAfter.frames <= framesBefore) {

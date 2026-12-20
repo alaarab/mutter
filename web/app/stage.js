@@ -77,6 +77,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     if (!keys.includes(spotlightKey) || keys.length < 2) {
       spotlightKey = null;
     }
+    const offersScrollTop = stage.querySelector('.offers')?.scrollTop ?? 0;
     for (const child of [...stage.children]) {
       if (child !== screens) child.remove();
     }
@@ -101,7 +102,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     screens.dataset.count = String(keys.length);
     screens.classList.toggle('spotlight', !!spotlightKey);
     if (offers.length) {
-      renderOffers(offers);
+      renderOffers(offers).scrollTop = offersScrollTop;
     }
     renderStats();
   }
@@ -133,6 +134,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       iconButton(spotlit ? 'grid' : 'spotlight', spotlit ? 'Show all screens' : 'Spotlight', () => {
         spotlightKey = spotlit ? null : key;
         render();
+        screens.scrollTop = 0;
       }),
     ];
   }
@@ -238,6 +240,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       );
     }
     stage.append(list);
+    return list;
   }
 
   function renderStats() {
