@@ -987,7 +987,7 @@ public final class MumbleClient {
         }
     }
 
-    public func sendText(html: String, to scope: MessageScope, recipientArrivalNumber: Int? = nil, connectionNumber expectedConnectionNumber: Int? = nil) {
+    public func sendText(html: String, to scope: MessageScope, recipientArrivalNumber: Int?, connectionNumber expectedConnectionNumber: Int? = nil) {
         queue.async {
             switch self.postText(html: html, to: scope, recipientArrivalNumber: recipientArrivalNumber, connectionNumber: expectedConnectionNumber) {
             case .posted:
