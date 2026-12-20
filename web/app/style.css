@@ -2414,9 +2414,14 @@ body[data-members="off"] #members {
   align-content: safe center;
 }
 
+.stage .screens:not(.spotlight):not([data-count="1"]) {
+  container-type: size;
+}
+
 .stage .screens:not(.spotlight):not([data-count="1"]) .frame {
   flex: none;
   aspect-ratio: 16 / 9;
+  max-height: calc(50cqh - 54px);
 }
 
 .stage .screens.spotlight {
@@ -2425,9 +2430,14 @@ body[data-members="off"] #members {
   grid-auto-rows: 180px;
 }
 
-.stage .screens.spotlight .screen-tile:not(.spotlit) .stage-bar .title .sub,
-.stage .screens.spotlight .screen-tile:not(.spotlit):not(:hover):not(:focus-within) .stage-bar .secondary {
+.stage .screens.spotlight .screen-tile:not(.spotlit) .stage-bar .title .sub {
   display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .stage .screens.spotlight .screen-tile:not(.spotlit):not(:hover):not(:focus-within) .stage-bar .secondary {
+    display: none;
+  }
 }
 
 .stage .screens.spotlight .screen-tile.spotlit {
@@ -2507,7 +2517,7 @@ body[data-members="off"] #members {
 }
 
 @container (max-width: 320px) {
-  .stage .screens:not([data-count="1"]) .stage-bar .secondary {
+  .stage .screens:not([data-count="1"]) .screen-tile:not(:hover):not(:focus-within) .stage-bar .secondary {
     display: none;
   }
 }
