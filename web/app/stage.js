@@ -351,7 +351,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
         )
       );
     }
-    if (failed || interrupted) {
+    if (failed || interrupted || (stillConnecting && viewer.state === 'connecting')) {
       note.append(
         el('button', { type: 'button', className: 'ghost', textContent: 'Retry', onclick: () => share.watch(viewer.sender) })
       );

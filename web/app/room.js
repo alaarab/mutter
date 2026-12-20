@@ -57,12 +57,22 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     talk.addEventListener(eventName, () => audio.setPTT(false));
   }
 
+  function tintFor(name) {
+    const tints = ['--accent', '--secondary', '--streaming', '--online', '--away', '--whisper'];
+    let hash = 0;
+    for (const character of name ?? '') {
+      hash = (hash * 31 + character.codePointAt(0)) >>> 0;
+    }
+    return `var(${tints[hash % tints.length]})`;
+  }
+
   function makeTile(user) {
     const picture = avatar(user.name, 'xl');
     const name = el('span', { className: 'room-name' }, el('span', { className: 'glyph' }), el('span', { className: 'text' }));
     const live = el('span', { className: 'room-live', textContent: 'LIVE', hidden: true });
     const tile = el('button', { type: 'button', className: 'room-tile' }, picture, live, name);
     tile.style.setProperty('--tile', colorFor(user.name));
+    tile.style.setProperty('--tile-tint', tintFor(user.name));
     tile.onclick = () => onUser(tile, user);
     return tile;
   }
