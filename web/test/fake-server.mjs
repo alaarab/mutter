@@ -802,7 +802,7 @@ function ensureCertificate() {
     execFileSync(
       'openssl',
       ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', keyFile, '-out', certFile, '-days', '3650', '-subj', '/CN=Fake Mumble'],
-      { stdio: 'ignore' }
+      { stdio: 'ignore', timeout: 20_000 }
     );
   }
   return { key: fs.readFileSync(keyFile), cert: fs.readFileSync(certFile) };

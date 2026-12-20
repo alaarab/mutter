@@ -29,26 +29,46 @@ async function within(label, milliseconds, work) {
   }
 }
 
+const TEST_TIMEOUT_MS = macSystemPicker || waylandPicker ? 180_000 : 120_000;
+const CLEANUP_RESERVE_MS = 20_000;
+let phaseDeadline = Infinity;
+
 function phase(label, milliseconds, work) {
+  const allowed = Math.max(1000, Math.min(milliseconds, phaseDeadline - Date.now()));
   console.log(`Phase: ${label}`);
-  return within(label, milliseconds, work);
+  return within(label, allowed, work);
 }
 
 function boundedCleanup(t, label, work) {
-  t.after(() => within(`cleanup: ${label}`, 10_000, async () => work()).catch(error => console.log(error.message)));
+  t.after(() => within(`cleanup: ${label}`, 10_000, async () => work()).catch(error => {
+    console.log(error.message);
+    process.exitCode = 1;
+  }));
+}
+
+async function stopProcess(child, exited) {
+  const running = () => child.exitCode === null && child.signalCode === null;
+  if (running()) child.kill();
+  await Promise.race([exited, sleep(2000)]);
+  if (running()) child.kill('SIGKILL');
+  await Promise.race([exited, sleep(3000)]);
+  if (running()) throw new Error(`process ${child.pid} did not exit`);
 }
 
 async function unusedPort() {
   const socket = net.createServer();
-  socket.listen(0, '127.0.0.1');
-  await once(socket, 'listening');
-  const port = socket.address().port;
-  await new Promise(resolve => socket.close(resolve));
-  return port;
+  try {
+    socket.listen(0, '127.0.0.1');
+    await once(socket, 'listening');
+    return socket.address().port;
+  } finally {
+    if (socket.listening) await new Promise(resolve => socket.close(resolve));
+  }
 }
 
 // Use a private display on Linux, or select the test window on macOS. No capture API is mocked.
-test('Electron desktop capture reaches an independent viewer, changes pixels, and stops cleanly', { timeout: macSystemPicker || waylandPicker ? 180_000 : 120_000 }, async t => {
+test('Electron desktop capture reaches an independent viewer, changes pixels, and stops cleanly', { timeout: TEST_TIMEOUT_MS }, async t => {
+  phaseDeadline = Date.now() + TEST_TIMEOUT_MS - CLEANUP_RESERVE_MS;
   const server = await phase('start the fake Mumble server', 15_000, () => startFakeServer({ port: 0, quiet: true }));
   boundedCleanup(t, 'fake server', () => server.close());
   const bridge = await phase('start the bridge', 20_000, () => startBridge());
@@ -56,7 +76,7 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   const browser = await phase('launch the viewer browser', 45_000, () => launch({ fakeMedia: false }));
   boundedCleanup(t, 'viewer browser', () => browser.close());
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mutter-desktop-share-'));
-  const port = await unusedPort();
+  const port = await phase('find a free port', 10_000, () => unusedPort());
   const env = { ...process.env, PORT: String(port), PORTABLE_EXECUTABLE_DIR: directory };
   delete env.ELECTRON_RUN_AS_NODE;
   const ozone = process.env.MUTTER_TEST_OZONE || 'x11';
@@ -77,11 +97,8 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   child.stdout.on('data', record);
   child.stderr.on('data', record);
   boundedCleanup(t, 'Electron', async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await Promise.race([exited, sleep(2000)]);
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await exited;
-    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await stopProcess(child, exited);
+    await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   console.log('Phase: start Electron');
   for (let attempt = 0; attempt < 150 && !endpoint && child.exitCode === null; attempt++) {
@@ -117,7 +134,7 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
     }
     throw new Error(`Missing Electron page ${suffix}\n${diagnostics}`);
   }
-  const sharer = await phase('open the Electron main window', 30_000, () => findPage('/'));
+  const sharer = await phase('open the Electron main window', ozone === 'wayland' ? 70_000 : 30_000, () => findPage('/'));
   console.log('Electron main window ready');
   await sharer.waitFor('!!globalThis.mutter', { timeout: 30_000, label: 'Electron app initialized' }).catch(error => {
     throw new Error(`${error.message}\n${diagnostics}\n${JSON.stringify(sharer.logs)}`);
@@ -184,19 +201,20 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
     // Return the CDP result before the selection closes the picker target.
     await picker.eval(`setTimeout(() => document.getElementById('share').click(), 50); true`);
   });
-  await sharer.waitFor('!!mutter.share.sharing || !!window.captureError', { timeout: macSystemPicker || ozone === 'wayland' ? 120_000 : 10_000 }).catch(async error => {
-    throw new Error(`${error.message}\n${diagnostics}\n${JSON.stringify(sharer.logs)}\n${JSON.stringify(await sharer.eval('mutter.client.log'))}`);
-  });
+  await phase('start native capture', macSystemPicker || ozone === 'wayland' ? 125_000 : 15_000, () =>
+    sharer.waitFor('!!mutter.share.sharing || !!window.captureError', { timeout: macSystemPicker || ozone === 'wayland' ? 120_000 : 10_000 }).catch(async error => {
+      throw new Error(`${error.message}\n${diagnostics}\n${JSON.stringify(sharer.logs)}\n${JSON.stringify(await sharer.eval('mutter.client.log'))}`);
+    }));
   assert.equal(await sharer.eval('window.captureError'), undefined, diagnostics);
   console.log('Native desktop capture started');
   const captureSettings = await sharer.eval('mutter.share.sharing.stream.getVideoTracks()[0].getSettings()');
   console.log(`Capture settings: ${JSON.stringify(captureSettings)}`);
-  if (!macSystemPicker) {
+  if (!macSystemPicker) await phase('fill the screen with the test pattern', 15_000, async () => {
     await sharer.send('Runtime.evaluate', {
       expression: 'document.documentElement.requestFullscreen()', awaitPromise: true, userGesture: true,
     });
     await sharer.waitFor('!!document.fullscreenElement');
-  }
+  });
   await sharer.eval(`(() => {
     const pattern = document.createElement('div');
     pattern.id = 'capturePattern';
@@ -221,15 +239,17 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
     }
     return count > 32 * 20 * 0.5;
   })()`;
-  await viewer.waitFor(hasColor(0), { timeout: 15_000, label: 'real desktop red pixels decoded' }).catch(async error => {
-    throw new Error(`${error.message}; viewer: ${JSON.stringify(await viewer.eval(`(() => {
-      const video = document.querySelector('#stage video.remote');
-      return { width: video?.videoWidth, height: video?.videoHeight, frames: video?.getVideoPlaybackQuality().totalVideoFrames };
-    })()`))}; capture: ${JSON.stringify(captureSettings)}`);
+  await phase('decode the captured pixels', 40_000, async () => {
+    await viewer.waitFor(hasColor(0), { timeout: 15_000, label: 'real desktop red pixels decoded' }).catch(async error => {
+      throw new Error(`${error.message}; viewer: ${JSON.stringify(await viewer.eval(`(() => {
+        const video = document.querySelector('#stage video.remote');
+        return { width: video?.videoWidth, height: video?.videoHeight, frames: video?.getVideoPlaybackQuality().totalVideoFrames };
+      })()`))}; capture: ${JSON.stringify(captureSettings)}`);
+    });
+    await sharer.eval(`document.getElementById('capturePattern').style.background = 'rgb(20, 20, 220)'`);
+    await viewer.waitFor(hasColor(2), { timeout: 10_000, label: 'updated desktop blue pixels decoded' });
+    await sharer.waitFor('mutter.share.viewerCount === 1');
   });
-  await sharer.eval(`document.getElementById('capturePattern').style.background = 'rgb(20, 20, 220)'`);
-  await viewer.waitFor(hasColor(2), { timeout: 10_000, label: 'updated desktop blue pixels decoded' });
-  await sharer.waitFor('mutter.share.viewerCount === 1');
   const settings = await sharer.eval('mutter.share.sharing.stream.getVideoTracks()[0].getSettings()');
   t.diagnostic(`Desktop capture decoded by a separate Chromium process: ${settings.width}×${settings.height}; red → blue pixels verified.`);
   const audioTracks = await sharer.eval('mutter.share.sharing.stream.getAudioTracks().length');

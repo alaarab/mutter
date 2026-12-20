@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const STARTUP_ATTEMPTS = 300;
 const STARTUP_POLL_MS = 100;
+const DEVTOOLS_READY_MS = 15_000;
+const EXIT_WAIT_MS = 3000;
 const VIEWPORT = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 
 export async function startBridge({ verbose = !!process.env.VERBOSE, port = 0 } = {}) {
@@ -78,7 +80,26 @@ export async function launch({ fakeMedia = true, args: extraArgs = [], verbose =
     throw new Error(`Chromium did not start: ${spawnError?.message || diagnostics.trim() || `exit ${child.exitCode}`}`);
   }
   const devtools = new DevToolsConnection(endpoint);
-  await devtools.ready;
+  let readyTimer;
+  try {
+    await Promise.race([
+      devtools.ready,
+      new Promise((resolve, reject) => {
+        readyTimer = setTimeout(() => reject(new Error(`Chromium DevTools did not connect within ${DEVTOOLS_READY_MS / 1000} s`)), DEVTOOLS_READY_MS);
+      }),
+    ]);
+  } catch (error) {
+    devtools.socket.close();
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill('SIGKILL');
+      await Promise.race([exited, sleep(EXIT_WAIT_MS)]);
+    }
+    if (!profileDirectory) await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
+    throw error;
+  } finally {
+    clearTimeout(readyTimer);
+  }
   return new Browser(devtools, child, profile, verbose, !profileDirectory);
 }
 
