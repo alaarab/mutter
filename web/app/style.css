@@ -2284,12 +2284,24 @@ body[data-members="off"] #members {
   position: absolute;
   top: 12px;
   right: 12px;
-  padding: 2px 7px;
-  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
   background: var(--streaming);
   color: var(--on-status);
-  font: 800 10.5px var(--display);
-  letter-spacing: .04em;
+  font: 700 11px var(--display);
+  letter-spacing: .05em;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--streaming) 35%, transparent);
+}
+
+.room-live::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 @container (max-width: 220px) {
@@ -2450,7 +2462,7 @@ body[data-members="off"] #members {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   grid-auto-rows: minmax(200px, 1fr);
   gap: 8px;
   padding: 8px;
@@ -2494,7 +2506,7 @@ body[data-members="off"] #members {
   max-height: max(88px, calc(50cqh - 54px));
 }
 
-@container screens (width < 728px) {
+@container screens (width < 648px) {
   .stage .screens[data-count="2"] .screen-tile {
     justify-self: center;
     width: min(100%, max(240px, calc(max(88px, calc(50cqh - 54px)) * 16 / 9)));
@@ -2505,7 +2517,7 @@ body[data-members="off"] #members {
   }
 }
 
-@container screens (width < 1096px) {
+@container screens (width < 976px) {
   .stage .screens[data-count="3"] .frame {
     max-height: max(88px, calc(50cqh - 54px));
   }
@@ -2519,14 +2531,14 @@ body[data-members="off"] #members {
 }
 
 .stage .screens.spotlight .screen-tile {
-  flex: 0 1 256px;
-  height: 152px;
+  flex: 0 1 288px;
+  height: 176px;
 }
 
 .stage .screens.spotlight .screen-tile.spotlit {
   order: -1;
   flex: 1 1 100%;
-  height: max(240px, calc(100% - 160px));
+  height: max(240px, calc(100% - 184px));
 }
 
 .stage .screens.spotlight .screen-tile:not(.spotlit) .stage-bar .title .sub {
@@ -2556,7 +2568,7 @@ body[data-members="off"] #members {
 .stage .screen-tile.docked {
   flex: none;
   flex-direction: row-reverse;
-  height: 72px;
+  height: 56px;
   margin: 0 8px 8px;
 }
 
@@ -2569,7 +2581,7 @@ body[data-members="off"] #members {
 
 .stage .screen-tile.docked .frame {
   flex: none;
-  width: 128px;
+  width: 100px;
   height: 100%;
 }
 
@@ -2792,14 +2804,14 @@ body[data-members="off"] #members {
   height: 40px;
   padding: 0 18px;
   border-radius: var(--r8);
-  background: var(--accent);
-  color: var(--on-accent);
+  background: var(--whisper);
+  color: var(--on-status);
   font-weight: 600;
   transition: background var(--t), transform var(--duration-fast) var(--ease);
 }
 
 .offers .watch-all:hover {
-  background: var(--accent-active);
+  background: color-mix(in srgb, var(--whisper) 90%, black);
 }
 
 .offer .watch:active,
@@ -3704,6 +3716,12 @@ body[data-members="off"] #members {
   }
 
   .voice-strip .icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  .chan-head .actions .icon,
+  .icon.back {
     width: 44px;
     height: 44px;
   }
