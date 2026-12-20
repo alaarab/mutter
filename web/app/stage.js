@@ -158,11 +158,19 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   }
 
   function replaceBar(tile, bar) {
-    const focusedLabel = tile.bar.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
+    const focused = tile.bar.contains(document.activeElement) ? document.activeElement : null;
     tile.bar.replaceWith(bar);
     tile.bar = bar;
-    if (focusedLabel) {
-      [...bar.querySelectorAll('[aria-label]')].find((button) => button.getAttribute('aria-label') === focusedLabel)?.focus();
+    if (focused) {
+      const buttons = [...bar.querySelectorAll('button')];
+      const match =
+        buttons.find((button) => button.getAttribute('aria-label') === focused.getAttribute('aria-label')) ??
+        buttons.find((button) => button.title && button.title === focused.title);
+      if (match) {
+        match.focus();
+      } else {
+        closeMenus();
+      }
     }
   }
 
