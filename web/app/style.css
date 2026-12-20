@@ -2415,7 +2415,7 @@ body[data-members="off"] #members {
 }
 
 .stage .screens:not(.spotlight):not([data-count="1"]) {
-  container-type: size;
+  container: screens / size;
 }
 
 .stage .screens:not(.spotlight):not([data-count="1"]) .frame {
@@ -2423,12 +2423,18 @@ body[data-members="off"] #members {
   aspect-ratio: 16 / 9;
 }
 
-.stage .screens:not(.spotlight):not([data-count="1"]):not([data-count="2"]) .frame {
+.stage .screens:not(.spotlight):not([data-count="1"]):not([data-count="2"]):not([data-count="3"]) .frame {
   max-height: calc(50cqh - 54px);
 }
 
-@container (max-width: 735px) {
-  .stage .screens[data-count="2"]:not(.spotlight) .frame {
+@container screens (max-width: 735px) {
+  .stage .screens[data-count="2"] .frame {
+    max-height: calc(50cqh - 54px);
+  }
+}
+
+@container screens (max-width: 1111px) {
+  .stage .screens[data-count="3"] .frame {
     max-height: calc(50cqh - 54px);
   }
 }
