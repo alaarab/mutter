@@ -21,6 +21,7 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.alaarab.mutter.bestEffort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -112,7 +113,7 @@ fun RichMessage(
         } else if (src.toUri().scheme in listOf("http", "https")) {
             TextButton(
                 onClick = {
-                    runCatching {
+                    bestEffort {
                         context.startActivity(Intent(Intent.ACTION_VIEW, src.toUri()))
                     }
                 }

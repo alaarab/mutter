@@ -8,6 +8,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
+import com.alaarab.mutter.bestEffort
 import com.alaarab.mutter.data.AppStore
 import com.alaarab.mutter.protocol.MumbleConnection
 import com.alaarab.mutter.protocol.VoicePacket
@@ -244,11 +245,11 @@ class VoiceAudio(
             } catch (error: Exception) {
                 if (isActive) client.note("Audio: ${error.message}")
             } finally {
-                runCatching { input?.stop() }
+                bestEffort { input?.stop() }
                 input?.release()
                 if (recorder === input) recorder = null
                 effects.forEach { it.release() }
-                runCatching { encoder?.stop() }
+                bestEffort { encoder?.stop() }
                 encoder?.release()
                 level.value = 0f
                 transmitting.value = false
@@ -263,7 +264,7 @@ class VoiceAudio(
         pausedByAnotherApp.value = false
         job?.cancel()
         job = null
-        runCatching { recorder?.stop() }
+        bestEffort { recorder?.stop() }
         streams.values.forEach { it.close() }
         streams.clear()
         manager.unregisterAudioDeviceCallback(deviceCallback)
@@ -414,7 +415,7 @@ class VoiceAudio(
                 if (running) client.note("Playback: ${error.message}")
             } finally {
                 running = false
-                runCatching { track?.stop() }
+                bestEffort { track?.stop() }
                 track?.release()
                 decoder.release()
                 streams.remove(session, this@Playback)
@@ -531,7 +532,7 @@ class VoiceAudio(
         }
 
         fun release() {
-            runCatching { codec?.stop() }
+            bestEffort { codec?.stop() }
             codec?.release()
             codec = null
         }

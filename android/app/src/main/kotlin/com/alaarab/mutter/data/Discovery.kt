@@ -5,6 +5,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.util.Xml
+import com.alaarab.mutter.bestEffort
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
@@ -152,7 +153,7 @@ object Discovery {
                 }
             manager.discoverServices("_mumble._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
             awaitClose {
-                runCatching { manager.stopServiceDiscovery(listener) }
+                bestEffort { manager.stopServiceDiscovery(listener) }
                 found.close()
             }
         }
