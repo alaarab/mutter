@@ -60,7 +60,7 @@ final class ScreenTourTests: XCTestCase {
             capture("09-certificate-trust")
             trust.tap()
         }
-        XCTAssertTrue(waitForSession(app.buttons["tab-chat"]))
+        XCTAssertTrue(waitForConnectedSession())
         settle(seconds: 4)
         capture("10-channels")
 
@@ -122,6 +122,21 @@ final class ScreenTourTests: XCTestCase {
         tapRequiredElement(app.buttons["Back to servers"])
         settle(seconds: 2)
         capture("21-home-connected")
+    }
+
+    private func waitForConnectedSession() -> Bool {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let chatTab = app.buttons["tab-chat"]
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            for answer in ["Allow", "OK"] where springboard.buttons[answer].exists {
+                springboard.buttons[answer].tap()
+            }
+            dismissUnsignedBuildStorageAlert()
+            if chatTab.exists && chatTab.isHittable { return true }
+            settle(seconds: 0.25)
+        }
+        return false
     }
 
     private func dismissUnsignedBuildStorageAlert() {
