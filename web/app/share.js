@@ -536,6 +536,7 @@ export class ScreenShare extends EventTarget {
       state: 'connecting',
       stats: { fps: 0, kbps: 0, w: 0, h: 0, codec: '' },
       sample: { bytes: 0, at: performance.now() },
+      startedAt: performance.now(),
     };
     this.watches.set(sender, viewer);
     connection.ontrack = (event) => {

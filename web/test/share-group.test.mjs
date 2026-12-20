@@ -53,7 +53,7 @@ try {
     for (const { page } of pages) {
       await page.waitFor('!!mutter.share.sharing', { label: 'sharing started' });
       await page.waitFor(`mutter.share.available.size === ${SHARERS.length - 1}`, { timeout: 8000, label: 'every other share announced' });
-      await page.waitFor(`document.querySelector('.offers .watch-all')?.textContent === 'Watch all ${SHARERS.length - 1}'`);
+      await page.waitFor(`document.querySelector('.offers .watch-all')?.textContent === 'Watch both' && document.getElementById('screenBtn').dataset.count === '2'`);
     }
   });
 
@@ -87,6 +87,15 @@ try {
         );
       }
       await page.waitFor(`mutter.share.viewerCount === ${SHARERS.length - 1}`, { timeout: 8000, label: `${name} serves both viewers` });
+      const layout = await page.eval(`({
+        firstIsFriend: !document.querySelector('#stage .screens .screen-tile').classList.contains('own'),
+        ownFloats: document.querySelector('#stage .screen-tile.own').classList.contains('floating'),
+        gridCount: document.querySelector('#stage .screens').dataset.count,
+        badge: document.getElementById('screenBtn').dataset.count ?? null,
+      })`);
+      if (!layout.firstIsFriend || !layout.ownFloats || layout.gridCount !== '2' || layout.badge !== null) {
+        throw new Error(`${name} layout after watching both: ${JSON.stringify(layout)}`);
+      }
     }
     if (shots) {
       await pages[0].page.send('Page.bringToFront');

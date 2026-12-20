@@ -1326,6 +1326,22 @@ input[type=range] {
   margin: -18px 0 0 16px;
 }
 
+.chan-head .actions .icon.live[data-count]::after {
+  content: attr(data-count);
+  width: auto;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: var(--on-status);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  margin: -20px 0 0 18px;
+}
+
 .pane {
   display: none;
   flex-direction: column;
@@ -2389,9 +2405,54 @@ body[data-members="off"] #members {
   background: var(--media);
 }
 
-.stage .screens[data-count="1"] .screen-tile {
+.stage .screens[data-count="1"] .screen-tile:not(.floating) {
   border: 0;
   border-radius: 0;
+}
+
+#stage {
+  position: relative;
+}
+
+.stage .screen-tile.floating {
+  position: absolute;
+  right: 12px;
+  width: min(260px, 45%);
+  height: auto;
+  z-index: 2;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+
+.stage .screen-tile.floating .frame {
+  flex: none;
+  aspect-ratio: 16 / 9;
+}
+
+.stage .screen-tile.floating .stage-bar .secondary,
+.stage .screen-tile.floating .stage-bar .stats {
+  display: none;
+}
+
+.stage .screen-tile:not(.own) video {
+  cursor: pointer;
+}
+
+.stage .screens[data-count="1"] .screen-tile:not(.own) video,
+.stage .screen-tile.spotlit video {
+  cursor: default;
+}
+
+.stage .frame-note details {
+  max-width: 420px;
+  padding: 0 16px;
+  text-align: center;
+  font-weight: 400;
+}
+
+.stage .frame-note summary {
+  cursor: pointer;
+  color: var(--on-media);
+  opacity: 0.8;
 }
 
 @container (max-width: 600px) {

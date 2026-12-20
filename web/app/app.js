@@ -655,13 +655,20 @@ function renderChannelHead() {
     setChannelHead('Voice', where, where);
   } else if (tab === 'screen') {
     let who = '';
+    const available = [...share.available.keys()].filter((sender) => !share.watches.has(sender)).length;
+    const parts = [];
     if (share.watches.size > 1) {
-      who = `${share.watches.size} screens`;
+      parts.push(`Watching ${share.watches.size}`);
     } else if (share.watching) {
-      who = `${client.users.get(share.watching.sender)?.name ?? ''}’s screen`;
-    } else if (share.sharing) {
-      who = 'You are sharing';
+      parts.push(`${client.users.get(share.watching.sender)?.name ?? ''}’s screen`);
     }
+    if (available) {
+      parts.push(`${available} available`);
+    }
+    if (share.sharing) {
+      parts.push('You’re sharing');
+    }
+    who = parts.join(' · ');
     setChannelHead('Screen', who, who);
   } else {
     const channel = client.myChannel;
@@ -971,7 +978,6 @@ function renderPanels() {
   $('shareBtn').innerHTML = `${ICON[share.sharing ? 'screenOff' : 'screen']}<span>${share.sharing ? 'Stop sharing' : 'Share screen'}</span>`;
   const screenLive = !!(share.watches.size || share.available.size || share.sharing);
   $('screenBtn').hidden = !screenLive;
-  $('screenBtn').classList.toggle('live', [...share.available.keys()].some((sender) => !share.watches.has(sender)));
   renderTalkers();
 }
 
