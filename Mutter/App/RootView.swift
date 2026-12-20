@@ -6,6 +6,8 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var presentedTrustPrompt: TrustPrompt?
+    @State private var isTrustSheetOnScreen = false
+    @State private var trustPresentationTask: Task<Void, Never>?
 
     private static let modalHandoffDelay: Duration = .milliseconds(600)
 
@@ -30,7 +32,7 @@ struct RootView: View {
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
         .background(Theme.background.ignoresSafeArea())
         .alert("Couldn't save credentials", isPresented: Binding(
-            get: { hasStorageError && presentedTrustPrompt == nil },
+            get: { hasStorageError && presentedTrustPrompt == nil && !isTrustSheetOnScreen },
             set: { if !$0 { model.settings.storageError = nil; model.servers.storageError = nil } }
         )) {
             Button("OK", role: .cancel) {}
@@ -42,7 +44,10 @@ struct RootView: View {
         } message: {
             Text(model.connectionProblem ?? "")
         }
-        .sheet(item: $presentedTrustPrompt) { prompt in
+        .sheet(item: $presentedTrustPrompt, onDismiss: {
+            isTrustSheetOnScreen = false
+            presentPendingTrustPrompt()
+        }) { prompt in
             CertificateTrustSheet(prompt: prompt)
                 .interactiveDismissDisabled()
         }
@@ -70,14 +75,17 @@ struct RootView: View {
     }
 
     private func presentPendingTrustPrompt() {
+        trustPresentationTask?.cancel()
+        trustPresentationTask = nil
         guard let pendingPrompt = model.trustPrompt else {
             presentedTrustPrompt = nil
             return
         }
-        guard presentedTrustPrompt?.id != pendingPrompt.id else { return }
-        Task {
+        guard presentedTrustPrompt?.id != pendingPrompt.id, !hasStorageError, !isTrustSheetOnScreen else { return }
+        trustPresentationTask = Task {
             try? await Task.sleep(for: Self.modalHandoffDelay)
-            guard !hasStorageError, model.trustPrompt?.id == pendingPrompt.id, presentedTrustPrompt?.id != pendingPrompt.id else { return }
+            guard !Task.isCancelled, !hasStorageError, !isTrustSheetOnScreen, model.trustPrompt?.id == pendingPrompt.id else { return }
+            isTrustSheetOnScreen = true
             presentedTrustPrompt = pendingPrompt
         }
     }
