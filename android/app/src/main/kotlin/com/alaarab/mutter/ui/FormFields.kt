@@ -15,28 +15,27 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-// Keep the owner's value authoritative without resetting selection on echoed edits.
+internal class FormFieldState(val state: TextFieldState, val input: InputTransformation)
+
 // The owner handles restoration, so passwords need no extra saved-state copy.
 @Composable
-internal fun rememberFormFieldState(value: String, change: (String) -> Unit): TextFieldState {
-    val state = remember { TextFieldState(value) }
+internal fun rememberFormFieldState(value: String, change: (String) -> Unit): FormFieldState {
     val onChange by rememberUpdatedState(change)
-    val ownerValue by rememberUpdatedState(value)
-    LaunchedEffect(state) {
-        var synced = value
-        snapshotFlow { ownerValue to state.text.toString() }
-            .collect { (external, text) ->
-                // Prefer a pending keystroke if an earlier edit comes back in the same frame.
-                if (text != synced) {
-                    synced = text
-                    onChange(text)
-                } else if (external != synced) {
-                    synced = external
-                    state.setTextAndPlaceCursorAtEnd(external)
-                }
-            }
+    val sync = remember { FormFieldSync(value) }
+    val field = remember {
+        FormFieldState(
+            TextFieldState(value),
+            InputTransformation {
+                // Save and Connect can read the owner immediately after this edit.
+                val text = asCharSequence().toString()
+                if (!text.contentEquals(originalText)) sync.edit(text, onChange)
+            },
+        )
     }
-    return state
+    SideEffect {
+        sync.replacement(value)?.let { field.state.setTextAndPlaceCursorAtEnd(it) }
+    }
+    return field
 }
 
 @Composable
@@ -48,7 +47,7 @@ fun FormField(
     keyboardType: KeyboardType = KeyboardType.Text,
 ) {
     val p = LocalPalette.current
-    val state = rememberFormFieldState(value, change)
+    val fieldState = rememberFormFieldState(value, change)
     val modifier =
         Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(vertical = 10.dp).semantics {
             contentDescription = title
@@ -56,14 +55,15 @@ fun FormField(
     val style = MaterialTheme.typography.bodyLarge.copy(color = p.ink)
     val cursor = SolidColor(p.accent)
     val decorator = TextFieldDecorator { field ->
-        if (state.text.isEmpty())
+        if (fieldState.state.text.isEmpty())
             Text(title, style = MaterialTheme.typography.bodyLarge, color = p.muted)
         field()
     }
     if (secret) {
         BasicSecureTextField(
-            state,
+            fieldState.state,
             modifier,
+            inputTransformation = fieldState.input,
             textStyle = style,
             cursorBrush = cursor,
             textObfuscationMode = TextObfuscationMode.Hidden,
@@ -73,8 +73,9 @@ fun FormField(
         )
     } else {
         BasicTextField(
-            state,
+            fieldState.state,
             modifier,
+            inputTransformation = fieldState.input,
             textStyle = style,
             cursorBrush = cursor,
             lineLimits = TextFieldLineLimits.SingleLine,

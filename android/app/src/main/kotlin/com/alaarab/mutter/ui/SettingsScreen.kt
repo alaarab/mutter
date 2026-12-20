@@ -387,41 +387,53 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                 }
                                 item { SectionLabel("Connection") }
                                 item {
-                                    OutlinedTextField(
+                                    val field =
                                         rememberFormFieldState(settings.stun) {
                                             save(settings.copy(stun = it))
-                                        },
+                                        }
+                                    OutlinedTextField(
+                                        field.state,
                                         Modifier.fillMaxWidth(),
+                                        inputTransformation = field.input,
                                         label = { Text("STUN server") },
                                         lineLimits = TextFieldLineLimits.SingleLine,
                                     )
                                 }
                                 item {
-                                    OutlinedTextField(
+                                    val field =
                                         rememberFormFieldState(settings.turn) {
                                             save(settings.copy(turn = it))
-                                        },
+                                        }
+                                    OutlinedTextField(
+                                        field.state,
                                         Modifier.fillMaxWidth(),
+                                        inputTransformation = field.input,
                                         label = { Text("TURN server (optional)") },
                                         lineLimits = TextFieldLineLimits.SingleLine,
                                     )
                                 }
                                 item {
-                                    OutlinedTextField(
+                                    val field =
                                         rememberFormFieldState(settings.turnUser) {
                                             save(settings.copy(turnUser = it))
-                                        },
+                                        }
+                                    OutlinedTextField(
+                                        field.state,
                                         Modifier.fillMaxWidth(),
+                                        inputTransformation = field.input,
                                         label = { Text("TURN username") },
                                         lineLimits = TextFieldLineLimits.SingleLine,
                                     )
                                 }
                                 item {
-                                    OutlinedSecureTextField(
+                                    val field =
                                         rememberFormFieldState(settings.turnPassword) {
                                             save(settings.copy(turnPassword = it))
-                                        },
+                                        }
+                                    OutlinedSecureTextField(
+                                        field.state,
                                         Modifier.fillMaxWidth(),
+                                        inputTransformation = field.input,
                                         label = { Text("TURN password") },
                                         textObfuscationMode = TextObfuscationMode.Hidden,
                                         keyboardOptions = KeyboardOptions.Default,
