@@ -189,6 +189,7 @@ struct ChannelRow: View {
                         .foregroundStyle(channel.canEnter ? Theme.accent : Theme.muted)
                 }
                 .buttonStyle(.plain)
+                .disabled(!channel.canEnter)
                 .accessibilityLabel("Join \(channel.name)")
             }
         }
@@ -199,7 +200,10 @@ struct ChannelRow: View {
         .listRowBackground(isMine ? Theme.accent.opacity(0.10) : Color.clear)
         .listRowSeparator(.hidden)
         .contextMenu {
-            if !isMine { Button { model.join(channel) } label: { Label("Join", systemImage: "arrow.right.circle") } }
+            if !isMine {
+                Button { model.join(channel) } label: { Label("Join", systemImage: "arrow.right.circle") }
+                    .disabled(!channel.canEnter)
+            }
             Button { onChannel(channel) } label: { Label("Details", systemImage: "info.circle") }
             Button {
                 model.client.setListening(channel: channel.id, listening: !isListening)

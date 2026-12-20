@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 import MumbleClient
 
 struct HomeView: View {
@@ -223,11 +224,16 @@ struct QuickConnectSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("Username", text: $username)
+                    LabeledTextField(label: "Username", placeholder: "Uses your default", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } footer: {
-                    Text("Connects without saving. You can add it to favourites afterwards.")
+                    if hasInvalidAddress {
+                        Text("Check the address. Use host, host:port or [IPv6]:port.")
+                            .foregroundStyle(Theme.danger)
+                    } else {
+                        Text("Connects without adding a favourite. The server shows up under Recent, where you can swipe to favourite or delete it.")
+                    }
                 }
                 .themedRows()
             }
@@ -238,11 +244,11 @@ struct QuickConnectSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Connect") {
-                        let (host, port) = parse(address)
-                        model.quickConnect(host: host, port: port, username: username)
+                        guard let endpoint = Self.parseAddress(address) else { return }
+                        model.quickConnect(host: endpoint.host, port: endpoint.port, username: username)
                         dismiss()
                     }
-                    .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(Self.parseAddress(address) == nil)
                 }
             }
             .onAppear { username = model.settings.defaultUsername }
@@ -250,12 +256,33 @@ struct QuickConnectSheet: View {
         .presentationDetents([.medium])
     }
 
-    private func parse(_ address: String) -> (String, UInt16) {
+    private var hasInvalidAddress: Bool {
+        !address.trimmingCharacters(in: .whitespaces).isEmpty && Self.parseAddress(address) == nil
+    }
+
+    static func parseAddress(_ address: String) -> (host: String, port: UInt16)? {
+        let defaultPort: UInt16 = 64738
         let trimmed = address.trimmingCharacters(in: .whitespaces)
-        if let idx = trimmed.lastIndex(of: ":"), !trimmed.contains("]"), trimmed.filter({ $0 == ":" }).count == 1,
-           let port = UInt16(trimmed[trimmed.index(after: idx)...]) {
-            return (String(trimmed[..<idx]), port)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("[") {
+            guard let closingBracket = trimmed.firstIndex(of: "]") else { return nil }
+            let host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closingBracket])
+            let remainder = trimmed[trimmed.index(after: closingBracket)...]
+            guard IPv6Address(host) != nil else { return nil }
+            if remainder.isEmpty { return (host, defaultPort) }
+            guard remainder.hasPrefix(":"), let port = UInt16(remainder.dropFirst()), port > 0 else { return nil }
+            return (host, port)
         }
-        return (trimmed, 64738)
+        guard !trimmed.contains(where: \.isWhitespace) else { return nil }
+        let colonCount = trimmed.filter { $0 == ":" }.count
+        if colonCount > 1 {
+            return IPv6Address(trimmed) != nil ? (trimmed, defaultPort) : nil
+        }
+        if colonCount == 1, let separator = trimmed.firstIndex(of: ":") {
+            let host = String(trimmed[..<separator])
+            guard !host.isEmpty, let port = UInt16(trimmed[trimmed.index(after: separator)...]), port > 0 else { return nil }
+            return (host, port)
+        }
+        return (trimmed, defaultPort)
     }
 }

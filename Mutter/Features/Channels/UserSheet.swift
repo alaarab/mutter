@@ -6,6 +6,7 @@ struct UserSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let sessionID: UInt32
+    let expectedArrivalNumber: Int?
 
     @State private var volume: Float = 1
     @State private var kickReason = ""
@@ -15,7 +16,10 @@ struct UserSheet: View {
     @State private var commentDraft = ""
 
     private var session: ServerSession { model.session }
-    private var user: User? { session.users[sessionID] }
+    private var user: User? {
+        guard let candidate = session.users[sessionID], candidate.arrivalNumber == expectedArrivalNumber else { return nil }
+        return candidate
+    }
     private var isMe: Bool { session.mySession == sessionID }
     private var perms: Permissions {
         guard let user else { return .none }
@@ -65,7 +69,7 @@ struct UserSheet: View {
                                 })
                             }
                             Button {
-                                model.pendingChatScope = .user(user.session)
+                                model.requestDirectMessage(to: user)
                                 dismiss()
                             } label: { Label("Send a message", systemImage: "bubble.left") }
                         } header: { SectionLabel(text: "For you only") }

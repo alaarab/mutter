@@ -61,7 +61,7 @@ struct VoiceBar: View {
                 )
 
                 RoundIconButton(
-                    symbol: model.isDeafened ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                    symbol: "headphones",
                     label: model.isDeafened ? "Undeafen" : "Deafen",
                     active: model.isDeafened,
                     activeColor: Theme.danger,

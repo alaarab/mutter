@@ -5,17 +5,14 @@ import MumbleClient
 
 struct ChatView: View {
     @Environment(AppModel.self) private var model
-    var onUser: (UInt32) -> Void
+    var onUser: (UInt32, Int?) -> Void
 
     private var draft: String {
         get { model.chatDraft }
         nonmutating set { model.chatDraft = newValue }
     }
 
-    private var customScope: MessageScope? {
-        get { model.chatScope }
-        nonmutating set { model.chatScope = newValue }
-    }
+    private var customScope: MessageScope? { model.chatScope }
 
     private var draftBinding: Binding<String> {
         Binding(get: { model.chatDraft }, set: { model.chatDraft = $0 })
@@ -36,12 +33,18 @@ struct ChatView: View {
     private static let transcriptSpace = "chat-transcript-space"
     private static let bottomTolerance: CGFloat = 32
     private static let dockTransitionSeconds = 0.25
+    private static let messageInsertionSettleSeconds = 0.4
+    private static let photoRecipientLeftMessage = "That person has left or the connection dropped. Choose who to send the photo to."
 
     private var session: ServerSession { model.session }
 
     private var scope: MessageScope {
-        if let customScope, isValid(customScope) { return customScope }
+        if let customScope, isValid(customScope), !directRecipientLeft { return customScope }
         return .channel(session.me?.channelID ?? Channel.rootID)
+    }
+
+    private var directRecipientLeft: Bool {
+        !model.isChatDirectRecipientAvailable
     }
 
     private func isValid(_ candidate: MessageScope) -> Bool {
@@ -73,6 +76,7 @@ struct ChatView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.top, 8)
+                        .padding(.bottom, 8)
                         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: session.messages.last?.id)
                         Color.clear
                             .frame(height: 1)
@@ -133,6 +137,9 @@ struct ChatView: View {
                     let newestIsOwn = session.messages.last?.isOwn ?? false
                     if isAtBottom || newestIsOwn || previous == current {
                         scrollToBottom(proxy)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + Self.messageInsertionSettleSeconds) {
+                            if isAtBottom || newestIsOwn { proxy.scrollTo("bottom", anchor: .bottom) }
+                        }
                     } else {
                         unseenBelow += current - previous
                     }
@@ -145,9 +152,8 @@ struct ChatView: View {
         }
         .background(Theme.background)
         .onChange(of: model.pendingChatScope, initial: true) { _, pending in
-            if let pending {
-                customScope = pending
-                model.pendingChatScope = nil
+            if pending != nil {
+                model.applyPendingChatScope()
                 composerFocused = true
             }
         }
@@ -156,8 +162,8 @@ struct ChatView: View {
             Task { await loadPhoto(item) }
         }
         .sheet(item: $pendingPhoto) { photo in
-            PhotoConfirmSheet(image: photo.image, destination: scopeTitle) {
-                Task { await sendPhoto(photo.image) }
+            PhotoConfirmSheet(image: photo.image, destination: photo.destinationTitle) {
+                Task { await sendPhoto(photo) }
             }
         }
     }
@@ -168,26 +174,63 @@ struct ChatView: View {
             sendingImage = false
             photoItem = nil
         }
+        guard !directRecipientLeft else {
+            imageError = Self.photoRecipientLeftMessage
+            return
+        }
+        let destination = scope
+        let destinationTitle = scopeTitle
+        let recipientArrivalNumber = directRecipientArrivalNumber(for: destination)
+        let connectionNumber = session.connectionNumber
         guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
             imageError = "Couldn't read that photo."
             return
         }
+        guard isStillDeliverable(destination, recipientArrivalNumber: recipientArrivalNumber, connectionNumber: connectionNumber) else {
+            imageError = Self.photoRecipientLeftMessage
+            return
+        }
         imageError = nil
-        pendingPhoto = PendingPhoto(image: image)
+        pendingPhoto = PendingPhoto(
+            image: image,
+            destination: destination,
+            destinationTitle: destinationTitle,
+            recipientArrivalNumber: recipientArrivalNumber,
+            connectionNumber: connectionNumber
+        )
     }
 
-    private func sendPhoto(_ image: UIImage) async {
+    private func sendPhoto(_ photo: PendingPhoto) async {
         sendingImage = true
         defer { sendingImage = false }
+        guard isStillDeliverable(photo.destination, recipientArrivalNumber: photo.recipientArrivalNumber, connectionNumber: photo.connectionNumber) else {
+            imageError = Self.photoRecipientLeftMessage
+            return
+        }
         let limit = Int(session.serverInfo.imageMessageLength ?? UInt32(ImageMessageEncoder.defaultLimit))
-        let target = scope
+        let image = photo.image
         let html = await Task.detached(priority: .userInitiated) { ImageMessageEncoder.html(for: image, limit: limit) }.value
         guard let html else {
             imageError = "That photo is too large for this server, even after shrinking it."
             return
         }
+        guard isStillDeliverable(photo.destination, recipientArrivalNumber: photo.recipientArrivalNumber, connectionNumber: photo.connectionNumber) else {
+            imageError = Self.photoRecipientLeftMessage
+            return
+        }
         imageError = nil
-        model.client.sendText(html: html, to: target)
+        model.client.sendText(html: html, to: photo.destination, recipientArrivalNumber: photo.recipientArrivalNumber, connectionNumber: photo.connectionNumber)
+    }
+
+    private func directRecipientArrivalNumber(for target: MessageScope) -> Int? {
+        guard case .user = target else { return nil }
+        return model.chatDirectRecipientArrivalNumber
+    }
+
+    private func isStillDeliverable(_ target: MessageScope, recipientArrivalNumber: Int?, connectionNumber: Int) -> Bool {
+        guard session.isConnected, connectionNumber == session.connectionNumber else { return false }
+        guard case .user(let recipientSession) = target else { return isValid(target) }
+        return model.isDirectRecipientPresent(session: recipientSession, arrivalNumber: recipientArrivalNumber, connectionNumber: connectionNumber)
     }
 
     private func beginFollowingThroughKeyboard(_ proxy: ScrollViewProxy) {
@@ -230,16 +273,16 @@ struct ChatView: View {
                 Menu {
                     Section("Send to") {
                         if let mine = session.myChannel {
-                            Button { customScope = nil } label: { Label("#\(mine.name) (your channel)", systemImage: "number") }
+                            Button { model.selectChatScope(nil) } label: { Label("#\(mine.name) (your channel)", systemImage: "number") }
                             if !session.children(of: mine.id).isEmpty {
-                                Button { customScope = .tree(mine.id) } label: { Label("#\(mine.name) and sub-channels", systemImage: "arrow.triangle.branch") }
+                                Button { model.selectChatScope(.tree(mine.id)) } label: { Label("#\(mine.name) and sub-channels", systemImage: "arrow.triangle.branch") }
                             }
                         }
                         let others = session.users.values.filter { $0.session != session.mySession }.sorted { $0.name < $1.name }
-                        if !others.isEmpty {
+                        if !others.isEmpty && session.isConnected {
                             Menu("Direct message") {
                                 ForEach(others) { user in
-                                    Button { customScope = .user(user.session) } label: { Text(user.name) }
+                                    Button { model.selectChatScope(.user(user.session), recipientArrivalNumber: user.arrivalNumber) } label: { Text(user.name) }
                                 }
                             }
                         }
@@ -289,10 +332,11 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.isConnected
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.isConnected && !directRecipientLeft
     }
 
     private var scopeTitle: String {
+        if directRecipientLeft { return "Recipient left" }
         switch scope {
         case .channel(let id): return session.channels[id]?.name ?? "Channel"
         case .tree(let id): return "\(session.channels[id]?.name ?? "Channel") +subs"
@@ -302,6 +346,7 @@ struct ChatView: View {
     }
 
     private var scopeSymbol: String {
+        if directRecipientLeft { return "person.slash" }
         switch scope {
         case .channel: return "number"
         case .tree: return "arrow.triangle.branch"
@@ -311,6 +356,7 @@ struct ChatView: View {
     }
 
     private var scopeColor: Color {
+        if directRecipientLeft { return Theme.danger }
         if case .user = scope { return Theme.whisper }
         return Theme.accent
     }
@@ -321,15 +367,21 @@ struct ChatView: View {
         guard index > 0 else { return false }
         let previous = session.messages[index - 1], message = session.messages[index]
         return !previous.isSystem && !message.isSystem && previous.isOwn == message.isOwn
-            && previous.senderSession == message.senderSession && previous.scope == message.scope
+            && previous.senderSession == message.senderSession && previous.senderArrivalNumber == message.senderArrivalNumber
+            && previous.scope == message.scope && previous.recipientArrivalNumber == message.recipientArrivalNumber
             && message.date.timeIntervalSince(previous.date) < Self.groupWindow
             && Calendar.current.isDate(previous.date, inSameDayAs: message.date)
     }
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        model.client.sendText(html: ChatMarkdown.html(from: text), to: scope)
+        guard canSend else { return }
+        model.client.sendText(
+            html: ChatMarkdown.html(from: text),
+            to: scope,
+            recipientArrivalNumber: directRecipientArrivalNumber(for: scope),
+            connectionNumber: session.connectionNumber
+        )
         draft = ""
         Haptics.impact(.light)
     }
@@ -369,6 +421,10 @@ struct NewMessagesButton: View {
 struct PendingPhoto: Identifiable {
     let id = UUID()
     let image: UIImage
+    let destination: MessageScope
+    let destinationTitle: String
+    let recipientArrivalNumber: Int?
+    let connectionNumber: Int
 }
 
 struct PhotoConfirmSheet: View {
@@ -421,13 +477,19 @@ struct MessageRow: View {
     /// The same person's previous message, close enough in time that this
     /// one joins its group: no avatar or name, a tighter gap.
     var continuesGroup = false
-    var onUser: (UInt32) -> Void
+    var onUser: (UInt32, Int?) -> Void
     @State private var viewedImage: ViewedImage?
 
     private static let bubbleWidth: CGFloat = 300
     private static let radius: CGFloat = 18
 
     private var rendered: HTMLText.Rendered { HTMLText.render(message.html) }
+
+    private var senderTexture: Data? {
+        guard let senderSession = message.senderSession, let sender = model.session.users[senderSession],
+              sender.arrivalNumber == message.senderArrivalNumber else { return nil }
+        return sender.texture
+    }
 
     private var hasText: Bool {
         !String(rendered.text.characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -476,8 +538,8 @@ struct MessageRow: View {
                         if continuesGroup {
                             Color.clear.frame(width: 30, height: 1)
                         } else {
-                            Button { if let sender = message.senderSession { onUser(sender) } } label: {
-                                Avatar(name: message.senderName, texture: model.session.users[message.senderSession ?? 0]?.texture, size: 30)
+                            Button { if let sender = message.senderSession { onUser(sender, message.senderArrivalNumber) } } label: {
+                                Avatar(name: message.senderName, texture: senderTexture, size: 30)
                             }
                             .buttonStyle(.plain)
                         }

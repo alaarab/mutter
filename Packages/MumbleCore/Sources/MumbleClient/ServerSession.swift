@@ -21,6 +21,7 @@ public final class ServerSession {
     public internal(set) var registeredUsers: [RegisteredUser] = []
     public internal(set) var isTransmitting = false
     public internal(set) var unreadCount = 0
+    public internal(set) var connectionNumber = 0
     public internal(set) var serverCertificate: ServerCertificateInfo?
     public internal(set) var wasConnectedThisSession = false
     public var isChatVisible = false {
@@ -136,7 +137,7 @@ public final class ServerSession {
         messages.append(message)
         totalMessagesPosted += 1
         if messages.count > 2000 { messages.removeFirst(messages.count - 2000) }
-        if !message.isOwn && !isChatVisible { unreadCount += 1 }
+        if !message.isOwn && !message.isSystem && !isChatVisible { unreadCount += 1 }
     }
 }
 #endif
