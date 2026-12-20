@@ -11,6 +11,7 @@ final class ScreenTourTests: XCTestCase {
         app.launch()
 
         XCTAssertTrue(app.navigationBars["Mutter"].waitForExistence(timeout: 10))
+        settle(seconds: 2)
         capture("01-home-empty")
 
         tapIfPresent(app.buttons["Settings"])
@@ -121,7 +122,16 @@ final class ScreenTourTests: XCTestCase {
         capture("21-home-connected")
     }
 
+    private func dismissUnsignedBuildStorageAlert() {
+        let storageAlert = app.alerts["Couldn't save credentials"]
+        if storageAlert.exists {
+            storageAlert.buttons["OK"].tap()
+            settle()
+        }
+    }
+
     private func tapIfPresent(_ element: XCUIElement) {
+        dismissUnsignedBuildStorageAlert()
         let target = element.firstMatch
         if target.waitForExistence(timeout: 5) && target.isHittable {
             target.tap()
@@ -131,6 +141,7 @@ final class ScreenTourTests: XCTestCase {
     }
 
     private func capture(_ name: String) {
+        dismissUnsignedBuildStorageAlert()
         attachScreenshot(of: app, named: name)
     }
 
