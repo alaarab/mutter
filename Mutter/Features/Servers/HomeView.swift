@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 import MumbleClient
 
 struct HomeView: View {
@@ -223,7 +224,7 @@ struct QuickConnectSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    LabeledTextField(label: "Username", placeholder: "Required", text: $username)
+                    LabeledTextField(label: "Username", placeholder: "Uses your default", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } footer: {
@@ -267,18 +268,21 @@ struct QuickConnectSheet: View {
             guard let closingBracket = trimmed.firstIndex(of: "]") else { return nil }
             let host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closingBracket])
             let remainder = trimmed[trimmed.index(after: closingBracket)...]
-            guard !host.isEmpty else { return nil }
+            guard IPv6Address(host) != nil else { return nil }
             if remainder.isEmpty { return (host, defaultPort) }
             guard remainder.hasPrefix(":"), let port = UInt16(remainder.dropFirst()), port > 0 else { return nil }
             return (host, port)
         }
+        guard !trimmed.contains(where: \.isWhitespace) else { return nil }
         let colonCount = trimmed.filter { $0 == ":" }.count
+        if colonCount > 1 {
+            return IPv6Address(trimmed) != nil ? (trimmed, defaultPort) : nil
+        }
         if colonCount == 1, let separator = trimmed.firstIndex(of: ":") {
             let host = String(trimmed[..<separator])
             guard !host.isEmpty, let port = UInt16(trimmed[trimmed.index(after: separator)...]), port > 0 else { return nil }
             return (host, port)
         }
-        guard !trimmed.contains(where: \.isWhitespace) else { return nil }
         return (trimmed, defaultPort)
     }
 }

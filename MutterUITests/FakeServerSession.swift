@@ -6,10 +6,13 @@ enum FakeServer {
     static let port: UInt16 = 64740
     static let skipReason = "Start node web/test/fake-server.mjs on port \(port) on the test machine to run this test"
 
-    static func isListening() -> Bool {
+    static let screenTourPort: UInt16 = 64741
+    static let screenTourSkipReason = "Start node scripts/screen-tour-server.mjs \(screenTourPort) on the test machine to run the screen tour"
+
+    static func isListening(on probedPort: UInt16 = port) -> Bool {
         let connection = NWConnection(
             host: NWEndpoint.Host(host),
-            port: NWEndpoint.Port(rawValue: port)!,
+            port: NWEndpoint.Port(rawValue: probedPort)!,
             using: .tcp
         )
         let finished = DispatchSemaphore(value: 0)

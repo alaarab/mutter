@@ -66,7 +66,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --name-only "$BASE_SHA"...HEAD | grep -qE '^(Mutter|MutterUITests)/'; then
+          if git diff --name-only "$BASE_SHA"...HEAD | grep -qE '^(Mutter/|MutterUITests/|scripts/screen-tour-server\.mjs|web/test/fake-server\.mjs|web/src/|\.github/workflows/ios\.yml)'; then
             echo "touches-ios=true" >> "$GITHUB_OUTPUT"
           else
             echo "touches-ios=false" >> "$GITHUB_OUTPUT"
@@ -88,12 +88,12 @@ jobs:
       - run: xcodegen generate
       - name: Start the fake server with peers
         run: |
-          node scripts/screen-tour-server.mjs > screen-tour-server.log 2>&1 &
+          node scripts/screen-tour-server.mjs 64741 > screen-tour-server.log 2>&1 &
           for attempt in $(seq 1 30); do
-            nc -z 127.0.0.1 64740 && break
+            nc -z 127.0.0.1 64741 && break
             sleep 1
           done
-          nc -z 127.0.0.1 64740
+          nc -z 127.0.0.1 64741
       - name: Run the screen tour
         shell: bash
         run: |
@@ -125,17 +125,22 @@ jobs:
           mkdir -p screen-tour-raw screen-tour
           xcrun xcresulttool export attachments --path ScreenTour.xcresult --output-path screen-tour-raw
           node -e '
-            const fs = require("fs");
-            const manifest = JSON.parse(fs.readFileSync("screen-tour-raw/manifest.json", "utf8"));
+            const fileSystem = require("fs");
+            const manifest = JSON.parse(fileSystem.readFileSync("screen-tour-raw/manifest.json", "utf8"));
             for (const test of manifest) {
               for (const attachment of test.attachments) {
                 if (!attachment.exportedFileName.endsWith(".png")) continue;
                 const readable = attachment.suggestedHumanReadableName.replace(/_\d+_[0-9A-Fa-f-]+(\.\w+)$/, "$1").replace(/[^\w.-]/g, "-");
-                fs.copyFileSync(`screen-tour-raw/${attachment.exportedFileName}`, `screen-tour/${readable}`);
+                fileSystem.copyFileSync(`screen-tour-raw/${attachment.exportedFileName}`, `screen-tour/${readable}`);
               }
             }
           '
           ls screen-tour
+          screenshot_count=$(ls screen-tour/*.png 2>/dev/null | wc -l)
+          if [ "$screenshot_count" -lt 19 ]; then
+            echo "Expected at least 19 screenshots from the tour, found $screenshot_count"
+            exit 1
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

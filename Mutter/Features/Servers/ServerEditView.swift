@@ -49,7 +49,7 @@ struct ServerEditView: View {
                 .themedRows()
 
                 Section {
-                    LabeledTextField(label: "Username", placeholder: "Required", text: $username)
+                    LabeledTextField(label: "Username", placeholder: "Uses your default", text: $username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField("Password (optional)", text: $password)

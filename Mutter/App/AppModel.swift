@@ -142,9 +142,11 @@ final class AppModel {
             }
             options.identity = secIdentity
         }
-        if activeServer?.id != target.id {
+        let isSameServer = activeServer?.id == target.id && activeServer?.endpoint.matches(target.endpoint) == true
+        if !isSameServer {
             chatDraft = ""
             chatScope = nil
+            pendingChatScope = nil
             setWhisperTarget(nil)
         }
         activeServer = target

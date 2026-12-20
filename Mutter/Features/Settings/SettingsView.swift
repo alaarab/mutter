@@ -33,7 +33,7 @@ struct SettingsView: View {
                 .themedRows()
 
                 Section {
-                    LabeledTextField(label: "Username", placeholder: "Required", text: $settings.defaultUsername)
+                    LabeledTextField(label: "Username", placeholder: "Mutter", text: $settings.defaultUsername)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: { SectionLabel(text: "Identity") } footer: {

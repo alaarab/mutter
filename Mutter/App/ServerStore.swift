@@ -13,7 +13,7 @@ struct SavedServer: Identifiable, Codable, Hashable {
     var certificateFingerprint: Data?
     var lastConnectedAt: Date?
     var isFavorite = true
-    var accentIndex: Int = Int.random(in: 0..<Theme.avatarColorCount)
+    var accentIndex: Int = Int.random(in: 0..<8)
 
     var endpoint: ServerEndpoint { ServerEndpoint(host: host, port: port) }
 

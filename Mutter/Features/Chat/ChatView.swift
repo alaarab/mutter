@@ -189,15 +189,15 @@ struct ChatView: View {
     private func sendPhoto(_ image: UIImage) async {
         sendingImage = true
         defer { sendingImage = false }
-        guard !directRecipientLeft else {
-            imageError = "That person has left. Choose who to send the photo to."
-            return
-        }
         let limit = Int(session.serverInfo.imageMessageLength ?? UInt32(ImageMessageEncoder.defaultLimit))
         let target = scope
         let html = await Task.detached(priority: .userInitiated) { ImageMessageEncoder.html(for: image, limit: limit) }.value
         guard let html else {
             imageError = "That photo is too large for this server, even after shrinking it."
+            return
+        }
+        guard !directRecipientLeft else {
+            imageError = "That person has left. Choose who to send the photo to."
             return
         }
         imageError = nil
