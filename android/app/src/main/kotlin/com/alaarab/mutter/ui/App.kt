@@ -302,8 +302,12 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
             ModalBottomSheet(
                 onDismissRequest = { sheet = null },
                 sheetState =
-                    rememberModalBottomSheetState(
-                        skipPartiallyExpanded = sheet !in listOf("user", "channel", "whisper")
+                    rememberBottomSheetState(
+                        initialValue = SheetValue.Hidden,
+                        enabledValues =
+                            if (sheet in listOf("user", "channel", "whisper"))
+                                setOf(SheetValue.Hidden, SheetValue.PartiallyExpanded, SheetValue.Expanded)
+                            else setOf(SheetValue.Hidden, SheetValue.Expanded),
                     ),
                 containerColor = p.background,
                 tonalElevation = 0.dp,

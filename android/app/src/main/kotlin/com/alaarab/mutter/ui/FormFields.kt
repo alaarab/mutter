@@ -1,10 +1,12 @@
 package com.alaarab.mutter.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -15,35 +17,45 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun FormField(
-    value: String,
-    change: (String) -> Unit,
+    state: TextFieldState,
     title: String,
     secret: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
 ) {
     val p = LocalPalette.current
-    BasicTextField(
-        value,
-        change,
+    val modifier =
         Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(vertical = 10.dp).semantics {
             contentDescription = title
-        },
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink),
-        cursorBrush = SolidColor(p.accent),
-        singleLine = true,
-        visualTransformation =
-            if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions =
-            KeyboardOptions(
-                keyboardType = if (secret) KeyboardType.Password else keyboardType,
-                imeAction = ImeAction.Done,
-            ),
-        decorationBox = { field ->
-            if (value.isEmpty())
-                Text(title, style = MaterialTheme.typography.bodyLarge, color = p.muted)
-            field()
-        },
-    )
+        }
+    val style = MaterialTheme.typography.bodyLarge.copy(color = p.ink)
+    val cursor = SolidColor(p.accent)
+    val decorator = TextFieldDecorator { field ->
+        if (state.text.isEmpty())
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = p.muted)
+        field()
+    }
+    if (secret) {
+        BasicSecureTextField(
+            state,
+            modifier,
+            textStyle = style,
+            cursorBrush = cursor,
+            textObfuscationMode = TextObfuscationMode.Hidden,
+            keyboardOptions =
+                KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            decorator = decorator,
+        )
+    } else {
+        BasicTextField(
+            state,
+            modifier,
+            textStyle = style,
+            cursorBrush = cursor,
+            lineLimits = TextFieldLineLimits.SingleLine,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
+            decorator = decorator,
+        )
+    }
 }
 
 @Composable

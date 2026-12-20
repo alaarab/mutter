@@ -2,6 +2,8 @@ package com.alaarab.mutter.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,14 +24,14 @@ fun ServerEditor(
     onConnect: (Server) -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
-) {
-    var name by rememberSaveable(server.id) { mutableStateOf(server.name) }
-    var host by rememberSaveable(server.id) { mutableStateOf(server.host) }
-    var port by rememberSaveable(server.id) { mutableStateOf(server.port.toString()) }
-    var username by rememberSaveable(server.id) { mutableStateOf(server.username) }
-    var password by remember(server.id) { mutableStateOf(server.password) }
-    var tokens by remember(server.id) { mutableStateOf(server.tokens.joinToString(", ")) }
-    var identity by rememberSaveable(server.id) { mutableStateOf(server.identity) }
+) = key(server.id) {
+    val name = rememberTextFieldState(server.name)
+    val host = rememberTextFieldState(server.host)
+    val port = rememberTextFieldState(server.port.toString())
+    val username = rememberTextFieldState(server.username)
+    val password = remember { TextFieldState(server.password) }
+    val tokens = remember { TextFieldState(server.tokens.joinToString(", ")) }
+    var identity by rememberSaveable { mutableStateOf(server.identity) }
     var error by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
     val servers by app.store.servers.collectAsStateWithLifecycle()
@@ -39,25 +41,28 @@ fun ServerEditor(
     fun submit(action: (Server) -> Unit) {
         focus.clearFocus()
         keyboard?.hide()
-        val parsed = port.toIntOrNull()
+        val address = host.text.toString()
+        val user = username.text.toString()
+        val parsed = port.text.toString().toIntOrNull()
         if (
-            host.isBlank() ||
-                username.isBlank() ||
+            address.isBlank() ||
+                user.isBlank() ||
                 parsed == null ||
                 parsed !in 1..65535 ||
-                host.contains(Regex("[\\s/]"))
+                address.contains(Regex("[\\s/]"))
         ) {
             error = "Enter a host name, a port from 1–65535, and your username."
             return
         }
         action(
             server.copy(
-                name = name.trim(),
-                host = host.trim(),
+                name = name.text.toString().trim(),
+                host = address.trim(),
                 port = parsed,
-                username = username.trim(),
-                password = password,
-                tokens = tokens.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                username = user.trim(),
+                password = password.text.toString(),
+                tokens =
+                    tokens.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() },
                 identity = identity,
             )
         )
@@ -78,19 +83,19 @@ fun ServerEditor(
             item { SectionLabel("Server") }
             item {
                 AppCard(Modifier.fillMaxWidth()) {
-                    FormField(name, { name = it }, "Name")
+                    FormField(name, "Name")
                     SectionDivider()
-                    FormField(host, { host = it }, "Address", keyboardType = KeyboardType.Uri)
+                    FormField(host, "Address", keyboardType = KeyboardType.Uri)
                     SectionDivider()
-                    FormField(port, { port = it }, "Port", keyboardType = KeyboardType.Number)
+                    FormField(port, "Port", keyboardType = KeyboardType.Number)
                 }
             }
             item { SectionLabel("You") }
             item {
                 AppCard(Modifier.fillMaxWidth()) {
-                    FormField(username, { username = it }, "Username")
+                    FormField(username, "Username")
                     SectionDivider()
-                    FormField(password, { password = it }, "Password (optional)", secret = true)
+                    FormField(password, "Password (optional)", secret = true)
                     SectionDivider()
                     Text("Certificate", style = MaterialTheme.typography.bodyLarge)
                     ChoiceRow(
@@ -108,7 +113,7 @@ fun ServerEditor(
             item { SectionLabel("Access") }
             item {
                 AppCard(Modifier.fillMaxWidth()) {
-                    FormField(tokens, { tokens = it }, "Access tokens (comma separated)")
+                    FormField(tokens, "Access tokens (comma separated)")
                 }
                 Hint("Tokens unlock channels that are restricted by the server admin.")
             }

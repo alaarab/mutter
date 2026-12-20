@@ -5,7 +5,7 @@ Mumble servers; a desktop computer, web bridge, or hosted backend is not require
 
 ## Build and install
 
-Open this directory in Android Studio, or use JDK 21 and an Android SDK with platform 37.
+Open this directory in Android Studio, or use JDK 21 and an Android SDK with platform 37.1.
 The checked-in Gradle wrapper pins the Gradle version. Set `ANDROID_HOME` to your SDK,
 or set `sdk.dir` in the ignored `local.properties` file.
 

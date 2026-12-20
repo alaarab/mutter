@@ -21,8 +21,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -65,17 +67,17 @@ fun ChatScreen(
     val p = LocalPalette.current
     val landscape = windowSizeDp().height < 500.dp
     val compact = WindowInsets.isImeVisible && landscape
-    var draft by rememberSaveable(direct) { mutableStateOf("") }
+    val draft = rememberSaveable(direct, saver = TextFieldState.Saver) { TextFieldState() }
     var error by remember { mutableStateOf<String?>(null) }
     var processing by remember { mutableStateOf(false) }
     fun send() {
-        val text = draft.trim()
+        val text = draft.text.toString().trim()
         if (text.isEmpty()) return
         val html = text.htmlEncode().replace("\n", "<br>")
         if (state.maxText > 0 && html.toByteArray().size > state.maxText)
             error = "This message is longer than the server allows."
         else if (app.client.sendText(html, direct = direct)) {
-            draft = ""
+            draft.clearText()
             error = null
         }
     }
@@ -322,7 +324,6 @@ fun ChatScreen(
             }
             BasicTextField(
                 draft,
-                { draft = it },
                 Modifier.weight(1f)
                     .heightIn(min = 40.dp)
                     .background(
@@ -332,12 +333,13 @@ fun ChatScreen(
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = p.ink),
                 cursorBrush = SolidColor(p.accent),
-                singleLine = landscape,
-                maxLines = if (landscape) 1 else 5,
+                lineLimits =
+                    if (landscape) TextFieldLineLimits.SingleLine
+                    else TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { send() }),
-                decorationBox = { field ->
-                    if (draft.isEmpty())
+                onKeyboardAction = { send() },
+                decorator = { field ->
+                    if (draft.text.isEmpty())
                         Text(
                             "Message",
                             style = MaterialTheme.typography.bodyMedium,
@@ -348,13 +350,13 @@ fun ChatScreen(
             )
             IconButton(
                 onClick = ::send,
-                enabled = draft.isNotBlank() && state.connected,
+                enabled = draft.text.isNotBlank() && state.connected,
                 modifier = Modifier.size(40.dp),
             ) {
                 Box(
                     Modifier.size(34.dp)
                         .background(
-                            if (draft.isNotBlank() && state.connected) p.accent else p.muted,
+                            if (draft.text.isNotBlank() && state.connected) p.accent else p.muted,
                             CircleShape,
                         ),
                     contentAlignment = Alignment.Center,
