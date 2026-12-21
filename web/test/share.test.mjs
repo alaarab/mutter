@@ -18,6 +18,77 @@ async function openViewer(name) {
   return page;
 }
 
+async function withPhoneViewer(page, run) {
+  await page.waitFor("mutter.share.watching?.state === 'connected'", { timeout: 15_000, label: 'phone viewer connected' });
+  await page.send('Page.bringToFront');
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  try {
+    await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+    await page.waitFor(`document.querySelector('.viewer-actions')?.offsetHeight > 0 &&
+      document.querySelector('#chatTitle').textContent === 'Alpha’s screen' &&
+      !document.querySelector('#stage .stage-bar') && document.querySelector('#stage video.remote')?.videoWidth === 640`,
+      { timeout: 8000, label: 'single phone header and decoded screen' });
+    const touch = (type, x, y) => page.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }],
+    });
+    const tap = async (x, y) => {
+      await touch('touchStart', x, y);
+      await touch('touchEnd');
+    };
+    await run(touch, tap);
+  } finally {
+    await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await page.waitFor("!document.querySelector('.viewer-actions')", { timeout: 2000, label: 'desktop layout restored' });
+  }
+}
+
+async function checkPhoneZoom(page) {
+  await withPhoneViewer(page, async (touch, tap) => {
+    await tap(195, 450);
+    await tap(195, 450);
+    await sleep(400);
+    await page.waitFor(`document.querySelector('.reset-zoom')?.offsetHeight === 44 &&
+      document.querySelector('.chan-head').offsetHeight > 0 &&
+      getComputedStyle(document.querySelector('#stage video.remote')).transform === 'matrix(2, 0, 0, 2, 0, 0)'`,
+      { timeout: 2000, label: 'double-tap zooms to 2x with chrome visible' });
+    await touch('touchStart', 40, 450);
+    await touch('touchMove', 350, 700);
+    await touch('touchEnd');
+    const pan = await page.eval(`(() => {
+      const video = document.querySelector('#stage video.remote');
+      const matrix = new DOMMatrix(getComputedStyle(video).transform);
+      return { x: matrix.m41, y: matrix.m42, limit: video.parentElement.clientWidth / 2 };
+    })()`);
+    if (Math.abs(pan.x - pan.limit) > 1 || Math.abs(pan.y) > 1) {
+      throw new Error(`pan escaped aspect-fit bounds: ${JSON.stringify(pan)}`);
+    }
+    const center = await page.eval(`(() => {
+      const box = document.querySelector('.reset-zoom').getBoundingClientRect();
+      return [box.x + box.width / 2, box.y + box.height / 2];
+    })()`);
+    await tap(...center);
+    await page.waitFor(`document.querySelector('.reset-zoom').hidden &&
+      getComputedStyle(document.querySelector('#stage video.remote')).transform === 'none'`,
+      { timeout: 2000, label: 'Reset zoom restores fit' });
+  });
+}
+
+async function checkPhoneExit(page) {
+  await withPhoneViewer(page, async (touch, tap) => {
+    await tap(195, 450);
+    await page.waitFor("document.querySelector('.chan-head').offsetHeight === 0", { timeout: 2000, label: 'tap hides chrome' });
+    await tap(195, 450);
+    await page.eval('mutter.client.joinChannel(1)');
+    await page.waitFor("!mutter.share.watching && document.body.dataset.tab !== 'screen'", { timeout: 5000, label: 'leaving ends the watch' });
+    await sleep(400);
+    if (!await page.eval(`!document.body.dataset.viewerChrome && document.querySelector('.chan-head').offsetHeight > 0 &&
+      document.querySelector('#backBtn').offsetWidth > 0 && !document.querySelector('.viewer-actions')`)) {
+      throw new Error('phone navigation did not stay restored after the watch ended');
+    }
+  });
+}
+
 try {
   const alpha = await openViewer('Alpha');
   const bravo = await openViewer('Bravo');
@@ -82,6 +153,7 @@ try {
       `(() => { const v = document.querySelector('#stage video'); return v && v.videoWidth === 640 && v.getVideoPlaybackQuality().totalVideoFrames > 2; })()`,
       { timeout: 8000, label: 'video element decoding frames' }
     );
+    await checkPhoneZoom(bravo);
     await bravo.waitFor(`document.querySelector('#stage .stage-bar:not(.own) .stats')?.textContent.includes('640×360')`);
     if ((await bravo.eval(`document.querySelector('.stage-bar .title .sub')?.textContent`)) !== 'Screen') {
       throw new Error('opaque track label leaked into the title');
@@ -284,6 +356,7 @@ try {
       await charlie.waitFor(`sentWatches === 5 && mutter.share.watching?.state === 'connected'`, {
         timeout: 15_000, label: 'queued watch reaches the sharer and connects automatically',
       });
+      await checkPhoneExit(charlie);
     } finally {
       await charlie.eval('mutter.client.disconnect()');
     }
