@@ -3611,6 +3611,10 @@ body[data-members="off"] #members {
     top: calc(var(--head-h) + 48px);
   }
 
+  #paneChat:has(.voice-strip:not([hidden])) .code-block:not(.short) .code-head {
+    top: 56px;
+  }
+
   body[data-tab="chat"]:has(.voice-strip:not([hidden])) .toasts {
     top: calc(var(--head-h) + 56px);
   }
