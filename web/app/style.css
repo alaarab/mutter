@@ -1504,10 +1504,17 @@ body[data-tab="screen"] #stage {
 
 .row .meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 0 8px;
   line-height: 18px;
   margin-bottom: 2px;
+}
+
+.row .author,
+.row .tag {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .row .author {
