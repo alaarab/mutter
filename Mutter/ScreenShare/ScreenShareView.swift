@@ -9,6 +9,7 @@ struct RTCVideoSurface: UIViewRepresentable {
         let view = RTCMTLVideoView(frame: .zero)
         view.videoContentMode = .scaleAspectFit
         view.backgroundColor = .black
+        view.accessibilityIdentifier = "share-video"
         return view
     }
 
@@ -50,6 +51,7 @@ struct ShareBanner: View {
                 .overlay(alignment: .bottom) { Divider().overlay(Theme.separator) }
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("watch-shares")
         }
     }
 }
