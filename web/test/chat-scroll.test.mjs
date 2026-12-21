@@ -104,13 +104,41 @@ test('consecutive joins share one notice that stays expanded after revealing all
     .filter(content => content.querySelector('.who')).map(content => content.textContent)`),
     ['Delta, Echo and Foxtrot joined']);
   await openClient(environment, 'Golf');
+  const notice = `document.querySelector('#messages .row.system:last-child .content')`;
+  await reader.waitFor(`${notice}.textContent === 'Delta, Echo, Foxtrot and Golf joined'`);
+  await reader.send('Page.bringToFront');
+  await reader.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  await reader.eval(`document.getElementById('messages').style.maxWidth = '210px'`);
   await reader.waitFor(`!!document.querySelector('#messages button.others')`);
-  const notice = `document.querySelector('#messages .row.system .content:has(.who)')`;
-  assert.equal(await reader.eval(`${notice}.textContent`), 'Delta, Echo and 2 others joined');
   await reader.click('#messages button.others');
   assert.equal(await reader.eval(`${notice}.textContent`), 'Delta, Echo, Foxtrot and Golf joined');
   await openClient(environment, 'Hotel');
   await reader.waitFor(`mutter.client.messages.filter(message => message.presence?.kind === 'join').length === 5`);
   assert.equal(await reader.eval(`${notice}.textContent`), 'Delta, Echo, Foxtrot, Golf and Hotel joined');
+  assert.deepEqual(reader.errors(), []);
+});
+
+test('three movers abbreviate at phone width and expand on click', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const reader = await openClient(environment, 'Reader');
+  await reader.send('Page.bringToFront');
+  await reader.eval(`(() => {
+    for (const name of ['Alpha', 'BravoExplorer', 'CharlieNavigator']) {
+      const presence = { kind: 'move', name, channelId: 2, channelName: 'Lounge' };
+      const detail = { id: crypto.randomUUID(), date: new Date(), scope: { system: true }, presence };
+      mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
+    }
+  })()`);
+  const notice = `document.querySelector('#messages .row.system:last-child .content')`;
+  const full = 'Alpha, BravoExplorer and CharlieNavigator moved to Lounge';
+  assert.equal(await reader.eval(`${notice}.textContent`), full);
+  await reader.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: false });
+  await reader.waitFor(`!!${notice}.querySelector('button.others')`);
+  assert.match(await reader.eval(`${notice}.textContent`), /^(Alpha and 2 others|3 people) moved to Lounge$/);
+  assert.equal(await reader.eval(`${notice}.parentElement.offsetHeight`), 18);
+  assert.equal(await reader.eval(`getComputedStyle(${notice}.nextElementSibling).display`), 'none');
+  await reader.click('#messages button.others');
+  assert.equal(await reader.eval(`${notice}.textContent`), full);
   assert.deepEqual(reader.errors(), []);
 });

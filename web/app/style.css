@@ -1842,8 +1842,7 @@ body[data-tab="screen"] #stage {
   color: var(--muted);
   font-size: 12px;
   line-height: 18px;
-  padding-top: 3px;
-  padding-bottom: 3px;
+  padding-block: 2px;
   margin-top: 6px;
 }
 
@@ -1871,18 +1870,16 @@ body[data-tab="screen"] #stage {
 
 .row.system .who,
 .row.system .others {
-  font-weight: 550;
-  color: color-mix(in srgb, var(--ink) 85%, transparent);
+  font-weight: 500;
+  color: color-mix(in srgb, var(--ink) 72%, transparent);
 }
 
 .row.system .others:is(:hover, :focus-visible) {
   text-decoration: underline;
 }
 
-@media (max-width: 879px), (pointer: coarse) {
-  .row.system {
-    font-size: 13px;
-  }
+.row.system.hide-time time {
+  display: none;
 }
 
 .row.system time {

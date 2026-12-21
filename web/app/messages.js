@@ -32,13 +32,30 @@ export class MessageList {
       },
       { passive: true }
     );
-    this.sizeWatcher = new ResizeObserver(() => {
-      if (this.atBottom) {
-        this.box.scrollTop = this.box.scrollHeight;
+    let previousWidth;
+    let fitFrame;
+    this.sizeWatcher = new ResizeObserver(entries => {
+      const boxEntry = entries.find(entry => entry.target === this.box);
+      if (boxEntry && boxEntry.contentRect.width !== previousWidth) {
+        previousWidth = boxEntry.contentRect.width;
+        cancelAnimationFrame(fitFrame);
+        fitFrame = requestAnimationFrame(() => {
+          for (const row of this.box.querySelectorAll('.row.presence')) {
+            fitPresence(row, presenceGroups.get(row));
+          }
+          this.settleLayout();
+        });
       }
-      this.settledLayout = this.currentLayout();
+      this.settleLayout();
     });
     this.sizeWatcher.observe(this.box);
+  }
+
+  settleLayout() {
+    if (this.atBottom) {
+      this.box.scrollTop = this.box.scrollHeight;
+    }
+    this.settledLayout = this.currentLayout();
   }
 
   currentLayout() {
@@ -84,7 +101,9 @@ export class MessageList {
         row.classList.add('fresh');
       }
       this.box.append(row);
-      this.sizeWatcher.observe(row);
+      const presence = presenceGroups.get(row);
+      if (presence) renderPresence(row, presence);
+      else this.sizeWatcher.observe(row);
     }
     this.previous = message;
     while (this.box.children.length > MAX_ROWS) {
@@ -399,27 +418,43 @@ function presenceAction({ kind, channelName, how }, count) {
 }
 
 function renderPresence(row, group) {
-  const content = row.querySelector('.content');
-  const { messages, expanded } = group;
-  const latest = messages.at(-1);
-  const abbreviated = messages.length > 3 && !expanded;
-  const visible = abbreviated ? messages.slice(0, 2) : messages;
-  content.replaceChildren();
-  visible.forEach(({ presence }, index) => {
-    if (index) content.append(index === messages.length - 1 ? ' and ' : ', ');
-    content.append(el('strong', { className: 'who', textContent: presence.name }));
-  });
-  if (abbreviated) {
-    const others = el('button', { type: 'button', className: 'others', textContent: `and ${messages.length - visible.length} others` });
-    clickWithoutBubbling(others, () => {
-      group.expanded = true;
-      renderPresence(row, group);
-    });
-    content.append(' ', others);
-  }
-  content.append(' ', presenceAction(latest.presence, messages.length));
-  row.querySelector('time').textContent = shortTime(latest.date);
+  const { messages } = group;
+  row.querySelector('time').textContent = shortTime(messages.at(-1).date);
   row.title = messages.map(({ presence, date }) => `${presence.name} · ${date.toLocaleTimeString()}`).join('\n');
+  fitPresence(row, group);
+}
+
+function fitPresence(row, group) {
+  const { messages, expanded } = group;
+  const content = row.querySelector('.content');
+  const body = content.parentElement;
+  const count = messages.length;
+  const action = presenceAction(messages.at(-1).presence, count);
+  const name = message => el('strong', { className: 'who', textContent: message.presence.name });
+  const fits = () => body.offsetHeight <= parseFloat(getComputedStyle(body).lineHeight);
+  row.classList.remove('hide-time');
+  content.replaceChildren();
+  messages.forEach((message, index) => {
+    if (index) content.append(index === count - 1 ? ' and ' : ', ');
+    content.append(name(message));
+  });
+  content.append(' ', action);
+  if (expanded || fits()) return;
+  row.classList.add('hide-time');
+  if (fits() || count === 1) return;
+
+  const others = el('button', { type: 'button', className: 'others' });
+  clickWithoutBubbling(others, () => {
+    group.expanded = true;
+    fitPresence(row, group);
+  });
+  if (count > 2) {
+    others.textContent = `and ${count - 1} others`;
+    content.replaceChildren(name(messages[0]), ' ', others, ' ', action);
+    if (fits()) return;
+  }
+  others.textContent = `${count} people`;
+  content.replaceChildren(others, ' ', action);
 }
 
 const presenceIcons = { join: 'userPlus', leave: 'userMinus', move: 'join' };
@@ -434,8 +469,8 @@ function systemRow(message) {
   row.append(gutter, el('div', { className: 'body' }, content, time));
   if (message.presence) {
     const group = { messages: [message], expanded: false };
+    row.classList.add('presence');
     presenceGroups.set(row, group);
-    renderPresence(row, group);
   } else {
     content.append(sanitize(message.html));
   }
