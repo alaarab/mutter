@@ -40,9 +40,11 @@ export class MessageList {
         previousWidth = boxEntry.contentRect.width;
         cancelAnimationFrame(fitFrame);
         fitFrame = requestAnimationFrame(() => {
-          for (const row of this.box.querySelectorAll('.row.presence')) {
-            fitPresence(row, presenceGroups.get(row));
-          }
+          if (!this.box.clientWidth) return;
+          const groups = Array.from(this.box.querySelectorAll('.row.presence'), row => presenceGroups.get(row))
+            .filter(group => !group.expanded && group.body.clientWidth);
+          groups.forEach(showAllNames);
+          fitPresence(groups);
           this.settleLayout();
         });
       }
@@ -423,41 +425,56 @@ function renderPresence(row, group) {
   const { messages } = group;
   row.querySelector('time').textContent = shortTime(messages.at(-1).date);
   row.title = messages.map(({ presence, date }) => `${presence.name} · ${date.toLocaleTimeString()}`).join('\n');
-  fitPresence(row, group);
+  showAllNames(group);
+  if (!group.expanded && group.body.clientWidth) fitPresence([group]);
 }
 
-function fitPresence(row, group) {
-  const { messages, expanded } = group;
-  const content = row.querySelector('.content');
-  const body = content.parentElement;
-  const count = messages.length;
-  const action = presenceAction(messages.at(-1).presence, count);
-  const name = message => el('strong', { className: 'who', textContent: message.presence.name });
-  const fits = () => body.offsetHeight <= parseFloat(getComputedStyle(body).lineHeight);
+function presenceName(message) {
+  return el('strong', { className: 'who', textContent: message.presence.name });
+}
+
+function showAllNames({ row, content, messages }) {
   row.classList.remove('hide-time');
   content.replaceChildren();
   messages.forEach((message, index) => {
-    if (index) content.append(index === count - 1 ? ' and ' : ', ');
-    content.append(name(message));
+    if (index) content.append(index === messages.length - 1 ? ' and ' : ', ');
+    content.append(presenceName(message));
   });
-  content.append(' ', action);
-  if (expanded || fits()) return;
-  row.classList.add('hide-time');
-  if (fits() || count === 1) return;
+  content.append(' ', presenceAction(messages.at(-1).presence, messages.length));
+}
 
+function overflowsLine({ body }) {
+  return body.offsetHeight > parseFloat(getComputedStyle(body).lineHeight);
+}
+
+function fitPresence(groups) {
+  const withoutTime = groups.filter(overflowsLine);
+  for (const { row } of withoutTime) row.classList.add('hide-time');
+
+  const abbreviated = withoutTime.filter(group => group.messages.length > 1 && overflowsLine(group));
+  for (const group of abbreviated) showAbbreviation(group, group.messages.length > 2);
+
+  const counts = abbreviated.filter(group => group.messages.length > 2 && overflowsLine(group));
+  for (const group of counts) showAbbreviation(group, false);
+}
+
+function showAbbreviation(group, includeFirst) {
+  const { messages, content } = group;
+  const count = messages.length;
+  const action = presenceAction(messages.at(-1).presence, count);
   const others = el('button', { type: 'button', className: 'others' });
   clickWithoutBubbling(others, () => {
     group.expanded = true;
-    fitPresence(row, group);
+    showAllNames(group);
     group.onExpand();
   });
-  if (count > 2) {
+  if (includeFirst) {
     others.textContent = `and ${count - 1} others`;
-    content.replaceChildren(name(messages[0]), ' ', others, ' ', action);
-    if (fits()) return;
+    content.replaceChildren(presenceName(messages[0]), ' ', others, ' ', action);
+  } else {
+    others.textContent = `${count} people`;
+    content.replaceChildren(others, ' ', action);
   }
-  others.textContent = `${count} people`;
-  content.replaceChildren(others, ' ', action);
 }
 
 const presenceIcons = { join: 'userPlus', leave: 'userMinus', move: 'join' };
@@ -469,9 +486,10 @@ function systemRow(message, onExpand) {
   const gutter = el('div', { className: 'gutter', innerHTML: ICON[icon] });
   const content = el('div', { className: 'content' });
   const time = el('time', { textContent: shortTime(message.date) });
-  row.append(gutter, el('div', { className: 'body' }, content, time));
+  const body = el('div', { className: 'body' }, content, time);
+  row.append(gutter, body);
   if (message.presence) {
-    const group = { messages: [message], expanded: false, onExpand };
+    const group = { row, body, content, messages: [message], expanded: false, onExpand };
     row.classList.add('presence');
     presenceGroups.set(row, group);
   } else {
