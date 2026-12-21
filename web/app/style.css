@@ -2885,7 +2885,8 @@ body[data-members="off"] #members {
   touch-action: pan-y;
 }
 
-.stage .screen-tile:not(.own) .frame.zoomed {
+.stage .screens[data-count="1"] .screen-tile:not(.own) .frame,
+.stage .screen-tile.spotlit:not(.own) .frame {
   touch-action: none;
 }
 

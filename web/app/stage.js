@@ -135,6 +135,7 @@ function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
       start = null;
       suppressClick = true;
     }
+    if (!isFocused()) return;
     if (pointers.size === 2) {
       const other = [...pointers.values()].find((point) => point.pointerId !== event.pointerId);
       const factor = distance(event, other) / Math.max(1, distance(previous, other));
@@ -183,7 +184,7 @@ function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
   });
 
   frame.addEventListener('wheel', (event) => {
-    if (!event.ctrlKey && !event.metaKey) return;
+    if (!isFocused() || (!event.ctrlKey && !event.metaKey)) return;
     event.preventDefault();
     zoomAt(scale * Math.exp(-event.deltaY * 0.01), event);
   }, { passive: false });
