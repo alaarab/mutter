@@ -27,8 +27,17 @@ test('malformed stored preferences recover to usable settings', () => {
     assert.equal(settings.transmitMode, 'vad');
     assert.equal(settings.noiseSuppression, 'neural');
     assert.equal(settings.bitrate, 40000);
-    assert.equal(settings.textSize, 14);
+    assert.equal(settings.textSize, 15);
     assert.deepEqual(settings.processing, { echo: true, noise: false, gain: true });
     assert.deepEqual(settings.turn, { url: '', username: '', credential: '' });
+  }
+});
+
+test('message text accepts only the available sizes and defaults to medium', () => {
+  for (const textSize of [14, 15, 17]) {
+    assert.equal(normalizeSettings({ textSize }).textSize, textSize);
+  }
+  for (const textSize of [13, 16, 18, '17']) {
+    assert.equal(normalizeSettings({ textSize }).textSize, 15);
   }
 });
