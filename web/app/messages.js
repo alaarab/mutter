@@ -32,13 +32,32 @@ export class MessageList {
       },
       { passive: true }
     );
-    this.sizeWatcher = new ResizeObserver(() => {
-      if (this.atBottom) {
-        this.box.scrollTop = this.box.scrollHeight;
+    let previousWidth;
+    let fitFrame;
+    this.sizeWatcher = new ResizeObserver(entries => {
+      const boxEntry = entries.find(entry => entry.target === this.box);
+      if (boxEntry && boxEntry.contentRect.width !== previousWidth) {
+        previousWidth = boxEntry.contentRect.width;
+        cancelAnimationFrame(fitFrame);
+        fitFrame = requestAnimationFrame(() => {
+          if (!this.box.clientWidth) return;
+          const groups = Array.from(this.box.querySelectorAll('.row.presence'), row => presenceGroups.get(row))
+            .filter(group => !group.expanded && group.body.clientWidth);
+          groups.forEach(showAllNames);
+          fitPresence(groups);
+          this.settleLayout();
+        });
       }
-      this.settledLayout = this.currentLayout();
+      this.settleLayout();
     });
     this.sizeWatcher.observe(this.box);
+  }
+
+  settleLayout() {
+    if (this.atBottom) {
+      this.box.scrollTop = this.box.scrollHeight;
+    }
+    this.settledLayout = this.currentLayout();
   }
 
   currentLayout() {
@@ -79,12 +98,14 @@ export class MessageList {
       group.messages.push(message);
       renderPresence(lastRow, group);
     } else {
-      const row = message.scope?.system ? systemRow(message) : this.row(message, previous);
+      const row = message.scope?.system ? systemRow(message, () => this.settleLayout()) : this.row(message, previous);
       if (Date.now() - message.date.getTime() < FRESH_MS) {
         row.classList.add('fresh');
       }
       this.box.append(row);
-      this.sizeWatcher.observe(row);
+      const presence = presenceGroups.get(row);
+      if (presence) renderPresence(row, presence);
+      else this.sizeWatcher.observe(row);
     }
     this.previous = message;
     while (this.box.children.length > MAX_ROWS) {
@@ -125,7 +146,17 @@ export class MessageList {
     }
     row.append(gutter, body);
     if (message.own && message.delivery && !message.failed) {
-      row.append(receipt(message.delivery));
+      const last = content.lastChild;
+      const destination = last?.matches?.('p, h1, h2, h3, h4, h5, h6') ? last : content;
+      const image = destination.lastChild;
+      const mark = receipt(message.delivery);
+      if (image instanceof HTMLImageElement) {
+        const frame = el('span', { className: 'image-receipt' });
+        image.replaceWith(frame);
+        frame.append(image, mark);
+      } else {
+        destination.append(mark);
+      }
     }
     row.append(this.tools(message));
     return row;
@@ -399,43 +430,76 @@ function presenceAction({ kind, channelName, how }, count) {
 }
 
 function renderPresence(row, group) {
-  const content = row.querySelector('.content');
-  const { messages, expanded } = group;
-  const latest = messages.at(-1);
-  const abbreviated = messages.length > 3 && !expanded;
-  const visible = abbreviated ? messages.slice(0, 2) : messages;
-  content.replaceChildren();
-  visible.forEach(({ presence }, index) => {
-    if (index) content.append(index === messages.length - 1 ? ' and ' : ', ');
-    content.append(el('strong', { className: 'who', textContent: presence.name }));
-  });
-  if (abbreviated) {
-    const others = el('button', { type: 'button', className: 'others', textContent: `and ${messages.length - visible.length} others` });
-    clickWithoutBubbling(others, () => {
-      group.expanded = true;
-      renderPresence(row, group);
-    });
-    content.append(' ', others);
-  }
-  content.append(' ', presenceAction(latest.presence, messages.length));
-  row.querySelector('time').textContent = shortTime(latest.date);
+  const { messages } = group;
+  row.querySelector('time').textContent = shortTime(messages.at(-1).date);
   row.title = messages.map(({ presence, date }) => `${presence.name} · ${date.toLocaleTimeString()}`).join('\n');
+  showAllNames(group);
+  if (!group.expanded && group.body.clientWidth) fitPresence([group]);
+}
+
+function presenceName(message) {
+  return el('strong', { className: 'who', textContent: message.presence.name });
+}
+
+function showAllNames({ row, content, messages }) {
+  row.classList.remove('hide-time');
+  content.replaceChildren();
+  messages.forEach((message, index) => {
+    if (index) content.append(index === messages.length - 1 ? ' and ' : ', ');
+    content.append(presenceName(message));
+  });
+  content.append(' ', presenceAction(messages.at(-1).presence, messages.length));
+}
+
+function overflowsLine({ body }) {
+  return body.offsetHeight > parseFloat(getComputedStyle(body).lineHeight);
+}
+
+function fitPresence(groups) {
+  const withoutTime = groups.filter(overflowsLine);
+  for (const { row } of withoutTime) row.classList.add('hide-time');
+
+  const abbreviated = withoutTime.filter(group => group.messages.length > 1 && overflowsLine(group));
+  for (const group of abbreviated) showAbbreviation(group, group.messages.length > 2);
+
+  const counts = abbreviated.filter(group => group.messages.length > 2 && overflowsLine(group));
+  for (const group of counts) showAbbreviation(group, false);
+}
+
+function showAbbreviation(group, includeFirst) {
+  const { messages, content } = group;
+  const count = messages.length;
+  const action = presenceAction(messages.at(-1).presence, count);
+  const others = el('button', { type: 'button', className: 'others' });
+  clickWithoutBubbling(others, () => {
+    group.expanded = true;
+    showAllNames(group);
+    group.onExpand();
+  });
+  if (includeFirst) {
+    others.textContent = `and ${count - 1} others`;
+    content.replaceChildren(presenceName(messages[0]), ' ', others, ' ', action);
+  } else {
+    others.textContent = `${count} people`;
+    content.replaceChildren(others, ' ', action);
+  }
 }
 
 const presenceIcons = { join: 'userPlus', leave: 'userMinus', move: 'join' };
 
-function systemRow(message) {
+function systemRow(message, onExpand) {
   const row = el('div', { className: 'row system' });
   row.dataset.id = message.id;
   const icon = presenceIcons[message.presence?.kind] ?? 'info';
   const gutter = el('div', { className: 'gutter', innerHTML: ICON[icon] });
   const content = el('div', { className: 'content' });
   const time = el('time', { textContent: shortTime(message.date) });
-  row.append(gutter, el('div', { className: 'body' }, content, time));
+  const body = el('div', { className: 'body' }, content, time);
+  row.append(gutter, body);
   if (message.presence) {
-    const group = { messages: [message], expanded: false };
+    const group = { row, body, content, messages: [message], expanded: false, onExpand };
+    row.classList.add('presence');
     presenceGroups.set(row, group);
-    renderPresence(row, group);
   } else {
     content.append(sanitize(message.html));
   }

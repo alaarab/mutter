@@ -985,7 +985,9 @@ function renderPanels() {
   $('deafBtn').classList.toggle('active', audio.deafened);
   $('deafBtn').dataset.tip = audio.deafened ? 'Undeafen' : 'Deafen';
   $('pttBtn').hidden = settings.transmitMode !== 'ptt';
-  $('pttBtn').textContent = `Hold to talk · ${keyLabel(settings.pttKey)}`;
+  const keyHint = ` · ${keyLabel(settings.pttKey)}`;
+  $('pttBtn').textContent = `Hold to talk${keyHint}`;
+  room.updateTalk(keyHint);
   $('pttBtn').classList.toggle('active', audio.pttPressed);
   $('meter').hidden = settings.transmitMode === 'ptt';
   $('meter').classList.toggle('muted', audio.muted);
@@ -1099,6 +1101,7 @@ function keyLabel(code) {
 
 function setPttKey(code) {
   settings.pttKey = code;
+  renderPanels();
   saveSettings();
   endKeyRecording();
 }
