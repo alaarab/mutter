@@ -44,6 +44,55 @@ const tileOf = (name) => `[...document.querySelectorAll('#stage .screen-tile')].
 
 const sessionOf = (name) => `[...mutter.client.users.values()].find((user) => user.name === ${JSON.stringify(name)}).session`;
 
+async function spotlightWithPointer(page) {
+  await page.waitFor(`mutter.share.watches.size === 2 && [...mutter.share.watches.values()].every(viewer => viewer.state === 'connected')`,
+    { timeout: 25_000, label: 'both watches connected before grid gestures' });
+  await page.send('Page.bringToFront');
+  const video = `${tileOf('Charlie')}.querySelector('video.remote')`;
+  await page.eval(`${video}.scrollIntoView({ block: 'nearest', behavior: 'instant' })`);
+  const { x, y } = await page.eval(`(() => {
+    const box = ${video}.getBoundingClientRect();
+    return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+  })()`);
+  await page.waitFor(`document.elementFromPoint(${x}, ${y}) === ${video}`, { timeout: 3000, label: 'Charlie video receives pointer input' });
+  const mouse = (type, offset) => page.send('Input.dispatchMouseEvent', {
+    type, x: x + offset, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1,
+  });
+  await mouse('mousePressed', 0);
+  await mouse('mouseMoved', 40);
+  await mouse('mouseReleased', 40);
+  if (await page.eval("!!document.querySelector('.screens.spotlight')")) throw new Error('drag spotlighted a tile');
+  await page.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+  try {
+    const pinch = (type, spread) => page.send('Input.dispatchTouchEvent', {
+      type, touchPoints: spread ? [{ x: x - spread, y, id: 1 }, { x: x + spread, y, id: 2 }] : [],
+    });
+    await pinch('touchStart', 20);
+    await pinch('touchMove', 60);
+    await pinch('touchCancel');
+  } finally {
+    await page.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  }
+  if (await page.eval("!!document.querySelector('.screens.spotlight, .screens .zoomed')")) {
+    throw new Error('cancelled pinch changed the grid');
+  }
+  await page.send('Profiler.enable');
+  try {
+    await page.send('Profiler.startPreciseCoverage', { callCount: true });
+    await mouse('mousePressed', 0);
+    await mouse('mouseReleased', 0);
+    await page.waitFor(`document.querySelectorAll('#stage .spotlit').length === 1 && ${tileOf('Charlie')}.classList.contains('spotlit')`,
+      { timeout: 3000, label: 'the next click spotlights only Charlie' });
+    const { result } = await page.send('Profiler.takePreciseCoverage');
+    const stage = result.find(script => script.url.endsWith('/stage.js'));
+    const calls = stage?.functions.find(entry => entry.functionName === 'setSpotlight')?.ranges[0].count;
+    if (calls !== 1) throw new Error(`expected one setSpotlight call, got ${calls}`);
+  } finally {
+    await page.send('Profiler.stopPreciseCoverage');
+    await page.send('Profiler.disable');
+  }
+}
+
 try {
   const pages = [];
   for (const sharer of SHARERS) {
@@ -135,8 +184,7 @@ try {
         }
       }).observe(document.getElementById('stage'), { childList: true, subtree: true });
     })()`);
-    await page.eval(`${tileOf('Charlie')}.querySelector('video.remote').click()`);
-    await page.waitFor(`document.querySelector('#stage .screens').classList.contains('spotlight') && ${tileOf('Charlie')}.classList.contains('spotlit')`, { label: 'clicking a video spotlights it' });
+    await spotlightWithPointer(page);
     await page.eval(`document.querySelector('#stage .stage-bar:not(.own) .icon[title="Spotlight"]').click()`);
     await page.waitFor(`${tileOf('Bravo')}.classList.contains('spotlit') && !${tileOf('Charlie')}.classList.contains('spotlit')`, { label: 'spotlight button moves focus' });
     if (shots) {

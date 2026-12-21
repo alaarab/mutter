@@ -117,6 +117,7 @@ const room = mountRoom({
   canShare: ScreenShare.supported,
   canCamera: ScreenShare.cameraSupported,
   leave,
+  onWatch: watchUser,
   onShare: () => $('shareBtn').click(),
   onUser: (tile, user) => openProfile(tile, user),
   onError: (text) => toast(text, 'warn'),
@@ -192,6 +193,7 @@ function showTab(name) {
   if (document.body.dataset.tab === 'voice' && name !== 'voice') {
     share.unwatchAllCameras();
   }
+  if (name !== 'screen') delete document.body.dataset.viewerChrome;
   document.body.dataset.tab = name;
   $('serverBtn').classList.toggle('on', name === 'server');
   $('copyChatBtn').hidden = name !== 'chat';
@@ -652,6 +654,8 @@ function renderChannelHead() {
     const channel = client.myChannel;
     const where = channel ? `#${channel.name} · ${client.usersIn(channel.channelId).length} here` : '';
     setChannelHead('Voice', where, where);
+  } else if (tab === 'screen' && phoneViewer) {
+    setChannelHead(`${phoneViewer.name}’s screen`, '', phoneViewer.status);
   } else if (tab === 'screen') {
     let who = '';
     const available = [...share.available.keys()].filter((sender) => !share.watches.has(sender)).length;
@@ -1189,7 +1193,18 @@ $('shareBtn').onclick = async () => {
     }
   }
 };
-mountStage({ share, client, stage: $('stage'), tabs: [$('screenBtn')], showTab, toast, applySink: (element) => audio.applySink(element) });
+let phoneViewer = null;
+const viewerControls = document.createElement('div');
+viewerControls.className = 'viewer-controls';
+$('voiceBtn').parentNode.after(viewerControls);
+mountStage({
+  share, client, stage: $('stage'), tabs: [$('screenBtn')], showTab, toast, wide, viewerControls,
+  applySink: (element) => audio.applySink(element),
+  onViewerChange(viewer) {
+    phoneViewer = viewer;
+    if (document.body.dataset.tab === 'screen') renderChannelHead();
+  },
+});
 
 let settingsAnchor = null;
 function toggleSettings(open = !isVisible($('settings'))) {
