@@ -84,23 +84,23 @@ export class FakeMumbleServer extends EventEmitter {
     this.blobRequests = [];
   }
 
-  async listen(port) {
+  async listen(port, host = process.env.FAKE_HOST ?? '127.0.0.1') {
     const identity = await ensureCertificate();
     this.fingerprint = crypto.createHash('sha256').update(new crypto.X509Certificate(identity.cert).raw).digest('hex');
     this.tls = tls.createServer(identity, (socket) => this.accept(socket));
     return new Promise((resolve, reject) => {
       this.tls.once('error', reject);
-      this.tls.listen(port, '127.0.0.1', () => {
+      this.tls.listen(port, host, () => {
         this.port = this.tls.address().port;
         const voice = this.legacyVoice ? 'legacy' : 'protobuf';
-        this.log(`listening on 127.0.0.1:${this.port} (${voice} voice${this.udpEnabled ? ', UDP on' : ', UDP off'})`);
+        this.log(`listening on ${host}:${this.port} (${voice} voice${this.udpEnabled ? ', UDP on' : ', UDP off'})`);
         if (!this.udpEnabled) {
           resolve();
           return;
         }
         this.udp = dgram.createSocket('udp4');
         this.udp.on('message', (datagram, remote) => this.onDatagram(new Uint8Array(datagram), remote));
-        this.udp.bind(this.port, '127.0.0.1', () => resolve());
+        this.udp.bind(this.port, host, () => resolve());
       });
     });
   }
