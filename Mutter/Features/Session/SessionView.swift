@@ -65,7 +65,7 @@ struct SessionView: View {
         .sheet(item: $userSheet) { id in UserSheet(sessionID: id.id, expectedArrivalNumber: id.arrivalNumber) }
         .sheet(item: $channelSheet) { id in ChannelSheet(channelID: id.id) }
         .fullScreenCover(isPresented: Binding(
-            get: { model.screenShare.watching != nil },
+            get: { model.screenShare.isWatching },
             set: { if !$0 { model.screenShare.stopWatching() } }
         )) { ScreenShareViewer() }
         .onChange(of: tab, initial: true) { _, selected in
