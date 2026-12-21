@@ -190,5 +190,10 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     screen.dataset.tip = share.sharing ? 'Stop sharing' : 'Share screen';
   }
 
-  return { render, keyHint };
+  function updateTalk(hint) {
+    talk.hidden = settings.transmitMode !== 'ptt';
+    keyHint.textContent = hint;
+  }
+
+  return { render, updateTalk };
 }

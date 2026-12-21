@@ -982,7 +982,7 @@ input[type=range] {
     padding-block: 8px;
   }
 
-  body[data-tab="voice"] #voicePanel :is(.meter, .talk, .vp-actions, .talkers) {
+  body[data-tab="voice"] #voicePanel :is(.talk, .vp-actions, .talkers) {
     display: none;
   }
 }
@@ -2392,6 +2392,7 @@ body[data-members="off"] #members {
 .room-bar {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   align-items: center;
   gap: 12px;
@@ -2429,7 +2430,7 @@ body[data-members="off"] #members {
 }
 
 .room-talk {
-  flex: 1;
+  flex: 1 1 max-content;
   max-width: 240px;
   height: 52px;
   border-radius: 18px;
@@ -3703,7 +3704,6 @@ body[data-members="off"] #members {
   }
 
   .room-bar {
-    flex-wrap: wrap;
     gap: 10px;
   }
 

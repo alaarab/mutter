@@ -987,7 +987,7 @@ function renderPanels() {
   $('pttBtn').hidden = settings.transmitMode !== 'ptt';
   const keyHint = ` · ${keyLabel(settings.pttKey)}`;
   $('pttBtn').textContent = `Hold to talk${keyHint}`;
-  room.keyHint.textContent = keyHint;
+  room.updateTalk(keyHint);
   $('pttBtn').classList.toggle('active', audio.pttPressed);
   $('meter').hidden = settings.transmitMode === 'ptt';
   $('meter').classList.toggle('muted', audio.muted);
