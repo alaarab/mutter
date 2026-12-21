@@ -75,8 +75,8 @@ export class MessageList {
     }
     const lastRow = this.box.lastElementChild;
     const group = presenceGroups.get(lastRow);
-    if (group && canGroupPresence(group[0], message)) {
-      group.push(message);
+    if (group && canGroupPresence(group.messages[0], message)) {
+      group.messages.push(message);
       renderPresence(lastRow, group);
     } else {
       const row = message.scope?.system ? systemRow(message) : this.row(message, previous);
@@ -400,17 +400,26 @@ function presenceAction({ kind, channelName, how }, count) {
 
 function renderPresence(row, group) {
   const content = row.querySelector('.content');
-  const latest = group.at(-1);
-  const names = group.length > 3 ? group.slice(0, 2) : group;
+  const { messages, expanded } = group;
+  const latest = messages.at(-1);
+  const abbreviated = messages.length > 3 && !expanded;
+  const visible = abbreviated ? messages.slice(0, 2) : messages;
   content.replaceChildren();
-  names.forEach(({ presence }, index) => {
-    if (index) content.append(index === group.length - 1 ? ' and ' : ', ');
+  visible.forEach(({ presence }, index) => {
+    if (index) content.append(index === messages.length - 1 ? ' and ' : ', ');
     content.append(el('strong', { className: 'who', textContent: presence.name }));
   });
-  if (group.length > 3) content.append(` and ${group.length - 2} others`);
-  content.append(' ', presenceAction(latest.presence, group.length));
+  if (abbreviated) {
+    const others = el('button', { type: 'button', className: 'others', textContent: `and ${messages.length - visible.length} others` });
+    clickWithoutBubbling(others, () => {
+      group.expanded = true;
+      renderPresence(row, group);
+    });
+    content.append(' ', others);
+  }
+  content.append(' ', presenceAction(latest.presence, messages.length));
   row.querySelector('time').textContent = shortTime(latest.date);
-  row.title = group.map(({ presence, date }) => `${presence.name} · ${date.toLocaleTimeString()}`).join('\n');
+  row.title = messages.map(({ presence, date }) => `${presence.name} · ${date.toLocaleTimeString()}`).join('\n');
 }
 
 const presenceIcons = { join: 'userPlus', leave: 'userMinus', move: 'join' };
@@ -424,7 +433,7 @@ function systemRow(message) {
   const time = el('time', { textContent: shortTime(message.date) });
   row.append(gutter, el('div', { className: 'body' }, content, time));
   if (message.presence) {
-    const group = [message];
+    const group = { messages: [message], expanded: false };
     presenceGroups.set(row, group);
     renderPresence(row, group);
   } else {

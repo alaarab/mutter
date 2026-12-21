@@ -92,7 +92,7 @@ test('moves group only within the same destination channel', { timeout: 60_000 }
   assert.deepEqual(reader.errors(), []);
 });
 
-test('three consecutive joins share one chat notice', { timeout: 60_000 }, async (t) => {
+test('consecutive joins share one notice that stays expanded after revealing all names', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
   const reader = await openClient(environment, 'Reader');
@@ -103,5 +103,14 @@ test('three consecutive joins share one chat notice', { timeout: 60_000 }, async
   assert.deepEqual(await reader.eval(`[...document.querySelectorAll('#messages .row.system .content')]
     .filter(content => content.querySelector('.who')).map(content => content.textContent)`),
     ['Delta, Echo and Foxtrot joined']);
+  await openClient(environment, 'Golf');
+  await reader.waitFor(`!!document.querySelector('#messages button.others')`);
+  const notice = `document.querySelector('#messages .row.system .content:has(.who)')`;
+  assert.equal(await reader.eval(`${notice}.textContent`), 'Delta, Echo and 2 others joined');
+  await reader.click('#messages button.others');
+  assert.equal(await reader.eval(`${notice}.textContent`), 'Delta, Echo, Foxtrot and Golf joined');
+  await openClient(environment, 'Hotel');
+  await reader.waitFor(`mutter.client.messages.filter(message => message.presence?.kind === 'join').length === 5`);
+  assert.equal(await reader.eval(`${notice}.textContent`), 'Delta, Echo, Foxtrot, Golf and Hotel joined');
   assert.deepEqual(reader.errors(), []);
 });

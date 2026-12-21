@@ -1862,9 +1862,14 @@ body[data-tab="screen"] #stage {
   color: var(--muted);
 }
 
-.row.system .who {
+.row.system .who,
+.row.system .others {
   font-weight: 550;
   color: color-mix(in srgb, var(--ink) 85%, transparent);
+}
+
+.row.system .others:is(:hover, :focus-visible) {
+  text-decoration: underline;
 }
 
 @media (max-width: 879px), (pointer: coarse) {
