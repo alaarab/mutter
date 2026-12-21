@@ -41,6 +41,8 @@ export function normalizeSettings(value) {
   }
   settings.theme = themeName(saved.theme);
   settings.appearance = appearanceForSettings(saved);
+  if (settings.textSize === 13) settings.textSize = 14;
+  if (settings.textSize === 16) settings.textSize = 17;
   if (![14, 15, 17].includes(settings.textSize)) settings.textSize = DEFAULTS.textSize;
   settings.processing = Object.fromEntries(Object.entries(AUDIO_DEFAULTS.processing)
     .map(([key, fallback]) => [key, typeof saved.processing?.[key] === 'boolean' ? saved.processing[key] : fallback]));

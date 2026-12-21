@@ -33,11 +33,13 @@ test('malformed stored preferences recover to usable settings', () => {
   }
 });
 
-test('message text accepts only the available sizes and defaults to medium', () => {
+test('message text migrates legacy sizes and defaults to medium for invalid values', () => {
+  assert.equal(normalizeSettings({ textSize: 13 }).textSize, 14);
+  assert.equal(normalizeSettings({ textSize: 16 }).textSize, 17);
   for (const textSize of [14, 15, 17]) {
     assert.equal(normalizeSettings({ textSize }).textSize, textSize);
   }
-  for (const textSize of [13, 16, 18, '17']) {
+  for (const textSize of [12, 18, '17']) {
     assert.equal(normalizeSettings({ textSize }).textSize, 15);
   }
 });
