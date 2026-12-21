@@ -194,6 +194,7 @@ function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
   observer.observe(frame);
   return {
     fit,
+    cancelTap,
     dispose() {
       cancelTap();
       observer.disconnect();
@@ -316,7 +317,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       tile.muted = false;
       const isFocused = () => screens.dataset.count === '1' || spotlightKey === key;
       tile.zoom = attachZoom(tile, isFocused, () => {
-        if (phoneTile !== key || document.body.dataset.tab !== 'screen') return;
+        if (phoneTile !== key || document.body.dataset.tab !== 'screen' || share.watches.get(key)?.state !== 'connected') return;
         if (document.body.dataset.viewerChrome) delete document.body.dataset.viewerChrome;
         else document.body.dataset.viewerChrome = 'hidden';
       }, () => setSpotlight(key));
@@ -538,6 +539,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const detailsWereOpen = !!tile.note?.querySelector('details')?.open;
     tile.note?.remove();
     tile.note = viewer.state === 'connected' ? null : connectionNote(viewer, tile.name);
+    if (tile.note) tile.zoom.cancelTap();
     if (phoneTile === tile.key) {
       const status = tile.note?.querySelector('.heading').textContent ?? 'Watching';
       onViewerChange({ name: tile.name, status });
