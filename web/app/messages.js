@@ -300,6 +300,7 @@ function addCodeBlocks(content, onExpand) {
     const lines = text.replace(/\n$/, '').split('\n').length;
     const long = lines > FOLD_OVER_LINES;
     const frame = el('div', { className: `code-block${long ? ' long collapsed' : ''}` });
+    if (lines <= 3) frame.classList.add('short');
     const body = el('div', { className: 'code-body' });
     const label = el('span', { className: 'code-lang', textContent: language ?? 'code' });
     if (detected) label.title = 'Language guessed from the code';
