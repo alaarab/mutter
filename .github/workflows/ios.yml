@@ -177,6 +177,15 @@ jobs:
           "$chrome_binary" --version
           echo "CHROME=$chrome_binary" >> "$GITHUB_ENV"
       - run: xcodegen generate
+      - name: Build the app and UI tests before starting the sharers
+        run: |
+          xcodebuild build-for-testing \
+            -project Mutter.xcodeproj \
+            -scheme Mutter \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath ShareTourBuild \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO
       - name: Start the share tour and record the simulator
         shell: bash
         run: |
@@ -227,14 +236,14 @@ jobs:
           xcrun simctl status_bar "$mutter_simulator" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
           xcrun simctl io "$mutter_simulator" recordVideo --codec h264 share-tour.mp4 &
           recorder_pid=$!
-          xcodebuild test \
+          xcodebuild test-without-building \
             -project Mutter.xcodeproj \
             -scheme Mutter \
             -destination "id=$mutter_simulator" \
+            -derivedDataPath ShareTourBuild \
             -parallel-testing-enabled NO \
             -only-testing:MutterUITests/ShareFitTests \
             -resultBundlePath ShareTour.xcresult \
-            -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO
       - name: Export screenshots
         if: always()

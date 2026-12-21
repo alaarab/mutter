@@ -94,7 +94,13 @@ function startCanvasShare(drawContent) {
     context.fillRect(1120, 28, 8 + frame % 89, 24);
     frame += 1;
   }, 100);
-  return mutter.share.start({ stream, contentHint: 'detail' });
+  const shareCanvas = () => mutter.share.start({ stream, contentHint: 'detail' });
+  setInterval(() => {
+    if (mutter.client.isConnected && !mutter.share.sharing) {
+      Promise.resolve(shareCanvas()).catch(() => {});
+    }
+  }, 2000);
+  return shareCanvas();
 }
 
 async function configureClient(page) {
