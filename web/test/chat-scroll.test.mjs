@@ -75,3 +75,17 @@ test('the latest message stays in view when the chat shrinks or a picture loads'
   assert.deepEqual(reader.errors(), []);
   assert.deepEqual(writer.errors(), []);
 });
+
+test('three consecutive joins share one chat notice', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const reader = await openClient(environment, 'Reader');
+  for (const name of ['Delta', 'Echo', 'Foxtrot']) {
+    await openClient(environment, name);
+  }
+  await reader.waitFor(`mutter.client.messages.filter(message => message.presence?.kind === 'join').length === 3`);
+  assert.deepEqual(await reader.eval(`[...document.querySelectorAll('#messages .row.system .content')]
+    .filter(content => content.querySelector('.who')).map(content => content.textContent)`),
+    ['Delta, Echo and Foxtrot joined']);
+  assert.deepEqual(reader.errors(), []);
+});
