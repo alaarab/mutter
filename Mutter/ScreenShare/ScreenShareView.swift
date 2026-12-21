@@ -75,6 +75,53 @@ struct RTCVideoSurface: UIViewRepresentable {
     final class Coordinator { var track: RTCVideoTrack? }
 }
 
+final class NativeResolutionVideoView: UIView, RTCVideoViewDelegate {
+    let videoView = RTCMTLVideoView(frame: .zero)
+    var onVideoSizeChange: ((CGSize) -> Void)?
+    private var videoSize: CGSize = .zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        clipsToBounds = true
+        videoView.videoContentMode = .scaleAspectFit
+        videoView.backgroundColor = .black
+        videoView.delegate = self
+        videoView.accessibilityIdentifier = "share-video"
+        addSubview(videoView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let screenScale = max(1, traitCollection.displayScale)
+        let nativeSize = videoSize.width > 0 && videoSize.height > 0
+            ? CGSize(width: videoSize.width / screenScale, height: videoSize.height / screenScale)
+            : bounds.size
+        let fitted = FittedVideoView.fittedFrame(for: nativeSize, in: bounds)
+        let scale = nativeSize.width > 0 ? fitted.width / nativeSize.width : 1
+        videoView.transform = .identity
+        videoView.bounds = CGRect(origin: .zero, size: nativeSize)
+        videoView.center = CGPoint(x: fitted.midX, y: fitted.midY)
+        videoView.transform = CGAffineTransform(scaleX: scale, y: scale)
+        for renderingView in videoView.subviews {
+            renderingView.contentMode = .scaleToFill
+            renderingView.layer.contentsGravity = .resize
+        }
+    }
+
+    func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
+        let update = { [weak self] in
+            guard let self, size != self.videoSize else { return }
+            self.videoSize = size
+            self.setNeedsLayout()
+            self.onVideoSizeChange?(size)
+        }
+        if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
+    }
+}
+
 struct ZoomableVideoSurface: UIViewRepresentable {
     var track: RTCVideoTrack?
     var resetRequest: Int
@@ -82,21 +129,17 @@ struct ZoomableVideoSurface: UIViewRepresentable {
     var onSingleTap: () -> Void
 
     func makeUIView(context: Context) -> ZoomingScrollView {
-        let videoView = RTCMTLVideoView(frame: .zero)
-        videoView.videoContentMode = .scaleAspectFit
-        videoView.backgroundColor = .black
-        videoView.delegate = context.coordinator
-        let scrollView = ZoomingScrollView(content: videoView)
+        let content = NativeResolutionVideoView(frame: .zero)
+        let scrollView = ZoomingScrollView(content: content)
+        content.onVideoSizeChange = { [weak scrollView] size in
+            scrollView?.setContentAspectSize(size)
+        }
         scrollView.isAccessibilityElement = true
         scrollView.accessibilityLabel = "Shared screen"
         scrollView.accessibilityHint = "Pinch to zoom, double-tap to zoom in or back to fit"
         scrollView.accessibilityTraits = [.allowsDirectInteraction]
         scrollView.accessibilityIdentifier = "share-zoom"
-        context.coordinator.scrollView = scrollView
-        context.coordinator.videoView = videoView
-        scrollView.onZoomSettled = { [weak coordinator = context.coordinator] zoom in
-            coordinator?.sharpen(for: zoom)
-        }
+        context.coordinator.content = content
         return scrollView
     }
 
@@ -107,12 +150,11 @@ struct ZoomableVideoSurface: UIViewRepresentable {
             coordinator?.report(zoomedIn: zoom > ZoomingScrollView.zoomedThreshold)
         }
         scrollView.onSingleTap = onSingleTap
-        if coordinator.track !== track, let videoView = coordinator.videoView {
+        if coordinator.track !== track, let videoView = coordinator.content?.videoView {
             coordinator.track?.remove(videoView)
             track?.add(videoView)
             coordinator.track = track
             scrollView.resetZoom(animated: false)
-            coordinator.sharpen(for: 1)
         }
         if coordinator.handledResetRequest != resetRequest {
             coordinator.handledResetRequest = resetRequest
@@ -121,20 +163,17 @@ struct ZoomableVideoSurface: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ scrollView: ZoomingScrollView, coordinator: Coordinator) {
-        if let videoView = coordinator.videoView { coordinator.track?.remove(videoView) }
+        if let videoView = coordinator.content?.videoView { coordinator.track?.remove(videoView) }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(handledResetRequest: resetRequest) }
 
-    final class Coordinator: NSObject, RTCVideoViewDelegate {
+    final class Coordinator {
         var track: RTCVideoTrack?
-        weak var scrollView: ZoomingScrollView?
-        weak var videoView: RTCMTLVideoView?
+        weak var content: NativeResolutionVideoView?
         var handledResetRequest: Int
         var onZoomChange: ((Bool) -> Void)?
         private var reportedZoomedIn = false
-
-        private static let largestDrawableEdge: CGFloat = 4096
 
         init(handledResetRequest: Int) {
             self.handledResetRequest = handledResetRequest
@@ -144,23 +183,6 @@ struct ZoomableVideoSurface: UIViewRepresentable {
             guard zoomedIn != reportedZoomedIn else { return }
             reportedZoomedIn = zoomedIn
             onZoomChange?(zoomedIn)
-        }
-
-        func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
-            DispatchQueue.main.async { [weak self] in
-                self?.scrollView?.setContentAspectSize(size)
-            }
-        }
-
-        func sharpen(for zoom: CGFloat) {
-            guard let videoView else { return }
-            let screenScale = videoView.window?.screen.scale ?? 3
-            let longestEdge = max(videoView.bounds.width, videoView.bounds.height, 1)
-            let largestScale = Self.largestDrawableEdge / longestEdge
-            let scale = min(screenScale * max(1, zoom), max(screenScale, largestScale))
-            for renderingView in videoView.subviews {
-                renderingView.contentScaleFactor = scale
-            }
         }
     }
 }

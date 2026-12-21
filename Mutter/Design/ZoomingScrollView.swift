@@ -4,7 +4,6 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     let zoomedContent: UIView
     var onZoomChange: ((CGFloat) -> Void)?
     var onSingleTap: (() -> Void)?
-    var onZoomSettled: ((CGFloat) -> Void)?
 
     static let maximumZoom: CGFloat = 6
     static let doubleTapZoom: CGFloat = 2.5
@@ -119,6 +118,5 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         reportZoom()
-        onZoomSettled?(scale)
     }
 }
