@@ -45,6 +45,158 @@ function titleBlock(strong, sub) {
   return el('span', { className: 'title' }, el('strong', {}, strong), el('span', { className: 'sub', textContent: sub }));
 }
 
+function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
+  const pointers = new Map();
+  let scale = 1;
+  let x = 0;
+  let y = 0;
+  let start = null;
+  let lastTap = null;
+  let tapTimer;
+  let suppressClick = false;
+  let spotlightTime = -Infinity;
+  const reset = el('button', {
+    type: 'button', className: 'reset-zoom', textContent: 'Reset zoom', hidden: true,
+    onclick: () => fit(true),
+  });
+  frame.append(reset);
+
+  function clamp(offset, size, available) {
+    const limit = Math.max(0, (size * scale - available) / 2);
+    return Math.min(limit, Math.max(-limit, offset));
+  }
+
+  function draw(animate = false) {
+    const { width, height } = frame.getBoundingClientRect();
+    const ratio = video.videoWidth ? Math.min(width / video.videoWidth, height / video.videoHeight) : 1;
+    x = clamp(x, video.videoWidth * ratio || width, width);
+    y = clamp(y, video.videoHeight * ratio || height, height);
+    video.classList.toggle('zoom-transition', animate);
+    video.style.transform = scale === 1 ? '' : `translate(${x}px, ${y}px) scale(${scale})`;
+    frame.classList.toggle('zoomed', scale > 1);
+    reset.hidden = scale === 1;
+  }
+
+  function zoomAt(next, from, to = from, animate = false) {
+    const box = frame.getBoundingClientRect();
+    const nextScale = Math.min(4, Math.max(1, next));
+    const factor = nextScale / scale;
+    x += to.clientX - from.clientX + (from.clientX - box.left - box.width / 2 - x) * (1 - factor);
+    y += to.clientY - from.clientY + (from.clientY - box.top - box.height / 2 - y) * (1 - factor);
+    scale = nextScale;
+    draw(animate);
+  }
+
+  function cancelTap() {
+    clearTimeout(tapTimer);
+    lastTap = null;
+  }
+
+  function fit(animate = false) {
+    cancelTap();
+    pointers.clear();
+    start = null;
+    scale = 1;
+    x = y = 0;
+    draw(animate);
+  }
+
+  function toggle(event) {
+    cancelTap();
+    if (scale > 1) fit(true);
+    else zoomAt(2, event, event, true);
+  }
+
+  function distance(a, b) {
+    return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  }
+
+  function midpoint(a, b) {
+    return { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 };
+  }
+
+  video.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || pointers.size >= 2) return;
+    pointers.set(event.pointerId, event);
+    suppressClick = pointers.size > 1;
+    start = suppressClick ? null : event;
+    if (suppressClick) cancelTap();
+    if (event.isTrusted) video.setPointerCapture(event.pointerId);
+  });
+
+  video.addEventListener('pointermove', (event) => {
+    const previous = pointers.get(event.pointerId);
+    if (!previous) return;
+    pointers.set(event.pointerId, event);
+    if (start && distance(start, event) > 7) {
+      start = null;
+      suppressClick = true;
+    }
+    if (pointers.size === 2) {
+      const other = [...pointers.values()].find((point) => point.pointerId !== event.pointerId);
+      const factor = distance(event, other) / Math.max(1, distance(previous, other));
+      zoomAt(scale * factor, midpoint(previous, other), midpoint(event, other));
+    } else if (scale > 1 && !start) {
+      zoomAt(scale, previous, event);
+    }
+  });
+
+  video.addEventListener('pointercancel', () => {
+    pointers.clear();
+    start = null;
+    suppressClick = true;
+    cancelTap();
+  });
+
+  video.addEventListener('pointerup', (event) => {
+    if (!pointers.delete(event.pointerId) || !start) return;
+    const tap = distance(start, event) <= 7 && event.timeStamp - start.timeStamp < 500;
+    start = null;
+    if (!tap || !isFocused()) return;
+    if (event.pointerType === 'touch' && lastTap && distance(lastTap, event) < 32) {
+      toggle(event);
+      return;
+    }
+    cancelTap();
+    lastTap = event;
+    tapTimer = setTimeout(() => {
+      lastTap = null;
+      onTap();
+    }, 300);
+  });
+
+  video.addEventListener('click', (event) => {
+    if (!suppressClick && scale === 1 && !isFocused()) {
+      spotlightTime = event.timeStamp;
+      onSpotlight();
+    }
+  });
+
+  video.addEventListener('dblclick', (event) => {
+    if (event.sourceCapabilities?.firesTouchEvents || suppressClick || !isFocused() || event.timeStamp - spotlightTime < 500) return;
+    toggle(event);
+  });
+
+  frame.addEventListener('wheel', (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    zoomAt(scale * Math.exp(-event.deltaY * 0.01), event);
+  }, { passive: false });
+
+  video.addEventListener('resize', () => fit());
+  const observer = new ResizeObserver(() => {
+    if (scale > 1) draw();
+  });
+  observer.observe(frame);
+  return {
+    fit,
+    dispose() {
+      cancelTap();
+      observer.disconnect();
+    },
+  };
+}
+
 export function mountStage({ share, client, stage, tabs, showTab, toast, applySink, wide, viewerControls, onViewerChange }) {
   const screens = el('div', { className: 'screens' });
   const tiles = new Map();
@@ -136,6 +288,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
 
   function removeTile(tile) {
     clearTimeout(tile.stillConnectingTimer);
+    tile.zoom?.dispose();
     tile.element.remove();
     tiles.delete(tile.key);
   }
@@ -157,14 +310,12 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const tile = { key, video, bar, frame, note: null, stats: null, element: el('div', { className: isOwn ? 'screen-tile own' : 'screen-tile' }, bar, frame) };
     if (!isOwn) {
       tile.muted = false;
-      video.addEventListener('click', () => {
-        if (phoneTile === key) {
-          if (document.body.dataset.viewerChrome) delete document.body.dataset.viewerChrome;
-          else document.body.dataset.viewerChrome = 'hidden';
-        } else if (screens.dataset.count !== '1' && spotlightKey !== key) {
-          setSpotlight(key);
-        }
-      });
+      const isFocused = () => screens.dataset.count === '1' || spotlightKey === key;
+      tile.zoom = attachZoom(tile, isFocused, () => {
+        if (phoneTile !== key || document.body.dataset.tab !== 'screen') return;
+        if (document.body.dataset.viewerChrome) delete document.body.dataset.viewerChrome;
+        else document.body.dataset.viewerChrome = 'hidden';
+      }, () => setSpotlight(key));
     }
     tiles.set(key, tile);
     return tile;
@@ -325,6 +476,11 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
 
   function renderWatchTile(tile, viewer, tileCount) {
     const sender = viewer.sender;
+    if (tile.video.srcObject !== viewer.stream || tile.spotlight !== spotlightKey || tile.tileCount !== tileCount) {
+      tile.zoom.fit();
+      tile.spotlight = spotlightKey;
+      tile.tileCount = tileCount;
+    }
     if (tile.video.srcObject !== viewer.stream) {
       tile.video.srcObject = viewer.stream;
     }
@@ -513,9 +669,8 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const tile = tiles.get(sender);
     const viewer = share.watches.get(sender);
     if (tile && viewer) {
-      tile.video.srcObject = viewer.stream;
-      tile.video.play().catch(() => {});
       render();
+      tile.video.play().catch(() => {});
     }
   });
   share.addEventListener('watchended', (event) => {

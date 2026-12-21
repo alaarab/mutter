@@ -2858,6 +2858,42 @@ body[data-members="off"] #members {
   background: var(--media);
 }
 
+.stage .screen-tile:not(.own) .frame {
+  overflow: clip;
+  touch-action: pan-y;
+}
+
+.stage .screen-tile:not(.own) .frame.zoomed {
+  touch-action: none;
+}
+
+.stage .frame.zoomed video.remote {
+  cursor: grab;
+}
+
+.stage .frame.zoomed video.remote:active {
+  cursor: grabbing;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .stage video.zoom-transition {
+    transition: transform var(--duration-fast) var(--ease);
+  }
+}
+
+.reset-zoom {
+  position: absolute;
+  bottom: 12px;
+  justify-self: center;
+  height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid var(--separator);
+  background: var(--surface);
+  color: var(--ink);
+  font: 600 13px var(--sans);
+}
+
 .stage video {
   width: 100%;
   height: 100%;
