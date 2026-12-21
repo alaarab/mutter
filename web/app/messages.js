@@ -148,7 +148,15 @@ export class MessageList {
     if (message.own && message.delivery && !message.failed) {
       const last = content.lastChild;
       const destination = last?.matches?.('p, h1, h2, h3, h4, h5, h6') ? last : content;
-      destination.append(receipt(message.delivery));
+      const image = destination.lastChild;
+      const mark = receipt(message.delivery);
+      if (image instanceof HTMLImageElement) {
+        const frame = el('span', { className: 'image-receipt' });
+        image.replaceWith(frame);
+        frame.append(image, mark);
+      } else {
+        destination.append(mark);
+      }
     }
     row.append(this.tools(message));
     return row;

@@ -1826,9 +1826,22 @@ body[data-tab="screen"] #stage {
 }
 
 @media (min-width: 880px) {
+  .row .image-receipt {
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+  }
+
+  .row .image-receipt,
   .row .content:has(> .code-block + .receipt) {
     position: relative;
     padding-right: 22px;
+  }
+
+  .row .image-receipt .receipt {
+    position: absolute;
+    right: 0;
+    bottom: 4px;
   }
 
   .row .code-block + .receipt {
