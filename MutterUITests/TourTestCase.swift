@@ -8,10 +8,22 @@ class TourTestCase: XCTestCase {
     private static let connectAttemptSeconds: TimeInterval = 45
     private static let leaveSessionSeconds: TimeInterval = 20
 
+    private static let launchAttemptLimit = 2
+    private static let homeScreenSeconds: TimeInterval = 30
+
     func launchTour() {
         app = XCUIApplication()
         app.launchArguments = ["-defaultUsername", "TourGuest", "-rememberedSelfMute", "NO", "-rememberedSelfDeaf", "NO", "-appearance", "dark"]
-        app.launch()
+        for attempt in 1...Self.launchAttemptLimit {
+            app.launch()
+            dismissUnsignedBuildStorageAlert()
+            if app.navigationBars["Mutter"].waitForExistence(timeout: Self.homeScreenSeconds) {
+                return
+            }
+            print("screen tour: launch attempt \(attempt) never reached the home screen")
+            attachScreenshot(of: app, named: "launch-attempt-\(attempt)-stalled")
+            app.terminate()
+        }
     }
 
     func connectThroughQuickConnect(port: UInt16, captureConnectionSteps: Bool) -> Bool {

@@ -10,7 +10,7 @@ final class ShareFitTests: TourTestCase {
             FakeServer.isListening(on: shareTourPort),
             "Start node scripts/share-tour-sharers.mjs \(shareTourPort) on the test machine to run the share fit check"
         )
-        continueAfterFailure = true
+        continueAfterFailure = false
         launchTour()
         XCTAssertTrue(
             connectThroughQuickConnect(port: shareTourPort, captureConnectionSteps: false),
@@ -21,6 +21,7 @@ final class ShareFitTests: TourTestCase {
         watchButton.tap()
         _ = requiredElement("share-video")
         settle(seconds: 15)
+        continueAfterFailure = true
 
         capture("01-fit-portrait")
         assertBothEdgeMarkersVisible(orientation: "portrait")
