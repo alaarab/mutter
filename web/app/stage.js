@@ -45,10 +45,11 @@ function titleBlock(strong, sub) {
   return el('span', { className: 'title' }, el('strong', {}, strong), el('span', { className: 'sub', textContent: sub }));
 }
 
-export function mountStage({ share, client, stage, tabs, showTab, toast, applySink }) {
+export function mountStage({ share, client, stage, tabs, showTab, toast, applySink, wide, viewerControls, onViewerChange }) {
   const screens = el('div', { className: 'screens' });
   const tiles = new Map();
   let spotlightKey = null;
+  let phoneTile = null;
   let wasSharing = false;
 
   const nameOf = (session) => client.users.get(session)?.name ?? 'Someone';
@@ -84,6 +85,15 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     }
     if (!gridKeys.includes(spotlightKey) || gridKeys.length < 2) {
       spotlightKey = null;
+    }
+    const focusedKey = spotlightKey ?? (gridKeys.length === 1 ? gridKeys[0] : null);
+    const nextPhoneTile = !wide.matches && share.watches.has(focusedKey) ? focusedKey : null;
+    if (phoneTile !== nextPhoneTile) {
+      closeMenus();
+      delete document.body.dataset.viewerChrome;
+      viewerControls.replaceChildren();
+      phoneTile = nextPhoneTile;
+      if (phoneTile === null) onViewerChange(null);
     }
     const ownTile = own ? tiles.get(OWN_TILE_KEY) ?? createTile(OWN_TILE_KEY) : null;
     const offersScrollTop = stage.querySelector('.offers')?.scrollTop ?? 0;
@@ -148,7 +158,10 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     if (!isOwn) {
       tile.muted = false;
       video.addEventListener('click', () => {
-        if (screens.dataset.count !== '1' && spotlightKey !== key) {
+        if (phoneTile === key) {
+          if (document.body.dataset.viewerChrome) delete document.body.dataset.viewerChrome;
+          else document.body.dataset.viewerChrome = 'hidden';
+        } else if (screens.dataset.count !== '1' && spotlightKey !== key) {
           setSpotlight(key);
         }
       });
@@ -159,10 +172,17 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
 
   function replaceBar(tile, bar) {
     const focused = tile.bar.contains(document.activeElement) ? document.activeElement : null;
-    tile.bar.replaceWith(bar);
+    if (tile.menuHost === viewerControls) {
+      tile.bar.remove();
+      viewerControls.replaceChildren(bar);
+    } else if (tile.bar.parentNode !== tile.element) {
+      tile.element.prepend(bar);
+    } else {
+      tile.bar.replaceWith(bar);
+    }
     tile.bar = bar;
-    if (tile.element.classList.contains('menu-open')) {
-      placeMenu(tile.element);
+    if (tile.menuHost?.classList.contains('menu-open')) {
+      placeMenu(tile.menuHost);
     }
     if (focused) {
       const buttons = [...bar.querySelectorAll('button')];
@@ -191,7 +211,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   }
 
   function closeMenus(except = null) {
-    for (const open of stage.querySelectorAll('.screen-tile.menu-open')) {
+    for (const open of document.querySelectorAll('.screen-tile.menu-open, .viewer-controls.menu-open')) {
       if (open !== except) {
         open.classList.remove('menu-open');
         open.querySelector('.more')?.setAttribute('aria-expanded', 'false');
@@ -229,12 +249,12 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
 
   function moreMenu(tile, name, items) {
     const toggle = labelled(iconButton('more', 'More', () => {
-      const opening = !tile.element.classList.contains('menu-open');
-      closeMenus(tile.element);
-      tile.element.classList.toggle('menu-open', opening);
+      const opening = !tile.menuHost.classList.contains('menu-open');
+      closeMenus(tile.menuHost);
+      tile.menuHost.classList.toggle('menu-open', opening);
       toggle.setAttribute('aria-expanded', String(opening));
       if (opening) {
-        placeMenu(tile.element);
+        placeMenu(tile.menuHost);
         menu.querySelector('button')?.focus();
       } else if (isShownAsPopover(menu)) {
         menu.hidePopover();
@@ -242,12 +262,12 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     }, 'more'), `More for ${name}`);
     const menuId = `more-menu-${tile.key}`;
     toggle.setAttribute('aria-controls', menuId);
-    toggle.setAttribute('aria-expanded', String(tile.element.classList.contains('menu-open')));
+    toggle.setAttribute('aria-expanded', String(tile.menuHost.classList.contains('menu-open')));
     for (const item of items) {
       item.append(el('span', { className: 'menu-label', textContent: item.title }));
       const action = item.onclick;
       item.onclick = (event) => {
-        const wasOpen = tile.element.classList.contains('menu-open');
+        const wasOpen = tile.menuHost.classList.contains('menu-open');
         closeMenus();
         if (wasOpen) {
           toggle.focus();
@@ -319,23 +339,20 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     }
     tile.video.muted = !!tile.muted;
     tile.stats = el('span', { className: 'stats' });
-    replaceBar(
-      tile,
-      el(
-        'div',
-        { className: 'stage-bar' },
-        titleBlock(tile.name, share.available.get(sender)?.title ?? ''),
-        tile.stats,
-        el('span', { className: 'spacer' }),
-        ...audioButton(tile, name),
-        ...spotlightButton(tile.key, tileCount, name),
-        ...moreMenu(tile, name, [
-          labelled(iconButton('pip', 'Picture in picture', () => tile.video.requestPictureInPicture?.().catch(() => {}), 'secondary'), `Picture in picture: ${name}`),
-          labelled(iconButton('fullscreen', 'Full screen', () => tile.video.requestFullscreen?.().catch(() => {}), 'secondary'), `Full screen: ${name}`),
-        ]),
-        labelled(iconButton('close', 'Stop watching', () => share.unwatch(sender)), `Stop watching ${name}`)
-      )
-    );
+    const inHeader = phoneTile === tile.key;
+    tile.menuHost = inHeader ? viewerControls : tile.element;
+    const picture = labelled(iconButton('pip', 'Picture in picture', () => tile.video.requestPictureInPicture?.().catch(() => {}), 'secondary'), `Picture in picture: ${name}`);
+    const fullscreen = labelled(iconButton('fullscreen', 'Full screen', () => tile.video.requestFullscreen?.().catch(() => {}), 'secondary'), `Full screen: ${name}`);
+    const stop = labelled(iconButton('close', 'Stop watching', () => share.unwatch(sender)), `Stop watching ${name}`);
+    const actions = [...audioButton(tile, name), ...spotlightButton(tile.key, tileCount, name)];
+    if (inHeader) {
+      replaceBar(tile, el('div', { className: 'viewer-actions' }, fullscreen, ...moreMenu(tile, name, [...actions, picture, stop])));
+    } else {
+      replaceBar(tile, el('div', { className: 'stage-bar' },
+        titleBlock(name, share.available.get(sender)?.title ?? ''), tile.stats, el('span', { className: 'spacer' }),
+        ...actions, ...moreMenu(tile, name, [picture, fullscreen]), stop
+      ));
+    }
     renderNote(tile, viewer);
     if (viewer.state !== 'connecting') {
       clearTimeout(tile.stillConnectingTimer);
@@ -355,6 +372,11 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const detailsWereOpen = !!tile.note?.querySelector('details')?.open;
     tile.note?.remove();
     tile.note = viewer.state === 'connected' ? null : connectionNote(viewer, tile.name);
+    if (phoneTile === tile.key) {
+      const status = tile.note?.querySelector('.heading').textContent ?? 'Watching';
+      onViewerChange({ name: tile.name, status });
+      if (tile.note) delete document.body.dataset.viewerChrome;
+    }
     if (tile.note) {
       const details = tile.note.querySelector('details');
       if (details) {
@@ -369,7 +391,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const interrupted = viewer.state === 'disconnected';
     const stillConnecting = performance.now() - viewer.startedAt >= STILL_CONNECTING_MS;
     const heading = viewer.state === 'waiting' ? 'Too many watch requests. Retrying shortly…'
-      : failed ? `Couldn’t connect to ${name}’s screen`
+      : failed ? (phoneTile === viewer.sender ? 'Couldn’t connect' : `Couldn’t connect to ${name}’s screen`)
       : interrupted ? 'Connection interrupted, reconnecting…'
       : stillConnecting ? 'Still connecting…' : 'Connecting…';
     const settling = !failed && !interrupted;
@@ -509,12 +531,12 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   });
   client.addEventListener('users', render);
   document.addEventListener('pointerdown', (event) => {
-    if (!event.target.closest?.('.screen-tile.menu-open .more, .screen-tile.menu-open .more-menu')) {
+    if (!event.target.closest?.(':is(.screen-tile, .viewer-controls).menu-open :is(.more, .more-menu)')) {
       closeMenus();
     }
   });
   const repositionMenus = () => {
-    for (const open of stage.querySelectorAll('.screen-tile.menu-open')) {
+    for (const open of document.querySelectorAll('.screen-tile.menu-open, .viewer-controls.menu-open')) {
       if (open.querySelector('.more')?.offsetParent) {
         placeMenu(open);
       } else {
@@ -522,17 +544,18 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       }
     }
   };
+  wide.addEventListener('change', render);
   window.addEventListener('resize', repositionMenus);
   screens.addEventListener('scroll', repositionMenus);
-  stage.addEventListener('focusout', (event) => {
-    const disclosure = (node) => node?.closest?.('.screen-tile.menu-open .more, .screen-tile.menu-open .more-menu');
+  document.addEventListener('focusout', (event) => {
+    const disclosure = (node) => node?.closest?.(':is(.screen-tile, .viewer-controls).menu-open :is(.more, .more-menu)');
     const leaving = disclosure(event.target);
-    if (leaving && leaving.closest('.screen-tile') !== disclosure(event.relatedTarget)?.closest('.screen-tile') && event.relatedTarget) {
+    if (leaving && leaving.closest('.menu-open') !== disclosure(event.relatedTarget)?.closest('.menu-open') && event.relatedTarget) {
       closeMenus();
     }
   });
-  stage.addEventListener('keydown', (event) => {
-    const open = event.target.closest?.('.screen-tile.menu-open');
+  document.addEventListener('keydown', (event) => {
+    const open = event.target.closest?.('.screen-tile.menu-open, .viewer-controls.menu-open');
     if (event.key === 'Escape' && open) {
       closeMenus();
       open.querySelector('.more')?.focus();
