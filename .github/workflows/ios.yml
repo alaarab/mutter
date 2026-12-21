@@ -189,7 +189,9 @@ jobs:
       - name: Start the share tour and record the simulator
         shell: bash
         run: |
-          node scripts/share-tour-sharers.mjs 64742 > share-tour-sharers.log 2>&1 &
+          defaults write com.google.Chrome NSAppSleepDisabled -bool YES
+          defaults write com.google.Chrome.for.Testing NSAppSleepDisabled -bool YES
+          caffeinate -dimsu node scripts/share-tour-sharers.mjs 64742 > share-tour-sharers.log 2>&1 &
           sharers_pid=$!
           recorder_pid=""
 

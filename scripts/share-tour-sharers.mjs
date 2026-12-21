@@ -85,7 +85,6 @@ function startCanvasShare(drawContent) {
   context.fillRect(0, 0, 1280, 12);
   context.fillStyle = '#00ff00';
   context.fillRect(0, 708, 1280, 12);
-  const stream = canvas.captureStream(10);
   let frame = 0;
   setInterval(() => {
     context.fillStyle = '#253951';
@@ -94,9 +93,16 @@ function startCanvasShare(drawContent) {
     context.fillRect(1120, 28, 8 + frame % 89, 24);
     frame += 1;
   }, 100);
-  const shareCanvas = () => mutter.share.start({ stream, contentHint: 'detail' });
+  let sharedAsSession = mutter.client.me;
+  const shareCanvas = () => {
+    sharedAsSession = mutter.client.me;
+    return mutter.share.start({ stream: canvas.captureStream(10), contentHint: 'detail' });
+  };
   setInterval(() => {
-    if (mutter.client.isConnected && !mutter.share.sharing) {
+    if (!mutter.client.isConnected) return;
+    const rejoined = mutter.client.me !== sharedAsSession;
+    if (rejoined && mutter.share.sharing) mutter.share.stop();
+    if (rejoined || !mutter.share.sharing) {
       Promise.resolve(shareCanvas()).catch(() => {});
     }
   }, 2000);
