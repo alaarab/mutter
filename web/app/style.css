@@ -1837,9 +1837,26 @@ body[data-tab="screen"] #stage {
     bottom: 4px;
   }
 
-  .row.own.cont .tools {
-    top: auto;
-    bottom: 100%;
+  .row.cont .tools {
+    top: 0;
+  }
+
+  .row.own.cont:has(.receipt) .tools {
+    position: sticky;
+    bottom: 0;
+    right: auto;
+    display: flex;
+    flex: none;
+    visibility: hidden;
+    padding-block: 0;
+  }
+
+  .row.own.cont:has(.receipt):is(:hover, :focus-within) .tools {
+    visibility: visible;
+  }
+
+  .row.own.cont:has(.receipt) .tools button {
+    height: 20px;
   }
 }
 
