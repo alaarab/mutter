@@ -156,6 +156,16 @@ try {
   await noor.eval(`(${startCanvasShare})(${drawEditor})`);
   await verifyShares(avery);
   console.log(`share tour sharers ready on 127.0.0.1:${server.port}`);
+  const sharingSessions = new Map();
+  setInterval(async () => {
+    for (const [name, page] of [['Riley', riley], ['Noor', noor]]) {
+      const session = await page.eval('mutter.share.sharing ? mutter.client.me : 0').catch(() => -1);
+      if (sharingSessions.get(name) !== session) {
+        sharingSessions.set(name, session);
+        console.log(session > 0 ? `${name} is sharing as session ${session}` : `${name} is not sharing (${session})`);
+      }
+    }
+  }, 3000);
   await new Promise(resolve => {
     process.once('SIGINT', resolve);
     process.once('SIGTERM', resolve);
