@@ -81,10 +81,16 @@ function startCanvasShare(drawContent) {
   const context = canvas.getContext('2d');
   context.scale(1.5, 1.5);
   drawContent(context);
-  context.fillStyle = '#ff00ff';
-  context.fillRect(0, 0, 1280, 12);
-  context.fillStyle = '#00ff00';
-  context.fillRect(0, 708, 1280, 12);
+  const cornerMarkers = [
+    { color: '#ff00ff', left: 0, top: 0 },
+    { color: '#ffff00', left: 1232, top: 0 },
+    { color: '#00ffff', left: 0, top: 672 },
+    { color: '#00ff00', left: 1232, top: 672 },
+  ];
+  for (const marker of cornerMarkers) {
+    context.fillStyle = marker.color;
+    context.fillRect(marker.left, marker.top, 48, 48);
+  }
   let frame = 0;
   setInterval(() => {
     context.fillStyle = '#253951';
