@@ -659,10 +659,10 @@ export class MumbleClient extends EventTarget {
     this.users.set(message.session, user);
     if (this.isConnected) {
       if (!previous) {
-        this.#notice(`${user.name} connected`, 'join');
+        this.#notice(`${user.name} connected`, 'join', { name: user.name });
       } else if (message.channelId !== undefined && previous.channelId !== message.channelId) {
         const channelName = this.channels.get(message.channelId)?.name ?? 'a channel';
-        this.#notice(`${user.name} moved to ${channelName}`, 'move');
+        this.#notice(`${user.name} moved to ${channelName}`, 'move', { name: user.name, channelId: message.channelId, channelName });
       }
     }
     this.#emit('users');
@@ -676,7 +676,7 @@ export class MumbleClient extends EventTarget {
     this.#awaitedBlobs.comment.delete(message.session);
     if (gone && this.isConnected) {
       const how = message.ban ? 'was banned' : message.actor !== undefined ? 'was kicked' : 'disconnected';
-      this.#notice(`${gone.name} ${how}`, 'leave');
+      this.#notice(`${gone.name} ${how}`, 'leave', { name: gone.name, how });
     }
     this.#emit('users');
   }
@@ -904,11 +904,11 @@ export class MumbleClient extends EventTarget {
     return message;
   }
 
-  #notice(text, kind) {
+  #notice(text, kind, details) {
     this.#emit('notice', { text, kind });
-    if (kind === 'join' || kind === 'leave' || kind === 'move') {
+    if (details) {
       this.diag('presence', text);
-      this.#pushMessage({ senderName: 'Server', html: escapeHtml(text), scope: { system: true } });
+      this.#pushMessage({ senderName: 'Server', html: escapeHtml(text), scope: { system: true }, presence: { kind, ...details } });
     }
   }
 

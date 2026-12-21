@@ -75,3 +75,42 @@ test('the latest message stays in view when the chat shrinks or a picture loads'
   assert.deepEqual(reader.errors(), []);
   assert.deepEqual(writer.errors(), []);
 });
+
+test('moves group only within the same destination channel', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const reader = await openClient(environment, 'Reader');
+  const notices = await reader.eval(`(() => {
+    for (const [name, channelId] of [['Alpha', 1], ['Bravo', 2], ['Charlie', 2]]) {
+      const presence = { kind: 'move', name, channelId, channelName: 'Lounge' };
+      const detail = { id: crypto.randomUUID(), date: new Date(), scope: { system: true }, presence };
+      mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
+    }
+    return [...document.querySelectorAll('#messages .row.system .content:has(.who)')].map(content => content.textContent);
+  })()`);
+  assert.deepEqual(notices, ['Alpha moved to Lounge', 'Bravo and Charlie moved to Lounge']);
+  assert.deepEqual(reader.errors(), []);
+});
+
+test('consecutive joins share one notice that stays expanded after revealing all names', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const reader = await openClient(environment, 'Reader');
+  for (const name of ['Delta', 'Echo', 'Foxtrot']) {
+    await openClient(environment, name);
+  }
+  await reader.waitFor(`mutter.client.messages.filter(message => message.presence?.kind === 'join').length === 3`);
+  assert.deepEqual(await reader.eval(`[...document.querySelectorAll('#messages .row.system .content')]
+    .filter(content => content.querySelector('.who')).map(content => content.textContent)`),
+    ['Delta, Echo and Foxtrot joined']);
+  await openClient(environment, 'Golf');
+  await reader.waitFor(`!!document.querySelector('#messages button.others')`);
+  const notice = `document.querySelector('#messages .row.system .content:has(.who)')`;
+  assert.equal(await reader.eval(`${notice}.textContent`), 'Delta, Echo and 2 others joined');
+  await reader.click('#messages button.others');
+  assert.equal(await reader.eval(`${notice}.textContent`), 'Delta, Echo, Foxtrot and Golf joined');
+  await openClient(environment, 'Hotel');
+  await reader.waitFor(`mutter.client.messages.filter(message => message.presence?.kind === 'join').length === 5`);
+  assert.equal(await reader.eval(`${notice}.textContent`), 'Delta, Echo, Foxtrot, Golf and Hotel joined');
+  assert.deepEqual(reader.errors(), []);
+});

@@ -4,6 +4,8 @@ import { ICON } from './icons.js';
 import { el, avatar, clickWithoutBubbling } from './ui.js';
 
 const GROUP_WINDOW_MS = 7 * 60_000;
+const PRESENCE_WINDOW_MS = 30_000;
+const presenceGroups = new WeakMap();
 const MAX_ROWS = 600;
 const BOTTOM_THRESHOLD_PX = 40;
 const FRESH_MS = 3000;
@@ -71,12 +73,19 @@ export class MessageList {
       this.clearUnread();
       this.box.append(divider('New messages', 'newmsgs'));
     }
-    const row = message.scope?.system ? systemRow(message) : this.row(message, previous);
-    if (Date.now() - message.date.getTime() < FRESH_MS) {
-      row.classList.add('fresh');
+    const lastRow = this.box.lastElementChild;
+    const group = presenceGroups.get(lastRow);
+    if (group && canGroupPresence(group.messages[0], message)) {
+      group.messages.push(message);
+      renderPresence(lastRow, group);
+    } else {
+      const row = message.scope?.system ? systemRow(message) : this.row(message, previous);
+      if (Date.now() - message.date.getTime() < FRESH_MS) {
+        row.classList.add('fresh');
+      }
+      this.box.append(row);
+      this.sizeWatcher.observe(row);
     }
-    this.box.append(row);
-    this.sizeWatcher.observe(row);
     this.previous = message;
     while (this.box.children.length > MAX_ROWS) {
       const oldest = this.box.firstChild;
@@ -124,11 +133,11 @@ export class MessageList {
 
   meta(message) {
     const meta = el('div', { className: 'meta' }, el('span', { className: 'author', textContent: message.senderName ?? '…' }));
+    meta.append(el('time', { textContent: shortTime(message.date), title: message.date.toLocaleString() }));
     const tag = scopeTag(message.scope, this.ctx.client);
     if (tag) {
       meta.append(el('span', { className: `tag${message.scope?.sessions?.length ? ' dm' : ''}`, textContent: tag }));
     }
-    meta.append(el('time', { textContent: longTime(message.date), title: message.date.toLocaleString() }));
     return meta;
   }
 
@@ -291,6 +300,7 @@ function addCodeBlocks(content, onExpand) {
     const lines = text.replace(/\n$/, '').split('\n').length;
     const long = lines > FOLD_OVER_LINES;
     const frame = el('div', { className: `code-block${long ? ' long collapsed' : ''}` });
+    if (lines <= 3) frame.classList.add('short');
     const body = el('div', { className: 'code-body' });
     const label = el('span', { className: 'code-lang', textContent: language ?? 'code' });
     if (detected) label.title = 'Language guessed from the code';
@@ -371,27 +381,64 @@ function previousRow(element) {
   return node;
 }
 
-function systemIcon(html) {
-  if (/connected|joined/i.test(html) && !/disconnected/i.test(html)) {
-    return 'userPlus';
-  }
-  if (/disconnected|left|kicked|banned/i.test(html)) {
-    return 'userMinus';
-  }
-  if (/moved/i.test(html)) {
-    return 'join';
-  }
-  return 'info';
+function canGroupPresence(first, message) {
+  const presence = message.presence;
+  const elapsed = message.date - first.date;
+  return message.scope?.system && presence && elapsed >= 0 && elapsed <= PRESENCE_WINDOW_MS &&
+    presence.kind === first.presence.kind &&
+    presence.channelId === first.presence.channelId &&
+    presence.channelName === first.presence.channelName &&
+    presence.how === first.presence.how;
 }
+
+function presenceAction({ kind, channelName, how }, count) {
+  if (kind === 'join') return 'joined';
+  if (kind === 'move') return `moved to ${channelName}`;
+  if (!how || how === 'disconnected') return 'left';
+  return count === 1 ? how : how.replace(/^was /, 'were ');
+}
+
+function renderPresence(row, group) {
+  const content = row.querySelector('.content');
+  const { messages, expanded } = group;
+  const latest = messages.at(-1);
+  const abbreviated = messages.length > 3 && !expanded;
+  const visible = abbreviated ? messages.slice(0, 2) : messages;
+  content.replaceChildren();
+  visible.forEach(({ presence }, index) => {
+    if (index) content.append(index === messages.length - 1 ? ' and ' : ', ');
+    content.append(el('strong', { className: 'who', textContent: presence.name }));
+  });
+  if (abbreviated) {
+    const others = el('button', { type: 'button', className: 'others', textContent: `and ${messages.length - visible.length} others` });
+    clickWithoutBubbling(others, () => {
+      group.expanded = true;
+      renderPresence(row, group);
+    });
+    content.append(' ', others);
+  }
+  content.append(' ', presenceAction(latest.presence, messages.length));
+  row.querySelector('time').textContent = shortTime(latest.date);
+  row.title = messages.map(({ presence, date }) => `${presence.name} · ${date.toLocaleTimeString()}`).join('\n');
+}
+
+const presenceIcons = { join: 'userPlus', leave: 'userMinus', move: 'join' };
 
 function systemRow(message) {
   const row = el('div', { className: 'row system' });
   row.dataset.id = message.id;
-  const gutter = el('div', { className: 'gutter', innerHTML: ICON[systemIcon(message.html)] });
+  const icon = presenceIcons[message.presence?.kind] ?? 'info';
+  const gutter = el('div', { className: 'gutter', innerHTML: ICON[icon] });
   const content = el('div', { className: 'content' });
-  content.append(sanitize(message.html));
-  const body = el('div', { className: 'body' }, content);
-  row.append(gutter, body, el('time', { textContent: shortTime(message.date) }));
+  const time = el('time', { textContent: shortTime(message.date) });
+  row.append(gutter, el('div', { className: 'body' }, content, time));
+  if (message.presence) {
+    const group = { messages: [message], expanded: false };
+    presenceGroups.set(row, group);
+    renderPresence(row, group);
+  } else {
+    content.append(sanitize(message.html));
+  }
   return row;
 }
 
@@ -448,10 +495,4 @@ function dayLabel(date) {
 
 function shortTime(date) {
   return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-}
-
-function longTime(date) {
-  const time = shortTime(date);
-  const day = relativeDay(date);
-  return day ? `${day} at ${time}` : `${date.toLocaleDateString()} ${time}`;
 }

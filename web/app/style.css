@@ -3,7 +3,7 @@
 :root {
   --display: 'Bricolage Display', 'Plus Jakarta Sans', system-ui, sans-serif;
   --sans: 'Plus Jakarta Sans', system-ui, sans-serif;
-  --text-size: 14px;
+  --text-size: 15px;
   --r6: 6px;
   --r8: var(--radius-small);
   --r12: var(--radius-medium);
@@ -1462,12 +1462,16 @@ body[data-tab="screen"] #stage {
   position: relative;
   display: flex;
   align-items: flex-start;
-  padding: 2px 16px 2px 0;
+  padding: 0 16px 0 0;
   transition: background var(--t);
 }
 
 .row:not(.cont):not(.system) {
   margin-top: 12px;
+}
+
+.row.cont {
+  margin-top: 2px;
 }
 
 .row:hover {
@@ -1500,14 +1504,22 @@ body[data-tab="screen"] #stage {
 
 .row .meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
-  line-height: 20px;
+  gap: 0 8px;
+  line-height: 18px;
+  margin-bottom: 2px;
+}
+
+.row .author,
+.row .tag {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .row .author {
-  font-weight: 600;
-  font-size: 14.5px;
+  font-weight: 650;
+  font-size: 14px;
   color: var(--ink);
   cursor: pointer;
 }
@@ -1517,7 +1529,9 @@ body[data-tab="screen"] #stage {
 }
 
 .row .meta time {
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
   color: var(--muted);
 }
 
@@ -1536,7 +1550,7 @@ body[data-tab="screen"] #stage {
 
 .row .content {
   font-size: var(--text-size);
-  line-height: 1.375;
+  line-height: calc(22 / 15);
   color: var(--ink);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -1585,11 +1599,12 @@ body[data-tab="screen"] #stage {
   white-space: normal;
 }
 
-/* The header (language, Copy, fold) stays in view while reading a long
-   script, below the floating voice bar when one is showing. */
-.row .content .code-head {
+.row .content .code-block:not(.short) .code-head {
   position: sticky;
-  top: var(--code-head-top, 0px);
+  top: 0;
+}
+
+.row .content .code-head {
   z-index: 1;
   display: flex;
   align-items: center;
@@ -1825,7 +1840,8 @@ body[data-tab="screen"] #stage {
 .row.system {
   align-items: center;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 12px;
+  line-height: 18px;
   padding-top: 3px;
   padding-bottom: 3px;
   margin-top: 6px;
@@ -1842,17 +1858,34 @@ body[data-tab="screen"] #stage {
 }
 
 .row.system .gutter svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
 }
 
 .row.system .content {
-  font-size: 12.5px;
+  display: inline;
+  font-size: inherit;
+  line-height: inherit;
   color: var(--muted);
 }
 
+.row.system .who,
+.row.system .others {
+  font-weight: 550;
+  color: color-mix(in srgb, var(--ink) 85%, transparent);
+}
+
+.row.system .others:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+
+@media (max-width: 879px), (pointer: coarse) {
+  .row.system {
+    font-size: 13px;
+  }
+}
+
 .row.system time {
-  flex: none;
   white-space: nowrap;
   font-size: 11px;
   color: var(--muted);
@@ -3580,10 +3613,6 @@ body[data-members="off"] #members {
     width: 52px;
   }
 
-  .row:not(.cont):not(.system) {
-    margin-top: 10px;
-  }
-
   .toasts {
     left: 0;
     right: 0;
@@ -3594,8 +3623,8 @@ body[data-members="off"] #members {
     top: calc(var(--head-h) + 48px);
   }
 
-  #paneChat:has(.voice-strip:not([hidden])) {
-    --code-head-top: 56px;
+  #paneChat:has(.voice-strip:not([hidden])) .code-block:not(.short) .code-head {
+    top: 56px;
   }
 
   body[data-tab="chat"]:has(.voice-strip:not([hidden])) .toasts {

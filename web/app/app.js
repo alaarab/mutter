@@ -1432,7 +1432,10 @@ function toast(text, kind = 'info') {
   }
 }
 
-client.addEventListener('notice', (event) => toast(event.detail.text, event.detail.kind));
+client.addEventListener('notice', ({ detail: { text, kind } }) => {
+  if (chatVisible() && ['join', 'leave', 'move'].includes(kind)) return;
+  toast(text, kind);
+});
 
 applyLayout();
 showTab('chat');
