@@ -53,7 +53,9 @@ async function checkPhoneZoom(page) {
       getComputedStyle(document.querySelector('#stage video.remote')).transform === 'matrix(2, 0, 0, 2, 0, 0)'`,
       { timeout: 2000, label: 'double-tap zooms to 2x with chrome visible' });
     await touch('touchStart', 40, 450);
+    await touch('touchMove', 195, 575);
     await touch('touchMove', 350, 700);
+    await sleep(150);
     await touch('touchEnd');
     const pan = await page.eval(`(() => {
       const video = document.querySelector('#stage video.remote');
@@ -63,14 +65,26 @@ async function checkPhoneZoom(page) {
     if (Math.abs(pan.x - pan.limit) > 1 || Math.abs(pan.y) > 1) {
       throw new Error(`pan escaped aspect-fit bounds: ${JSON.stringify(pan)}`);
     }
-    const center = await page.eval(`(() => {
-      const box = document.querySelector('.reset-zoom').getBoundingClientRect();
-      return [box.x + box.width / 2, box.y + box.height / 2];
+    const [x, y] = await page.eval(`(() => {
+      const reset = document.querySelector('.reset-zoom');
+      const box = reset.getBoundingClientRect();
+      const x = Math.round(box.x + box.width / 2);
+      const y = Math.round(box.y + box.height / 2);
+      const target = document.elementFromPoint(x, y);
+      if (target !== reset) throw new Error('Reset zoom covered by ' + target?.className);
+      return [x, y];
     })()`);
-    await tap(...center);
-    await page.waitFor(`document.querySelector('.reset-zoom').hidden &&
-      getComputedStyle(document.querySelector('#stage video.remote')).transform === 'none'`,
-      { timeout: 2000, label: 'Reset zoom restores fit' });
+    await touch('touchStart', x, y);
+    await sleep(60);
+    await touch('touchEnd');
+    await page.waitFor("document.querySelector('.reset-zoom').hidden", { timeout: 2000, label: 'Reset zoom tap activates the button' });
+    await page.waitFor(`(() => {
+      const video = document.querySelector('#stage video.remote');
+      const box = video.getBoundingClientRect();
+      const frame = video.parentElement.getBoundingClientRect();
+      return !video.style.transform && Math.abs(box.width - frame.width) < 0.5 &&
+        Math.abs(box.height - frame.height) < 0.5 && Math.abs(box.left - frame.left) < 0.5 && Math.abs(box.top - frame.top) < 0.5;
+    })()`, { timeout: 2000, label: 'Reset zoom restores the fitted video bounds' });
   });
 }
 
