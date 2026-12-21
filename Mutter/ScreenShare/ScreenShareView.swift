@@ -2,75 +2,26 @@ import SwiftUI
 import ReplayKit
 import WebRTC
 
-final class FittedVideoView: UIView, RTCVideoViewDelegate {
-    let videoView = RTCMTLVideoView(frame: .zero)
-    private(set) var videoSize: CGSize = .zero
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .black
-        clipsToBounds = true
-        videoView.videoContentMode = .scaleAspectFit
-        videoView.backgroundColor = .black
-        videoView.delegate = self
-        videoView.accessibilityIdentifier = "share-video"
-        addSubview(videoView)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override var intrinsicContentSize: CGSize {
-        CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        videoView.frame = Self.fittedFrame(for: videoSize, in: bounds)
-        for renderingView in videoView.subviews {
-            renderingView.contentMode = .scaleToFill
-            renderingView.layer.contentsGravity = .resize
-        }
-    }
-
-    func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
-        let update = { [weak self] in
-            guard let self, size != self.videoSize else { return }
-            self.videoSize = size
-            self.setNeedsLayout()
-        }
-        if Thread.isMainThread { update() } else { DispatchQueue.main.async(execute: update) }
-    }
-
-    static func fittedFrame(for content: CGSize, in container: CGRect) -> CGRect {
-        guard content.width > 0, content.height > 0, container.width > 0, container.height > 0 else { return container }
-        let scale = min(container.width / content.width, container.height / content.height)
-        let width = (content.width * scale).rounded()
-        let height = (content.height * scale).rounded()
-        return CGRect(
-            x: container.minX + ((container.width - width) / 2).rounded(),
-            y: container.minY + ((container.height - height) / 2).rounded(),
-            width: width,
-            height: height
-        )
-    }
-}
-
 struct RTCVideoSurface: UIViewRepresentable {
     var track: RTCVideoTrack?
 
-    func makeUIView(context: Context) -> FittedVideoView {
-        FittedVideoView(frame: .zero)
+    func makeUIView(context: Context) -> RTCMTLVideoView {
+        let view = RTCMTLVideoView(frame: .zero)
+        view.videoContentMode = .scaleAspectFit
+        view.backgroundColor = .black
+        view.accessibilityIdentifier = "share-video"
+        return view
     }
 
-    func updateUIView(_ view: FittedVideoView, context: Context) {
+    func updateUIView(_ view: RTCMTLVideoView, context: Context) {
         if context.coordinator.track !== track {
-            context.coordinator.track?.remove(view.videoView)
-            track?.add(view.videoView)
+            context.coordinator.track?.remove(view)
+            track?.add(view)
             context.coordinator.track = track
         }
     }
 
-    static func dismantleUIView(_ view: FittedVideoView, coordinator: Coordinator) { coordinator.track?.remove(view.videoView) }
+    static func dismantleUIView(_ view: RTCMTLVideoView, coordinator: Coordinator) { coordinator.track?.remove(view) }
     func makeCoordinator() -> Coordinator { Coordinator() }
     final class Coordinator { var track: RTCVideoTrack? }
 }
