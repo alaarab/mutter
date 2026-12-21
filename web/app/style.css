@@ -1817,11 +1817,30 @@ body[data-tab="screen"] #stage {
 .row .receipt {
   display: inline-block;
   vertical-align: -3px;
+  line-height: 0;
   margin-left: 6px;
   width: 16px;
   height: 16px;
   color: var(--muted);
   animation: receipt-in var(--duration-standard) var(--ease);
+}
+
+@media (min-width: 880px) {
+  .row .content:has(> .code-block + .receipt) {
+    position: relative;
+    padding-right: 22px;
+  }
+
+  .row .code-block + .receipt {
+    position: absolute;
+    left: min(calc(100% - 22px), 760px);
+    bottom: 4px;
+  }
+
+  .row.own.cont .tools {
+    top: auto;
+    bottom: 100%;
+  }
 }
 
 .row .receipt svg {
@@ -3607,6 +3626,7 @@ body[data-members="off"] #members {
   }
 
   .messages .row {
+    gap: 0;
     padding-right: 10px;
   }
 
