@@ -76,9 +76,10 @@ function drawEditor(context) {
 
 function startCanvasShare(drawContent) {
   const canvas = document.createElement('canvas');
-  canvas.width = 1280;
-  canvas.height = 720;
+  canvas.width = 1920;
+  canvas.height = 1080;
   const context = canvas.getContext('2d');
+  context.scale(1.5, 1.5);
   drawContent(context);
   context.fillStyle = '#ff00ff';
   context.fillRect(0, 0, 1280, 12);
