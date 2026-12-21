@@ -75,8 +75,7 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     const name = el('span', { className: 'room-name' }, el('span', { className: 'glyph' }), el('span', { className: 'text' }));
     const live = el('span', { className: 'room-live', textContent: 'LIVE', hidden: true });
     const profile = el('button', { type: 'button', className: 'room-profile' });
-    const watch = el('button', { type: 'button', className: 'room-watch', hidden: true, innerHTML: ICON.screen });
-    watch.append(el('span'));
+    const watch = el('button', { type: 'button', className: 'room-watch', hidden: true });
     clickWithoutBubbling(watch, () => onWatch(user));
     const tile = el('div', { className: 'room-tile' }, picture, live, name, profile, watch);
     tile.style.setProperty('--tile', colorFor(user.name));
@@ -99,11 +98,17 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     tile.querySelector('.room-profile').setAttribute('aria-label', user.name);
     tile.querySelector('.room-live').hidden = !isMe || !share.sharing;
     const watch = tile.querySelector('.room-watch');
-    const watching = share.watches.has(user.session);
-    watch.hidden = isMe || !(watching || share.available.has(user.session));
-    watch.classList.toggle('watching', watching);
-    const label = watching ? 'Watching' : 'Watch screen';
-    watch.lastElementChild.textContent = label;
+    const state = share.watches.get(user.session)?.state;
+    watch.hidden = isMe || !(state || share.available.has(user.session));
+    const connected = state === 'connected';
+    const retry = ['failed', 'disconnected', 'closed'].includes(state);
+    const label = !state ? 'Watch screen' : retry ? 'Retry' : connected ? 'Watching' : 'Connecting…';
+    if (watch.textContent !== label) {
+      watch.classList.toggle('watching', connected);
+      watch.classList.toggle('connecting', label === 'Connecting…');
+      watch.innerHTML = connected ? ICON.check : ICON.screen;
+      watch.append(label);
+    }
     watch.setAttribute('aria-label', `${label}: ${user.name}`);
     showCamera(tile, isMe ? share.camera?.stream : share.feeds.get(user.session)?.stream, isMe);
   }

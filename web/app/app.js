@@ -536,7 +536,7 @@ function openChannelMenu(anchor, channel) {
 }
 
 function watchUser(user) {
-  if (!share.watches.has(user.session)) share.watch(user.session);
+  share.watch(user.session);
   showTab('screen');
 }
 

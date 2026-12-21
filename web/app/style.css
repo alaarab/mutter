@@ -2437,8 +2437,8 @@ body[data-members="off"] #members {
   height: 28px;
   padding: 0 9px;
   border-radius: 999px;
-  color: var(--streaming);
-  background: color-mix(in srgb, var(--streaming) 18%, transparent);
+  color: var(--bg);
+  background: var(--streaming);
   font: 600 12px var(--sans);
 }
 
@@ -2453,8 +2453,18 @@ body[data-members="off"] #members {
   height: 14px;
 }
 
-.room-watch.watching {
+.room-watch.connecting {
+  color: var(--streaming);
   background: color-mix(in srgb, var(--streaming) 9%, transparent);
+}
+
+.room-watch.watching {
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.room-watch.watching svg {
+  color: var(--streaming);
 }
 
 .room-live {
