@@ -144,7 +144,9 @@ export class MessageList {
     }
     row.append(gutter, body);
     if (message.own && message.delivery && !message.failed) {
-      row.append(receipt(message.delivery));
+      const last = content.lastChild;
+      const destination = last?.matches?.('p, h1, h2, h3, h4, h5, h6') ? last : content;
+      destination.append(receipt(message.delivery));
     }
     row.append(this.tools(message));
     return row;
