@@ -662,7 +662,7 @@ export class MumbleClient extends EventTarget {
         this.#notice(`${user.name} connected`, 'join', { name: user.name });
       } else if (message.channelId !== undefined && previous.channelId !== message.channelId) {
         const channelName = this.channels.get(message.channelId)?.name ?? 'a channel';
-        this.#notice(`${user.name} moved to ${channelName}`, 'move', { name: user.name, channelName });
+        this.#notice(`${user.name} moved to ${channelName}`, 'move', { name: user.name, channelId: message.channelId, channelName });
       }
     }
     this.#emit('users');

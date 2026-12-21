@@ -386,6 +386,7 @@ function canGroupPresence(first, message) {
   const elapsed = message.date - first.date;
   return message.scope?.system && presence && elapsed >= 0 && elapsed <= PRESENCE_WINDOW_MS &&
     presence.kind === first.presence.kind &&
+    presence.channelId === first.presence.channelId &&
     presence.channelName === first.presence.channelName &&
     presence.how === first.presence.how;
 }
