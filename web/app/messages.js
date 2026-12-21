@@ -96,7 +96,7 @@ export class MessageList {
       group.messages.push(message);
       renderPresence(lastRow, group);
     } else {
-      const row = message.scope?.system ? systemRow(message) : this.row(message, previous);
+      const row = message.scope?.system ? systemRow(message, () => this.settleLayout()) : this.row(message, previous);
       if (Date.now() - message.date.getTime() < FRESH_MS) {
         row.classList.add('fresh');
       }
@@ -449,6 +449,7 @@ function fitPresence(row, group) {
   clickWithoutBubbling(others, () => {
     group.expanded = true;
     fitPresence(row, group);
+    group.onExpand();
   });
   if (count > 2) {
     others.textContent = `and ${count - 1} others`;
@@ -461,7 +462,7 @@ function fitPresence(row, group) {
 
 const presenceIcons = { join: 'userPlus', leave: 'userMinus', move: 'join' };
 
-function systemRow(message) {
+function systemRow(message, onExpand) {
   const row = el('div', { className: 'row system' });
   row.dataset.id = message.id;
   const icon = presenceIcons[message.presence?.kind] ?? 'info';
@@ -470,7 +471,7 @@ function systemRow(message) {
   const time = el('time', { textContent: shortTime(message.date) });
   row.append(gutter, el('div', { className: 'body' }, content, time));
   if (message.presence) {
-    const group = { messages: [message], expanded: false };
+    const group = { messages: [message], expanded: false, onExpand };
     row.classList.add('presence');
     presenceGroups.set(row, group);
   } else {

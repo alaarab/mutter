@@ -124,6 +124,10 @@ test('three movers abbreviate at phone width and expand on click', { timeout: 60
   const reader = await openClient(environment, 'Reader');
   await reader.send('Page.bringToFront');
   await reader.eval(`(() => {
+    for (let index = 0; index < 40; index++) {
+      const detail = { id: crypto.randomUUID(), date: new Date(), scope: { system: true }, html: 'Earlier notice' };
+      mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
+    }
     for (const name of ['Alpha', 'BravoExplorer', 'CharlieNavigator']) {
       const presence = { kind: 'move', name, channelId: 2, channelName: 'Lounge' };
       const detail = { id: crypto.randomUUID(), date: new Date(), scope: { system: true }, presence };
@@ -138,7 +142,11 @@ test('three movers abbreviate at phone width and expand on click', { timeout: 60
   assert.match(await reader.eval(`${notice}.textContent`), /^(Alpha and 2 others|3 people) moved to Lounge$/);
   assert.equal(await reader.eval(`${notice}.parentElement.offsetHeight`), 18);
   assert.equal(await reader.eval(`getComputedStyle(${notice}.nextElementSibling).display`), 'none');
+  assert.ok(await reader.eval(`document.getElementById('messages').scrollTop > 0`));
+  assert.ok((await reader.eval(DISTANCE_FROM_BOTTOM)) < 2);
   await reader.click('#messages button.others');
   assert.equal(await reader.eval(`${notice}.textContent`), full);
+  assert.ok(await reader.eval(`${notice}.parentElement.offsetHeight > 18`));
+  assert.ok((await reader.eval(DISTANCE_FROM_BOTTOM)) < 2, 'expanding the latest notice keeps the bottom in view');
   assert.deepEqual(reader.errors(), []);
 });
