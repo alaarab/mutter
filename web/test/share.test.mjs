@@ -88,8 +88,34 @@ async function checkPhoneZoom(page) {
   });
 }
 
+async function checkInterruptedTap(page, tap) {
+  await page.eval(`(() => {
+    const { share } = mutter;
+    const viewer = share.watching;
+    const video = document.querySelector('#stage video.remote');
+    window.interruptedTap = () => false;
+    video.addEventListener('pointerup', () => {
+      if (viewer.state !== 'connected') return;
+      viewer.state = 'disconnected';
+      share.dispatchEvent(new Event('state'));
+      const interrupted = !!document.querySelector('#stage .frame-note');
+      viewer.state = 'connected';
+      share.dispatchEvent(new Event('state'));
+      window.interruptedTap = () => interrupted && share.watching === viewer && video.isConnected &&
+        !document.querySelector('#stage .frame-note') && !document.body.dataset.viewerChrome &&
+        document.querySelector('.chan-head').offsetHeight > 0;
+    }, { once: true });
+  })()`);
+  await tap(195, 450);
+  await sleep(400);
+  if (!await page.eval('window.interruptedTap()')) {
+    throw new Error('a pending tap survived a brief interruption or the viewer was replaced');
+  }
+}
+
 async function checkPhoneExit(page) {
   await withPhoneViewer(page, async (touch, tap) => {
+    await checkInterruptedTap(page, tap);
     await tap(195, 450);
     await page.waitFor("document.querySelector('.chan-head').offsetHeight === 0", { timeout: 2000, label: 'tap hides chrome' });
     await tap(195, 450);
