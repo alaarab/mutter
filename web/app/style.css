@@ -1309,8 +1309,20 @@ body[data-tab="screen"] .chan-head:has(.viewer-actions) :is(#screenBtn, #serverB
   display: none;
 }
 
-body[data-tab="screen"][data-viewer-chrome="hidden"] .chan-head {
+body[data-viewer-chrome="hidden"] .chan-head,
+body[data-viewer-chrome="hidden"] .stage :is(.offers, .docked),
+body[data-viewer-chrome="hidden"] .screens.spotlight .screen-tile:not(.spotlit) {
   display: none;
+}
+
+body[data-viewer-chrome="hidden"] .stage .screens.spotlight {
+  padding: 0;
+}
+
+body[data-viewer-chrome="hidden"] .stage .screens.spotlight .screen-tile.spotlit {
+  height: 100%;
+  border: 0;
+  border-radius: 0;
 }
 
 .chan-head .actions {

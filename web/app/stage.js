@@ -54,6 +54,7 @@ function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
   let lastTap = null;
   let tapTimer;
   let suppressClick = false;
+  let touchInput = false;
   let spotlightTime = -Infinity;
   const reset = el('button', {
     type: 'button', className: 'reset-zoom', textContent: 'Reset zoom', hidden: true,
@@ -117,6 +118,7 @@ function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
 
   video.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || pointers.size >= 2) return;
+    touchInput = event.pointerType === 'touch';
     pointers.set(event.pointerId, event);
     suppressClick = pointers.size > 1;
     start = suppressClick ? null : event;
@@ -166,14 +168,16 @@ function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
   });
 
   video.addEventListener('click', (event) => {
-    if (!suppressClick && scale === 1 && !isFocused()) {
+    if (event.detail === 0 && isFocused()) {
+      onTap();
+    } else if (!suppressClick && scale === 1 && !isFocused()) {
       spotlightTime = event.timeStamp;
       onSpotlight();
     }
   });
 
   video.addEventListener('dblclick', (event) => {
-    if (event.sourceCapabilities?.firesTouchEvents || suppressClick || !isFocused() || event.timeStamp - spotlightTime < 500) return;
+    if (touchInput || suppressClick || !isFocused() || event.timeStamp - spotlightTime < 500) return;
     toggle(event);
   });
 
@@ -444,8 +448,13 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   }
 
   function showAudioState(button, tile, name) {
+    const label = button.querySelector('.menu-label');
     button.innerHTML = ICON[tile.muted ? 'volumeOff' : 'volume'];
     button.title = tile.muted ? 'Unmute screen audio' : 'Mute screen audio';
+    if (label) {
+      label.textContent = button.title;
+      button.append(label);
+    }
     button.setAttribute('aria-label', tile.muted ? `Unmute ${name}` : `Mute ${name}`);
     button.setAttribute('aria-pressed', String(tile.muted));
   }
@@ -502,7 +511,8 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const stop = labelled(iconButton('close', 'Stop watching', () => share.unwatch(sender)), `Stop watching ${name}`);
     const actions = [...audioButton(tile, name), ...spotlightButton(tile.key, tileCount, name)];
     if (inHeader) {
-      replaceBar(tile, el('div', { className: 'viewer-actions' }, fullscreen, ...moreMenu(tile, name, [...actions, picture, stop])));
+      const menu = moreMenu(tile, name, [...actions, picture, stop]);
+      replaceBar(tile, el('div', { className: 'viewer-actions' }, fullscreen, ...menu));
     } else {
       replaceBar(tile, el('div', { className: 'stage-bar' },
         titleBlock(name, share.available.get(sender)?.title ?? ''), tile.stats, el('span', { className: 'spacer' }),
