@@ -131,6 +131,7 @@ function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
     if (!previous) return;
     pointers.set(event.pointerId, event);
     if (start && distance(start, event) > 7) {
+      cancelTap();
       start = null;
       suppressClick = true;
     }
@@ -143,8 +144,8 @@ function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
     }
   });
 
-  video.addEventListener('pointercancel', () => {
-    pointers.clear();
+  video.addEventListener('pointercancel', (event) => {
+    if (!pointers.delete(event.pointerId)) return;
     start = null;
     suppressClick = true;
     cancelTap();
@@ -155,7 +156,7 @@ function attachZoom({ video, frame }, isFocused, onTap, onSpotlight) {
     const tap = distance(start, event) <= 7 && event.timeStamp - start.timeStamp < 500;
     start = null;
     if (!tap || !isFocused()) return;
-    if (event.pointerType === 'touch' && lastTap && distance(lastTap, event) < 32) {
+    if (event.pointerType === 'touch' && lastTap?.pointerType === 'touch' && distance(lastTap, event) < 32) {
       toggle(event);
       return;
     }
