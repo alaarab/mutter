@@ -1,0 +1,17 @@
+workflow:
+  rules:
+    - if: '$GITBOY_LANE == "rc" && $GITBOY_PIPELINE_SOURCE == "manual"'
+
+stages: [release]
+
+testflight:
+  stage: release
+  reuse: false
+  interruptible: false
+  tags: [shell, macos, ios-ui]
+  resources: [xcode-build]
+  timeout: 90 minutes
+  rules:
+    - if: '$GITBOY_LANE == "rc" && $GITBOY_PIPELINE_SOURCE == "manual"'
+  script:
+    - scripts/ci-testflight.sh

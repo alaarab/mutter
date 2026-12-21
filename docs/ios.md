@@ -60,6 +60,13 @@ python3 scripts/release-ios.py --build-number 2            # signed archive and 
 python3 scripts/release-ios.py --build-number 3 --upload   # upload to TestFlight
 ```
 
+To upload from CI instead, start the gitboy release lane with
+`gitboy ci run alaarab/mutter --lane rc`. Its `testflight` job runs `scripts/ci-testflight.sh` on
+the Mac mini runner, which holds the App Store Connect key in `~/.config/ios-release.json` (with
+`team`) and the build keychain settings in `~/.config/mutter/deploy.json`. The build number is one
+above the highest archive under `~/Library/Developer/Xcode/Archives/mutter/` on that Mac, unless
+`IOS_BUILD_NUMBER` is set.
+
 Use a build number higher than any already uploaded. The version comes from `MARKETING_VERSION`
 in `project.yml`. Archives go under `~/Library/Developer/Xcode/Archives/mutter/`. Uploading only
 sends the build to TestFlight; it does not submit it for App Review.
