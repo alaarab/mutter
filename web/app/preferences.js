@@ -16,7 +16,7 @@ const DEFAULTS = {
   ...AUDIO_DEFAULTS,
   pttKey: 'Space',
   showMembers: false,
-  textSize: 14,
+  textSize: 15,
   shareAudio: true,
   stun: 'stun:stun.l.google.com:19302',
   selfMute: false,

@@ -133,11 +133,11 @@ export class MessageList {
 
   meta(message) {
     const meta = el('div', { className: 'meta' }, el('span', { className: 'author', textContent: message.senderName ?? '…' }));
+    meta.append(el('time', { textContent: shortTime(message.date), title: message.date.toLocaleString() }));
     const tag = scopeTag(message.scope, this.ctx.client);
     if (tag) {
       meta.append(el('span', { className: `tag${message.scope?.sessions?.length ? ' dm' : ''}`, textContent: tag }));
     }
-    meta.append(el('time', { textContent: longTime(message.date), title: message.date.toLocaleString() }));
     return meta;
   }
 
@@ -419,8 +419,8 @@ function systemRow(message) {
   const icon = presenceIcons[message.presence?.kind] ?? 'info';
   const gutter = el('div', { className: 'gutter', innerHTML: ICON[icon] });
   const content = el('div', { className: 'content' });
-  const body = el('div', { className: 'body' }, content);
-  row.append(gutter, body, el('time', { textContent: shortTime(message.date) }));
+  const time = el('time', { textContent: shortTime(message.date) });
+  row.append(gutter, el('div', { className: 'body' }, content, time));
   if (message.presence) {
     const group = [message];
     presenceGroups.set(row, group);
@@ -484,10 +484,4 @@ function dayLabel(date) {
 
 function shortTime(date) {
   return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-}
-
-function longTime(date) {
-  const time = shortTime(date);
-  const day = relativeDay(date);
-  return day ? `${day} at ${time}` : `${date.toLocaleDateString()} ${time}`;
 }
