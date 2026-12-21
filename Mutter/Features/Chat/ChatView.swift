@@ -76,7 +76,7 @@ struct ChatView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.top, 8)
-                        .padding(.bottom, 8)
+                        .padding(.bottom, 20)
                         .animation(reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.86), value: session.messages.last?.id)
                         Color.clear
                             .frame(height: 1)

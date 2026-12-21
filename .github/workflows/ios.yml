@@ -3,9 +3,9 @@ name: ios
 on:
   push:
     branches: [main]
-    paths: ['Mutter/**', 'MutterBroadcast/**', 'MutterWidgets/**', 'MutterUITests/**', 'Packages/**', 'web/test/native/**', 'web/test/native.test.mjs', 'web/test/fake-server.mjs', 'scripts/screen-tour-server.mjs', 'web/src/**', 'design/**', 'project.yml', 'Signing.xcconfig', '.github/workflows/ios.yml']
+    paths: ['Mutter/**', 'MutterBroadcast/**', 'MutterWidgets/**', 'MutterUITests/**', 'Packages/**', 'web/test/native/**', 'web/test/native.test.mjs', 'web/test/fake-server.mjs', 'scripts/screen-tour-server.mjs', 'scripts/share-tour-sharers.mjs', 'web/src/**', 'design/**', 'project.yml', 'Signing.xcconfig', '.github/workflows/ios.yml']
   pull_request:
-    paths: ['Mutter/**', 'MutterBroadcast/**', 'MutterWidgets/**', 'MutterUITests/**', 'Packages/**', 'web/test/native/**', 'web/test/native.test.mjs', 'web/test/fake-server.mjs', 'scripts/screen-tour-server.mjs', 'web/src/**', 'design/**', 'project.yml', 'Signing.xcconfig', '.github/workflows/ios.yml']
+    paths: ['Mutter/**', 'MutterBroadcast/**', 'MutterWidgets/**', 'MutterUITests/**', 'Packages/**', 'web/test/native/**', 'web/test/native.test.mjs', 'web/test/fake-server.mjs', 'scripts/screen-tour-server.mjs', 'scripts/share-tour-sharers.mjs', 'web/src/**', 'design/**', 'project.yml', 'Signing.xcconfig', '.github/workflows/ios.yml']
 
 permissions:
   contents: read
@@ -66,7 +66,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --name-only "$BASE_SHA"...HEAD | grep -qE '^(Mutter/|MutterUITests/|scripts/screen-tour-server\.mjs|web/test/fake-server\.mjs|web/src/|\.github/workflows/ios\.yml)'; then
+          if git diff --name-only "$BASE_SHA"...HEAD | grep -qE '^(Mutter/|MutterUITests/|scripts/screen-tour-server\.mjs|scripts/share-tour-sharers\.mjs|web/test/fake-server\.mjs|web/src/|\.github/workflows/ios\.yml)'; then
             echo "touches-ios=true" >> "$GITHUB_OUTPUT"
           else
             echo "touches-ios=false" >> "$GITHUB_OUTPUT"
@@ -152,4 +152,131 @@ jobs:
           path: |
             screen-tour/
             screen-tour-server.log
+          if-no-files-found: warn
+
+  share-tour:
+    needs: screen-tour-changes
+    if: needs.screen-tour-changes.outputs.touches-ios == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: brew install xcodegen
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Locate or install Chrome for the web test harness
+        run: |
+          chrome_binary="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          if [ ! -x "$chrome_binary" ]; then
+            brew install --cask google-chrome
+          fi
+          "$chrome_binary" --version
+          echo "CHROME=$chrome_binary" >> "$GITHUB_ENV"
+      - run: xcodegen generate
+      - name: Build the app and UI tests before starting the sharers
+        run: |
+          xcodebuild build-for-testing \
+            -project Mutter.xcodeproj \
+            -scheme Mutter \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath ShareTourBuild \
+            -skipPackagePluginValidation \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Start the share tour and record the simulator
+        shell: bash
+        run: |
+          defaults write com.google.Chrome NSAppSleepDisabled -bool YES
+          defaults write com.google.Chrome.for.Testing NSAppSleepDisabled -bool YES
+          caffeinate -dimsu node scripts/share-tour-sharers.mjs 64742 > share-tour-sharers.log 2>&1 &
+          sharers_pid=$!
+          recorder_pid=""
+
+          finish_tour() {
+            if [ -n "$recorder_pid" ]; then
+              kill -INT "$recorder_pid" || true
+              wait "$recorder_pid" || true
+            fi
+            kill "$sharers_pid" || true
+            wait "$sharers_pid" || true
+          }
+          trap finish_tour EXIT
+
+          for ((attempt = 1; attempt <= 120; attempt++)); do
+            if grep -q "share tour sharers ready" share-tour-sharers.log; then
+              break
+            fi
+            if ! kill -0 "$sharers_pid"; then
+              break
+            fi
+            sleep 1
+          done
+          cat share-tour-sharers.log
+          grep -q "share tour sharers ready" share-tour-sharers.log
+          nc -z 127.0.0.1 64742
+
+          mutter_simulator=$(xcrun simctl list devices available -j | node -e '
+            let input = "";
+            process.stdin.on("data", bytes => {
+              input += bytes;
+            });
+            process.stdin.on("end", () => {
+              const devices = Object.values(JSON.parse(input).devices).flat()
+                .filter(device => device.name.startsWith("iPhone"));
+              const preferred = devices.find(device => /^iPhone \d+ Pro$/.test(device.name)) ?? devices[0];
+              if (!preferred) {
+                throw new Error("No available iPhone simulator");
+              }
+              console.log(preferred.udid);
+            });
+          ')
+          xcrun simctl boot "$mutter_simulator"
+          xcrun simctl bootstatus "$mutter_simulator"
+          xcrun simctl status_bar "$mutter_simulator" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          xcrun simctl io "$mutter_simulator" recordVideo --codec h264 share-tour.mp4 &
+          recorder_pid=$!
+          xcodebuild test-without-building \
+            -project Mutter.xcodeproj \
+            -scheme Mutter \
+            -destination "id=$mutter_simulator" \
+            -derivedDataPath ShareTourBuild \
+            -parallel-testing-enabled NO \
+            -only-testing:MutterUITests/ShareFitTests \
+            -resultBundlePath ShareTour.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Export screenshots
+        if: always()
+        run: |
+          mkdir -p share-tour-raw share-tour
+          xcrun xcresulttool export attachments --path ShareTour.xcresult --output-path share-tour-raw
+          node <<'NODE'
+            const fileSystem = require("fs");
+            const manifest = JSON.parse(fileSystem.readFileSync("share-tour-raw/manifest.json", "utf8"));
+            for (const test of manifest) {
+              for (const attachment of test.attachments) {
+                if (!attachment.exportedFileName.endsWith(".png")) {
+                  continue;
+                }
+                const readable = attachment.suggestedHumanReadableName.replace(/_\d+_[0-9A-Fa-f-]+(\.\w+)$/, "$1").replace(/[^\w.-]/g, "-");
+                fileSystem.copyFileSync(`share-tour-raw/${attachment.exportedFileName}`, `share-tour/${readable}`);
+              }
+            }
+          NODE
+          screenshot_count=$(find share-tour -name '[0-9][0-9]-*.png' | wc -l)
+          if [ "$screenshot_count" -lt 2 ]; then
+            echo "Expected at least 2 numbered screenshots from the tour, found $screenshot_count"
+            exit 1
+          fi
+          test -s share-tour.mp4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ios-share-tour
+          path: |
+            share-tour/
+            share-tour.mp4
+            share-tour-sharers.log
           if-no-files-found: warn
