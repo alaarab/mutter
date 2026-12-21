@@ -205,7 +205,7 @@ struct ShareBanner: View {
                             .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    Text(shares.count > 1 ? "Watch all" : "Watch")
+                    Text(shares.count > 1 && shares.count <= ScreenShareModel.maximumWatches ? "Watch all" : "Watch")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.accent)
                     Image(systemName: "chevron.right").font(.icon(12, .semibold)).foregroundStyle(Theme.muted)
@@ -235,7 +235,7 @@ struct ShareBanner: View {
     }
 
     static func detail(for shares: [ActiveShare]) -> String {
-        guard shares.count == 1, let share = shares.first else { return "\(shares.count) screens · watch them side by side" }
+        guard shares.count == 1, let share = shares.first else { return "\(shares.count) screens · tap a preview to switch" }
         return share.width > 0 ? "\(share.title) · \(share.width)×\(share.height)" : share.title
     }
 }
@@ -243,9 +243,18 @@ struct ShareBanner: View {
 struct ScreenShareViewer: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var isZoomedIn = false
     @State private var resetRequest = 0
     @State private var isChromeHidden = false
+    @State private var showsDiagnostics = false
+
+    private var thumbnailSize: CGSize {
+        if verticalSizeClass == .compact { return CGSize(width: 104, height: 64) }
+        if horizontalSizeClass == .regular { return CGSize(width: 200, height: 120) }
+        return CGSize(width: 136, height: 84)
+    }
 
     var body: some View {
         let screenShare = model.screenShare
@@ -259,18 +268,22 @@ struct ScreenShareViewer: View {
                 onSingleTap: { withAnimation(ThemeMotion.animation(DesignMotion.standard)) { isChromeHidden.toggle() } }
             )
             .ignoresSafeArea()
-            if let spotlight, spotlight.videoTrack == nil {
-                ShareConnectingState(watch: spotlight)
+            if let spotlight, spotlight.videoTrack == nil || !spotlight.isLive {
+                ShareConnectingState(watch: spotlight, overVideo: spotlight.videoTrack != nil)
                     .allowsHitTesting(false)
             }
             VStack(spacing: 0) {
                 topBar(spotlight: spotlight)
-                if model.screenSharer.sharing != nil { OwnShareChip().padding(.top, 8) }
+                    .opacity(isChromeHidden ? 0 : 1)
+                    .allowsHitTesting(!isChromeHidden)
+                if model.screenSharer.sharing != nil {
+                    OwnShareChip().padding(.top, isChromeHidden ? 12 : 8)
+                }
                 Spacer(minLength: 0)
                 bottomArea
+                    .opacity(isChromeHidden ? 0 : 1)
+                    .allowsHitTesting(!isChromeHidden)
             }
-            .opacity(isChromeHidden ? 0 : 1)
-            .allowsHitTesting(!isChromeHidden)
         }
         .statusBarHidden()
         .accessibilityElement(children: .contain)
@@ -283,7 +296,8 @@ struct ScreenShareViewer: View {
     }
 
     private func topBar(spotlight: ShareWatch?) -> some View {
-        HStack(spacing: 12) {
+        let watchCount = model.screenShare.watches.count
+        return HStack(spacing: 12) {
             Button {
                 model.screenShare.stopWatching()
                 dismiss()
@@ -291,13 +305,13 @@ struct ScreenShareViewer: View {
                 Image(systemName: "xmark")
                     .font(.icon(15, .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(.black.opacity(0.5), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .background(.black.opacity(0.7), in: Circle())
                     .overlay(Circle().strokeBorder(.white.opacity(0.18)))
-                    .contentShape(Circle().inset(by: -4))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Stop watching")
+            .accessibilityLabel(watchCount > 1 ? "Stop watching all screens" : "Stop watching")
             .accessibilityIdentifier("share-close")
             if let spotlight {
                 VStack(alignment: .leading, spacing: 1) {
@@ -307,20 +321,24 @@ struct ScreenShareViewer: View {
                         .lineLimit(1)
                     Text(spotlight.share.title)
                         .font(.caption)
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1)
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 8)
-                ShareLiveStatus(watch: spotlight)
+                Button { showsDiagnostics.toggle() } label: {
+                    ShareLiveStatus(watch: spotlight, showsDiagnostics: showsDiagnostics)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(.black.opacity(0.7), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(showsDiagnostics ? "Hides stream details" : "Shows stream details")
             } else {
                 Spacer()
             }
         }
-        .padding(.leading, 8)
-        .padding(.trailing, 12)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.45), in: Capsule())
         .padding(.horizontal, 16)
         .padding(.top, 8)
     }
@@ -329,46 +347,50 @@ struct ScreenShareViewer: View {
         let screenShare = model.screenShare
         let others = screenShare.watches.filter { $0.id != screenShare.spotlight?.id }
         let unwatched = screenShare.unwatchedShares
-        return VStack(alignment: .trailing, spacing: 10) {
-            HStack {
-                if let notice = screenShare.notice {
-                    Text(notice)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(.black.opacity(0.6), in: Capsule())
-                        .transition(.opacity)
+        let size = thumbnailSize
+        return VStack(alignment: .leading, spacing: 10) {
+            if let notice = screenShare.notice {
+                Text(notice)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.7), in: Capsule())
+                    .frame(maxWidth: .infinity)
+                    .transition(.opacity)
+            }
+            HStack(alignment: .bottom, spacing: 12) {
+                if !others.isEmpty || !unwatched.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: horizontalSizeClass == .regular ? 12 : 10) {
+                            ForEach(others, id: \.id) { watch in
+                                ShareThumbnail(watch: watch, size: size)
+                            }
+                            ForEach(unwatched) { share in
+                                UnwatchedShareThumbnail(share: share, size: size)
+                            }
+                        }
+                        .padding(.horizontal, 2)
+                    }
+                    .scrollClipDisabled()
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: 0)
                 if isZoomedIn {
                     Button { resetRequest += 1 } label: {
                         Label("Reset zoom", systemImage: "arrow.down.right.and.arrow.up.left")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 40)
-                            .background(.black.opacity(0.6), in: Capsule())
+                            .padding(.horizontal, 16)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .background(.black.opacity(0.7), in: Capsule())
                             .overlay(Capsule().strokeBorder(.white.opacity(0.18)))
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .fixedSize()
                     .accessibilityIdentifier("share-fit")
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
-            }
-            if !others.isEmpty || !unwatched.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(others, id: \.id) { watch in
-                            ShareThumbnail(watch: watch)
-                        }
-                        ForEach(unwatched) { share in
-                            UnwatchedShareThumbnail(share: share)
-                        }
-                    }
-                    .padding(.horizontal, 2)
-                }
-                .scrollClipDisabled()
             }
         }
         .padding(.horizontal, 16)
@@ -380,31 +402,56 @@ struct ScreenShareViewer: View {
 
 private struct ShareConnectingState: View {
     let watch: ShareWatch
+    var overVideo = false
 
     var body: some View {
         VStack(spacing: 12) {
             if watch.error == nil { ProgressView().tint(.white) }
             Text(watch.error ?? watch.connectionState)
-                .font(.subheadline)
-                .foregroundStyle(.white.opacity(0.85))
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
         }
+        .padding(.horizontal, overVideo ? 20 : 32)
+        .padding(.vertical, overVideo ? 14 : 0)
+        .background {
+            if overVideo {
+                RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous).fill(.black.opacity(0.7))
+            }
+        }
+        .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 private struct ShareLiveStatus: View {
     let watch: ShareWatch
+    var showsDiagnostics = false
+
+    private var compactLabel: String {
+        guard watch.isLive else { return watch.connectionState }
+        let height = watch.stats.height
+        return height > 0 ? "Live · \(height)p" : "Live"
+    }
 
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(watch.isLive ? Theme.speaking : Theme.warning).frame(width: 7, height: 7)
-            Text(watch.stats.summary.isEmpty ? watch.connectionState : watch.stats.summary)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.white.opacity(0.9))
-                .monospacedDigit()
+            Circle().fill(watch.isLive ? Theme.speaking : Theme.warning).frame(width: 8, height: 8)
+            if showsDiagnostics && watch.isLive && !watch.stats.summary.isEmpty {
+                Text(watch.stats.summary)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Text(compactLabel)
+                    Text(watch.isLive ? "Live" : watch.connectionState)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
                 .lineLimit(1)
+            }
         }
         .accessibilityElement(children: .combine)
     }
@@ -413,6 +460,7 @@ private struct ShareLiveStatus: View {
 private struct ShareThumbnail: View {
     @Environment(AppModel.self) private var model
     let watch: ShareWatch
+    let size: CGSize
 
     var body: some View {
         let name = model.screenShare.displayName(for: watch.share)
@@ -424,15 +472,18 @@ private struct ShareThumbnail: View {
                 } else {
                     ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
+                LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .center, endPoint: .bottom)
                 HStack(spacing: 5) {
                     Circle().fill(watch.isLive ? Theme.speaking : Theme.warning).frame(width: 6, height: 6)
-                    Text(name).font(.caption2.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
+                    Text(name).font(size.width > 150 ? .caption.weight(.semibold) : .caption2.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(.black.opacity(0.6), in: Capsule())
+                .padding(.horizontal, 6)
                 .padding(.bottom, 6)
             }
-            .frame(width: 136, height: 84)
+            .frame(width: size.width, height: size.height)
             .clipShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous).strokeBorder(.white.opacity(0.22)))
             .contentShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
@@ -440,10 +491,12 @@ private struct ShareThumbnail: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button { model.screenShare.focus(watch.id) } label: { Label("Show large", systemImage: "arrow.up.left.and.arrow.down.right") }
-            Button(role: .destructive) { model.screenShare.stopWatching(watch.id) } label: { Label("Stop watching", systemImage: "eye.slash") }
+            Button(role: .destructive) { model.screenShare.stopWatching(watch.id) } label: { Label("Stop watching \(name)'s screen", systemImage: "eye.slash") }
         }
         .accessibilityLabel("\(name)'s screen")
+        .accessibilityValue(watch.isLive ? "Live" : watch.connectionState)
         .accessibilityHint("Shows this screen large")
+        .accessibilityAction(named: "Stop watching \(name)'s screen") { model.screenShare.stopWatching(watch.id) }
         .accessibilityIdentifier("share-thumbnail-\(name)")
     }
 }
@@ -451,6 +504,7 @@ private struct ShareThumbnail: View {
 private struct UnwatchedShareThumbnail: View {
     @Environment(AppModel.self) private var model
     let share: ActiveShare
+    let size: CGSize
 
     var body: some View {
         let name = model.screenShare.displayName(for: share)
@@ -461,12 +515,13 @@ private struct UnwatchedShareThumbnail: View {
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 10)
-            .frame(width: 136, height: 84)
-            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous).strokeBorder(.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .frame(width: size.width, height: size.height)
+            .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous).strokeBorder(.white.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             .contentShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Watch \(name)'s screen")
         .accessibilityIdentifier("share-thumbnail-\(name)")
     }
 }
@@ -481,13 +536,15 @@ private struct OwnShareChip: View {
                 Text("You're sharing").font(.caption.weight(.semibold)).foregroundStyle(.white)
                 Text("Stop").font(.caption.weight(.bold)).foregroundStyle(Theme.danger)
             }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 36)
-            .background(.black.opacity(0.6), in: Capsule())
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .background(.black.opacity(0.7), in: Capsule())
             .overlay(Capsule().strokeBorder(.white.opacity(0.18)))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("You're sharing your screen. Stop sharing")
+        .accessibilityLabel("You're sharing your screen")
+        .accessibilityHint("Stops sharing your screen")
         .accessibilityIdentifier("viewer-stop-screen-share")
     }
 }
@@ -535,11 +592,16 @@ struct OwnShareBanner: View {
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
                 Spacer()
-                Button("Stop") { sharer.stop() }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.danger)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .accessibilityIdentifier("stop-screen-share")
+                Button { sharer.stop() } label: {
+                    Text("Stop")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.danger)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop sharing my screen")
+                .accessibilityIdentifier("stop-screen-share")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)

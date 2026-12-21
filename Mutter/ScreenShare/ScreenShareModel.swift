@@ -49,7 +49,7 @@ final class ScreenShareModel: NSObject {
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
     private static let defaultStun = "stun:stun.l.google.com:19302"
-    private static let maximumWatches = 8
+    static let maximumWatches = 8
     private static let noticeDuration: UInt64 = 3_000_000_000
 
     @ObservationIgnored static let factory: RTCPeerConnectionFactory = {

@@ -8,6 +8,7 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     static let maximumZoom: CGFloat = 6
     static let doubleTapZoom: CGFloat = 2.5
     static let zoomedThreshold: CGFloat = 1.01
+    static let resetDuration: TimeInterval = 0.28
 
     private var contentAspectSize: CGSize = .zero
     private var laidOutBounds: CGSize = .zero
@@ -48,8 +49,18 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     func resetZoom(animated: Bool) {
-        setZoomScale(minimumZoomScale, animated: animated)
-        if !animated { reportZoom() }
+        guard animated else {
+            setZoomScale(minimumZoomScale, animated: false)
+            centerContent()
+            reportZoom()
+            return
+        }
+        UIView.animate(withDuration: Self.resetDuration, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+            self.setZoomScale(self.minimumZoomScale, animated: false)
+            self.centerContent()
+        } completion: { _ in
+            self.reportZoom()
+        }
     }
 
     override func layoutSubviews() {
@@ -59,6 +70,7 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
             relayoutContent()
         }
         centerContent()
+        reportZoom()
     }
 
     private func relayoutContent() {
@@ -95,7 +107,7 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
         if isZoomedIn {
-            setZoomScale(minimumZoomScale, animated: true)
+            resetZoom(animated: true)
             return
         }
         let point = gesture.location(in: zoomedContent)
