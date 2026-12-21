@@ -2290,7 +2290,17 @@ body[data-members="off"] #members {
   animation: card-in var(--duration-panel) var(--ease);
 }
 
-.room-tile:active {
+.room-profile {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.room-profile:focus-visible {
+  outline-offset: -3px;
+}
+
+.room-tile:has(.room-profile:active) {
   transform: scale(.985);
 }
 
@@ -2369,6 +2379,36 @@ body[data-members="off"] #members {
   height: 13px;
   display: block;
   opacity: .85;
+}
+
+.room-watch {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  color: var(--streaming);
+  background: color-mix(in srgb, var(--streaming) 18%, transparent);
+  font: 600 12px var(--sans);
+}
+
+.room-watch::before {
+  content: '';
+  position: absolute;
+  inset: -8px 0;
+}
+
+.room-watch svg {
+  width: 14px;
+  height: 14px;
+}
+
+.room-watch.watching {
+  background: color-mix(in srgb, var(--streaming) 9%, transparent);
 }
 
 .room-live {

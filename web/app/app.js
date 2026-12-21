@@ -117,6 +117,7 @@ const room = mountRoom({
   canShare: ScreenShare.supported,
   canCamera: ScreenShare.cameraSupported,
   leave,
+  onWatch: watchUser,
   onShare: () => $('shareBtn').click(),
   onUser: (tile, user) => openProfile(tile, user),
   onError: (text) => toast(text, 'warn'),
@@ -534,7 +535,7 @@ function openChannelMenu(anchor, channel) {
 }
 
 function watchUser(user) {
-  share.watch(user.session);
+  if (!share.watches.has(user.session)) share.watch(user.session);
   showTab('screen');
 }
 

@@ -1,5 +1,5 @@
 import { ICON } from './icons.js';
-import { el, avatar, colorFor } from './ui.js';
+import { el, avatar, colorFor, clickWithoutBubbling } from './ui.js';
 import { presence } from './tree.js';
 
 const STATUS_CLASSES = ['speaking', 'deaf', 'muted', 'live', 'online'];
@@ -21,7 +21,7 @@ function barButton(icon, tip) {
   return button;
 }
 
-export function mountRoom({ container, client, audio, share, settings, canShare, canCamera, leave, onShare, onUser, onError }) {
+export function mountRoom({ container, client, audio, share, settings, canShare, canCamera, leave, onShare, onWatch, onUser, onError }) {
   const context = { client, audio, share };
   const tiles = new Map();
   const grid = el('div', { className: 'room-grid' });
@@ -74,10 +74,14 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     picture.style.removeProperty('background');
     const name = el('span', { className: 'room-name' }, el('span', { className: 'glyph' }), el('span', { className: 'text' }));
     const live = el('span', { className: 'room-live', textContent: 'LIVE', hidden: true });
-    const tile = el('button', { type: 'button', className: 'room-tile' }, picture, live, name);
+    const profile = el('button', { type: 'button', className: 'room-profile' });
+    const watch = el('button', { type: 'button', className: 'room-watch', hidden: true, innerHTML: ICON.screen });
+    watch.append(el('span'));
+    clickWithoutBubbling(watch, () => onWatch(user));
+    const tile = el('div', { className: 'room-tile' }, picture, live, name, profile, watch);
     tile.style.setProperty('--tile', colorFor(user.name));
     tile.style.setProperty('--tile-tint', tintFor(user.name));
-    tile.onclick = () => onUser(tile, user);
+    profile.onclick = () => onUser(profile, user);
     return tile;
   }
 
@@ -92,7 +96,15 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     picture.classList.add('presence', statusClass);
     tile.querySelector('.room-name .glyph').innerHTML = statusGlyph(statusClass);
     tile.querySelector('.room-name .text').textContent = isMe ? `${user.name} (you)` : user.name;
-    tile.querySelector('.room-live').hidden = !(share.available.has(user.session) || (isMe && share.sharing));
+    tile.querySelector('.room-profile').setAttribute('aria-label', user.name);
+    tile.querySelector('.room-live').hidden = !isMe || !share.sharing;
+    const watch = tile.querySelector('.room-watch');
+    const watching = share.watches.has(user.session);
+    watch.hidden = isMe || !(watching || share.available.has(user.session));
+    watch.classList.toggle('watching', watching);
+    const label = watching ? 'Watching' : 'Watch screen';
+    watch.lastElementChild.textContent = label;
+    watch.setAttribute('aria-label', `${label}: ${user.name}`);
     showCamera(tile, isMe ? share.camera?.stream : share.feeds.get(user.session)?.stream, isMe);
   }
 
