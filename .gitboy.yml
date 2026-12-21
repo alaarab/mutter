@@ -1,8 +1,9 @@
 workflow:
   rules:
     - if: '$GITBOY_LANE == "rc" && $GITBOY_PIPELINE_SOURCE == "manual"'
+    - if: '$GITBOY_LANE == "ui" && $GITBOY_PIPELINE_SOURCE == "manual"'
 
-stages: [release]
+stages: [ui, release]
 
 testflight:
   stage: release
@@ -15,3 +16,19 @@ testflight:
     - if: '$GITBOY_LANE == "rc" && $GITBOY_PIPELINE_SOURCE == "manual"'
   script:
     - scripts/ci-testflight.sh
+
+share-tour:
+  stage: ui
+  reuse: false
+  tags: [shell, macos, macbook]
+  resources: [sim-ui]
+  timeout: 75 minutes
+  rules:
+    - if: '$GITBOY_LANE == "ui" && $GITBOY_PIPELINE_SOURCE == "manual"'
+  script:
+    - xcode-slot run --label gitboy-mutter-share-tour -- scripts/ci-share-tour.sh
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - share-tour-results/
