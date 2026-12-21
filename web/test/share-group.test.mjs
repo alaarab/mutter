@@ -76,10 +76,21 @@ async function spotlightWithPointer(page) {
   if (await page.eval("!!document.querySelector('.screens.spotlight, .screens .zoomed')")) {
     throw new Error('cancelled pinch changed the grid');
   }
-  await mouse('mousePressed', 0);
-  await mouse('mouseReleased', 0);
-  await page.waitFor(`document.querySelectorAll('#stage .spotlit').length === 1 && ${tileOf('Charlie')}.classList.contains('spotlit')`,
-    { timeout: 3000, label: 'the next click spotlights only Charlie' });
+  await page.send('Profiler.enable');
+  try {
+    await page.send('Profiler.startPreciseCoverage', { callCount: true });
+    await mouse('mousePressed', 0);
+    await mouse('mouseReleased', 0);
+    await page.waitFor(`document.querySelectorAll('#stage .spotlit').length === 1 && ${tileOf('Charlie')}.classList.contains('spotlit')`,
+      { timeout: 3000, label: 'the next click spotlights only Charlie' });
+    const { result } = await page.send('Profiler.takePreciseCoverage');
+    const stage = result.find(script => script.url.endsWith('/stage.js'));
+    const calls = stage?.functions.find(entry => entry.functionName === 'setSpotlight')?.ranges[0].count;
+    if (calls !== 1) throw new Error(`expected one setSpotlight call, got ${calls}`);
+  } finally {
+    await page.send('Profiler.stopPreciseCoverage');
+    await page.send('Profiler.disable');
+  }
 }
 
 try {
