@@ -13,7 +13,6 @@ final class FittedVideoView: UIView, RTCVideoViewDelegate {
         videoView.videoContentMode = .scaleAspectFit
         videoView.backgroundColor = .black
         videoView.delegate = self
-        videoView.accessibilityIdentifier = "share-video"
         addSubview(videoView)
     }
 
@@ -87,6 +86,10 @@ final class NativeResolutionVideoView: UIView, RTCVideoViewDelegate {
         videoView.videoContentMode = .scaleAspectFit
         videoView.backgroundColor = .black
         videoView.delegate = self
+        videoView.isAccessibilityElement = true
+        videoView.accessibilityLabel = "Shared screen"
+        videoView.accessibilityHint = "Pinch to zoom, double-tap to zoom in or back to fit"
+        videoView.accessibilityTraits = [.allowsDirectInteraction]
         videoView.accessibilityIdentifier = "share-video"
         addSubview(videoView)
     }
@@ -134,10 +137,6 @@ struct ZoomableVideoSurface: UIViewRepresentable {
         content.onVideoSizeChange = { [weak scrollView] size in
             scrollView?.setContentAspectSize(size)
         }
-        scrollView.isAccessibilityElement = true
-        scrollView.accessibilityLabel = "Shared screen"
-        scrollView.accessibilityHint = "Pinch to zoom, double-tap to zoom in or back to fit"
-        scrollView.accessibilityTraits = [.allowsDirectInteraction]
         scrollView.accessibilityIdentifier = "share-zoom"
         context.coordinator.content = content
         return scrollView

@@ -158,7 +158,7 @@ jobs:
     needs: screen-tour-changes
     if: needs.screen-tour-changes.outputs.touches-ios == 'true'
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -245,6 +245,7 @@ jobs:
             -derivedDataPath ShareTourBuild \
             -parallel-testing-enabled NO \
             -only-testing:MutterUITests/ShareFitTests \
+            -only-testing:MutterUITests/ShareTourTests \
             -resultBundlePath ShareTour.xcresult \
             CODE_SIGNING_ALLOWED=NO
       - name: Export screenshots
@@ -266,8 +267,8 @@ jobs:
             }
           NODE
           screenshot_count=$(find share-tour -name '[0-9][0-9]-*.png' | wc -l)
-          if [ "$screenshot_count" -lt 2 ]; then
-            echo "Expected at least 2 numbered screenshots from the tour, found $screenshot_count"
+          if [ "$screenshot_count" -lt 11 ]; then
+            echo "Expected at least 11 numbered screenshots from the tour, found $screenshot_count"
             exit 1
           fi
           test -s share-tour.mp4
