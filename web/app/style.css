@@ -976,6 +976,17 @@ input[type=range] {
   gap: 6px;
 }
 
+@media (min-width: 880px) {
+  body[data-tab="voice"] #voicePanel {
+    gap: 2px;
+    padding-block: 8px;
+  }
+
+  body[data-tab="voice"] #voicePanel :is(.meter, .talk, .vp-actions, .talkers) {
+    display: none;
+  }
+}
+
 .vp-top {
   display: flex;
   align-items: center;
@@ -3674,6 +3685,10 @@ body[data-members="off"] #members {
   .room-bar {
     flex-wrap: wrap;
     gap: 10px;
+  }
+
+  .room-key {
+    display: none;
   }
 
   .room-talk {

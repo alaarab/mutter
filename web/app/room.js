@@ -27,6 +27,8 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
   const grid = el('div', { className: 'room-grid' });
   const hint = el('p', { className: 'room-hint', hidden: true });
   const talk = el('button', { type: 'button', className: 'room-talk', textContent: 'Hold to talk' });
+  const keyHint = el('span', { className: 'room-key' });
+  talk.append(keyHint);
   const mute = barButton('mic', 'Mute');
   const deafen = barButton('headphones', 'Deafen');
   const camera = barButton('video', 'Camera');
@@ -188,5 +190,5 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     screen.dataset.tip = share.sharing ? 'Stop sharing' : 'Share screen';
   }
 
-  return { render };
+  return { render, keyHint };
 }
