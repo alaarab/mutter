@@ -248,6 +248,9 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const focusedKey = spotlightKey ?? (gridKeys.length === 1 ? gridKeys[0] : null);
     const nextPhoneTile = !wide.matches && share.watches.has(focusedKey) ? focusedKey : null;
     if (phoneTile !== nextPhoneTile) {
+      for (const tile of tiles.values()) {
+        if (tile.bar.contains(document.activeElement)) tile.focusedAction = document.activeElement;
+      }
       closeMenus();
       delete document.body.dataset.viewerChrome;
       viewerControls.replaceChildren();
@@ -264,6 +267,8 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     } else if (!screens.isConnected) {
       stage.prepend(screens);
     }
+    screens.dataset.count = String(gridKeys.length);
+    screens.classList.toggle('spotlight', !!spotlightKey);
     gridKeys.forEach((key, index) => {
       const tile = tiles.get(key) ?? createTile(key);
       if (tile.element.parentNode !== screens) {
@@ -285,8 +290,6 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     for (const key of share.watches.keys()) {
       renderWatchTile(tiles.get(key), share.watches.get(key), gridKeys.length);
     }
-    screens.dataset.count = String(gridKeys.length);
-    screens.classList.toggle('spotlight', !!spotlightKey);
     if (offers.length) {
       renderOffers(offers).scrollTop = offersScrollTop;
     }
@@ -329,7 +332,8 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   }
 
   function replaceBar(tile, bar) {
-    const focused = tile.bar.contains(document.activeElement) ? document.activeElement : null;
+    const focused = tile.focusedAction ?? (tile.bar.contains(document.activeElement) ? document.activeElement : null);
+    tile.focusedAction = null;
     if (tile.menuHost === viewerControls) {
       tile.bar.remove();
       viewerControls.replaceChildren(bar);
@@ -343,14 +347,16 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
       placeMenu(tile.menuHost);
     }
     if (focused) {
-      const buttons = [...bar.querySelectorAll('button')];
+      const buttons = [...bar.querySelectorAll('button')].filter((button) => button.getClientRects().length);
       const read = (button, attribute) => attribute.split('.').reduce((value, part) => value?.[part], button);
       const sameText = (attribute) => (button) => !!read(focused, attribute) && read(button, attribute) === read(focused, attribute);
       const match =
         buttons.find(sameText('dataset.action')) ??
         buttons.find((button) => !!focused.getAttribute('aria-label') && button.getAttribute('aria-label') === focused.getAttribute('aria-label')) ??
         buttons.find(sameText('title')) ??
-        buttons.find(sameText('textContent'));
+        buttons.find(sameText('textContent')) ??
+        buttons.find((button) => button.classList.contains('more')) ??
+        buttons.find((button) => button.title === 'Full screen');
       if (match) {
         match.focus();
       } else {
