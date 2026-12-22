@@ -30,13 +30,17 @@ def marketing_version():
 def development_team(requested_team):
     if requested_team:
         return requested_team
+    if RELEASE_CREDENTIALS.exists():
+        saved_team = json.loads(RELEASE_CREDENTIALS.read_text()).get("team")
+        if saved_team:
+            return saved_team
     local_settings = ROOT / "Local.xcconfig"
     if local_settings.exists():
         for line in local_settings.read_text().splitlines():
             match = re.match(r"^\s*DEVELOPMENT_TEAM\s*=\s*(\S+)\s*$", line.split("//", 1)[0])
             if match:
                 return match.group(1)
-    raise ValueError("Set DEVELOPMENT_TEAM in Local.xcconfig or pass --team.")
+    raise ValueError("Set DEVELOPMENT_TEAM in Local.xcconfig, team in ~/.config/ios-release.json, or pass --team.")
 
 
 def app_store_connect_authentication():
@@ -53,8 +57,7 @@ def app_store_connect_authentication():
     ]
 
 
-def deploy_config():
-    config_path = ROOT / "Local.deploy.json"
+def deploy_config(config_path):
     return json.loads(config_path.read_text()) if config_path.exists() else {}
 
 
@@ -78,6 +81,7 @@ def main():
     parser.add_argument("--team", help="Apple team ID; defaults to DEVELOPMENT_TEAM in Local.xcconfig")
     parser.add_argument("--output", type=Path, default=DEFAULT_ARCHIVES)
     parser.add_argument("--upload", action="store_true", help="Upload to App Store Connect for TestFlight")
+    parser.add_argument("--deploy-config", type=Path, default=ROOT / "Local.deploy.json", help="Signing keychain settings; defaults to Local.deploy.json")
     args = parser.parse_args()
     if args.build_number < 1:
         parser.error("The build number must be positive.")
@@ -108,7 +112,7 @@ def main():
         "uploadSymbols": True,
     }))
 
-    with signing_keychain(deploy_config(), ROOT) as signing_settings:
+    with signing_keychain(deploy_config(args.deploy_config.expanduser()), ROOT) as signing_settings:
         run(
             "xcodebuild", "-project", "Mutter.xcodeproj", "-scheme", "Mutter", "-configuration", "Release",
             "archive", "-destination", "generic/platform=iOS", "-archivePath", str(archive),
