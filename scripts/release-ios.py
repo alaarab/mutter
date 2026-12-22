@@ -117,7 +117,7 @@ def main():
             "xcodebuild", "-project", "Mutter.xcodeproj", "-scheme", "Mutter", "-configuration", "Release",
             "archive", "-destination", "generic/platform=iOS", "-archivePath", str(archive),
             "-allowProvisioningUpdates", "-skipPackagePluginValidation",
-            *build_settings, *signing_settings,
+            *authentication, *build_settings, *signing_settings,
         )
         remove_opus_stub(archive)
         run(
