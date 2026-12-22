@@ -47,7 +47,10 @@ struct ImageViewerScreen: View {
                 if isZoomedIn {
                     HStack {
                         Spacer()
-                        Button { resetRequest += 1 } label: {
+                        Button {
+                            resetRequest += 1
+                            isZoomedIn = false
+                        } label: {
                             Label("Reset zoom", systemImage: "arrow.down.right.and.arrow.up.left")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
@@ -120,15 +123,12 @@ private struct ZoomableImage: UIViewRepresentable {
     final class Coordinator {
         var handledResetRequest: Int
         var onZoomChange: ((Bool) -> Void)?
-        private var reportedZoomedIn = false
 
         init(handledResetRequest: Int) {
             self.handledResetRequest = handledResetRequest
         }
 
         func report(zoomedIn: Bool) {
-            guard zoomedIn != reportedZoomedIn else { return }
-            reportedZoomedIn = zoomedIn
             onZoomChange?(zoomedIn)
         }
     }

@@ -59,7 +59,8 @@ final class ZoomingScrollView: UIScrollView, UIScrollViewDelegate {
             self.setZoomScale(self.minimumZoomScale, animated: false)
             self.centerContent()
         } completion: { _ in
-            self.reportZoom()
+            self.reportedZoom = self.zoomScale
+            self.onZoomChange?(self.zoomScale)
         }
     }
 
