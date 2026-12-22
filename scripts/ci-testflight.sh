@@ -1,6 +1,13 @@
 #!/bin/bash
 set -euo pipefail
 
+runner_user="$(id -un)"
+runner_home="$(dscl . -read "/Users/$runner_user" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+if [ -z "$runner_home" ]; then
+  runner_home="$(eval echo "~$runner_user")"
+fi
+export HOME="$runner_home"
+
 archives="$HOME/Library/Developer/Xcode/Archives/mutter"
 highest_archived_build=0
 if [ -d "$archives" ]; then
