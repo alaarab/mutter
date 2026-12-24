@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
+import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
@@ -105,6 +106,8 @@ class AppStore(private val context: Context) {
     @Synchronized
     fun saveServer(value: Server) {
         require(value.host.isNotBlank() && value.port in 1..65535 && value.username.isNotBlank())
+        // Joining a saved server changes nothing, and must work when storage is full.
+        if (value in servers.value) return
         persist(nextServers = servers.value.filterNot { it.id == value.id } + value)
     }
 
@@ -174,10 +177,20 @@ class AppStore(private val context: Context) {
         }
     }
 
+    private fun encrypted(bytes: ByteArray): ByteArray =
+        try {
+            retryingKeystore {
+                val cipher =
+                    Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
+                cipher.iv + cipher.doFinal(bytes)
+            }
+        } catch (error: Exception) {
+            // To whoever is saving, this is the same as a full disk.
+            throw IOException("This device could not encrypt the change.", error)
+        }
+
     private fun write(name: String, bytes: ByteArray) {
-        val cipher =
-            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
-        val encrypted = cipher.iv + cipher.doFinal(bytes)
+        val encrypted = encrypted(bytes)
         val file = AtomicFile(File(context.filesDir, "$name.enc"))
         val output = file.startWrite()
         try {

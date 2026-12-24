@@ -624,7 +624,11 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 state.value.server?.let { server ->
                     store.servers.value
                         .find { it.id == server.id }
-                        ?.let { store.saveServer(it.copy(lastUsed = System.currentTimeMillis())) }
+                        ?.let {
+                            bestEffort {
+                                store.saveServer(it.copy(lastUsed = System.currentTimeMillis()))
+                            }
+                        }
                 }
                 if (f.text(3).isNotBlank())
                     addMessage(
