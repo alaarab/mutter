@@ -123,9 +123,6 @@ export class MessageList {
     const continues = continuesGroup(message, previous);
     const row = el('div', { className: `row${continues ? ' cont' : ''}${message.own ? ' own' : ''}${message.failed ? ' failed' : ''}` });
     row.dataset.id = message.id;
-    if (message.senderSession !== undefined) {
-      row.dataset.session = message.senderSession;
-    }
     const gutter = el('div', { className: 'gutter' });
     const body = el('div', { className: 'body' });
     if (continues) {

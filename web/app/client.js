@@ -589,12 +589,6 @@ export class MumbleClient extends EventTarget {
         Object.assign(this.serverInfo, message);
         this.#emit('server');
         break;
-      case MessageType.codecVersion:
-        this.serverInfo.opus = message.opus;
-        break;
-      case MessageType.permissionQuery:
-        this.#onPermissionQuery(message);
-        break;
       case MessageType.textMessage:
         this.#onTextMessage(message);
         break;
@@ -693,11 +687,7 @@ export class MumbleClient extends EventTarget {
     this.#reconnectAttempt = 0;
     this.#usernameInUseRetries = 0;
     this.#usernameOverride = null;
-    Object.assign(this.serverInfo, {
-      welcomeText: message.welcomeText,
-      maxBandwidth: message.maxBandwidth,
-      permissions: message.permissions,
-    });
+    this.serverInfo.welcomeText = message.welcomeText;
     this.#setState('connected');
     this.#startTimers();
     if (message.welcomeText) {
@@ -705,14 +695,6 @@ export class MumbleClient extends EventTarget {
     }
     this.#emit('users');
     this.#emit('channels');
-  }
-
-  #onPermissionQuery(message) {
-    const channel = this.channels.get(message.channelId);
-    if (channel) {
-      channel.permissions = message.permissions;
-      this.#emit('channels');
-    }
   }
 
   #onTextMessage(message) {

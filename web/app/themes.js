@@ -26,7 +26,7 @@ export function applyTheme(name, appearance = currentAppearance) {
   root.dataset.light = mode === 'light' ? 'on' : 'off';
   root.style.colorScheme = mode;
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', colors.bg);
-  window.dispatchEvent(new CustomEvent('mutter-theme-change', { detail: { theme: currentTheme, appearance: mode } }));
+  window.dispatchEvent(new Event('mutter-theme-change'));
 }
 
 systemAppearance.addEventListener('change', () => {

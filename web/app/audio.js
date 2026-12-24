@@ -86,8 +86,7 @@ export class AudioEngine extends EventTarget {
   running = false;
   captureError = null;
   neural = undefined;
-  vadProb = NO_VAD;
-  stats = { packetsOut: 0, packetsIn: 0, samplesOut: 0, concealed: 0, underruns: 0, captureStalls: 0, jitterMs: null };
+  stats = { packetsIn: 0, samplesOut: 0, concealed: 0, underruns: 0, captureStalls: 0, jitterMs: null };
 
   #context = null;
   #mixer = null;
@@ -460,7 +459,6 @@ export class AudioEngine extends EventTarget {
     chunk.copyTo(bytes);
     const isTerminator = this.#pendingTerminators.shift() ?? false;
     this.client.sendAudio(bytes, FRAMES_PER_PACKET, isTerminator);
-    this.stats.packetsOut++;
     if (isTerminator) {
       this.#setTransmitting(false);
     }
@@ -576,7 +574,6 @@ export class AudioEngine extends EventTarget {
     if (!this.running) {
       return;
     }
-    this.vadProb = vad;
     this.#noteCaptureStall();
     const db = rmsDb(samples, this.settings.inputGain);
     this.inputLevelDb = db;

@@ -978,7 +978,7 @@ export class ScreenShare extends EventTarget {
       if (fresh) {
         this.unwatchCamera(sender, false);
       }
-      this.#emit('cameras', { sender, fresh });
+      this.#emit('cameras', { sender });
       return;
     }
     const fresh = !this.available.has(sender);
@@ -996,12 +996,12 @@ export class ScreenShare extends EventTarget {
     if (this.cameras.get(sender)?.id === message.id) {
       this.cameras.delete(sender);
       this.unwatchCamera(sender, false);
-      this.#emit('cameras', { sender, ended: true });
+      this.#emit('cameras', { sender });
       return;
     }
     if (this.available.get(sender)?.id === message.id) {
       this.available.delete(sender);
-      this.#emit('available', { sender, ended: true });
+      this.#emit('available', { sender });
     }
     if (this.watches.get(sender)?.id === message.id) {
       this.#dropViewer(sender);
@@ -1108,14 +1108,14 @@ export class ScreenShare extends EventTarget {
     for (const sender of [...this.available.keys()]) {
       if (!this.#isChannelMember(sender)) {
         this.available.delete(sender);
-        this.#emit('available', { sender, ended: true });
+        this.#emit('available', { sender });
       }
     }
     for (const sender of [...this.cameras.keys()]) {
       if (!this.#isChannelMember(sender)) {
         this.cameras.delete(sender);
         this.unwatchCamera(sender, false);
-        this.#emit('cameras', { sender, ended: true });
+        this.#emit('cameras', { sender });
       }
     }
   }
