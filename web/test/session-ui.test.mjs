@@ -30,6 +30,32 @@ test('voice is encoded within the bandwidth the server allows', { timeout: 60_00
   assert.deepEqual(page.errors(), []);
 });
 
+test('voice goes on when the encoder fails during a call', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha', {
+    initScript: `
+      const Encoder = AudioEncoder;
+      window.AudioEncoder = class extends Encoder {
+        constructor(init) {
+          super(init);
+          window.failEncoder = () => { this.close(); init.error(new DOMException('Encoding error', 'EncodingError')); };
+        }
+      };
+    `,
+  });
+  await page.waitFor('mutter.audio.isTransmitting', { label: 'the test tone is sent' });
+  await page.eval(`{
+    window.failEncoder();
+    window.packetsAfter = 0;
+    const { client } = mutter;
+    const send = client.sendAudio;
+    client.sendAudio = function (...args) { window.packetsAfter++; return send.apply(this, args); };
+  }`);
+  await page.waitFor('window.packetsAfter > 20', { timeout: 5000, label: 'voice after the failure' });
+  assert.deepEqual(page.errors(), []);
+});
+
 test('names, statuses and the server menu do what they show', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

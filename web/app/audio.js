@@ -19,6 +19,7 @@ const CAPTURE_STALL_MS = 150;
 const STALL_LOG_INTERVAL_MS = 2000;
 const DEVICE_LIST_TIMEOUT_MS = 2000;
 const OUTPUT_RETRY_MS = 500;
+const ENCODER_RETRY_MS = 500;
 const BLOCKED_START_MS = 500;
 export const MICROPHONE_BLOCKED = 'Microphone blocked';
 const MAX_CONCEALED_PACKETS = 3;
@@ -458,11 +459,23 @@ export class AudioEngine extends EventTarget {
   }
 
   #createEncoder() {
-    this.#encoder = new AudioEncoder({
+    const encoder = new AudioEncoder({
       output: (chunk) => this.#onEncodedChunk(chunk),
-      error: (error) => this.#diag(`encoder error: ${error.message}`),
+      error: (error) => {
+        this.#diag(`encoder error: ${error.message}`);
+        this.#pendingTerminators = [];
+        if (!this.#gateOpen) {
+          this.#setTransmitting(false);
+        }
+        setTimeout(() => {
+          if (this.#encoder === encoder) {
+            this.#createEncoder();
+          }
+        }, ENCODER_RETRY_MS);
+      },
     });
-    this.#encoder.configure(this.#encoderConfig());
+    encoder.configure(this.#encoderConfig());
+    this.#encoder = encoder;
   }
 
   #encoderConfig() {
