@@ -1,8 +1,6 @@
 import { ICON } from './icons.js';
 import { el, avatar, colorFor, clickWithoutBubbling } from './ui.js';
-import { presence } from './tree.js';
-
-const STATUS_CLASSES = ['speaking', 'deaf', 'muted', 'live', 'online'];
+import { presence, STATUS_CLASSES } from './tree.js';
 
 function statusGlyph(statusClass) {
   switch (statusClass) {
