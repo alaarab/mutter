@@ -136,3 +136,38 @@ test('a delayed ended event from an old capture cannot stop its replacement', as
   assert.equal(share.sharing.stream, current);
   assert.equal(current.track.readyState, 'live');
 });
+
+test('an announced size that is not a number is dropped', async t => {
+  const { client, share } = setup(t);
+  // Turning this into text throws, which left everyone in the channel without a list of screens.
+  const unprintable = { toString: 1, valueOf: 1 };
+  for (const data of await encodeSignal({ t: 'announce', id: 'screen', title: 'Screen', w: unprintable, h: 1080 }, 1)) {
+    client.dispatchEvent(new CustomEvent('plugin', { detail: { sender: 2, dataId: DATA_ID, data } }));
+  }
+  await sleep(100);
+  const { w, h } = share.available.get(2);
+  assert.deepEqual([w, h], [0, 1080]);
+});
+
+test('the bitrate shown while sharing never compares two viewers', async t => {
+  const { share } = setup(t);
+  const poll = setInterval.mock.calls.at(-1).arguments[0];
+  await share.start({ stream: capture() });
+  const viewer = bytesSent => ({
+    connectionState: 'connected', bytesSent,
+    async getStats() { return new Map([['rtp', { type: 'outbound-rtp', kind: 'video', bytesSent: this.bytesSent }]]); },
+    close() {},
+  });
+  const [first, second] = [viewer(50_000_000), viewer(1_000_000)];
+  share.sharing.peers.set(2, first).set(3, second);
+  const bitrates = [];
+  for (const change of [() => {}, () => { first.bytesSent += 100_000; }, () => share.sharing.peers.delete(2), () => { second.bytesSent += 100_000; }]) {
+    change();
+    await sleep(50);
+    poll();
+    await sleep(10);
+    bitrates.push(share.sharing.stats.kbps);
+  }
+  assert.ok(bitrates[1] > 0 && bitrates[3] > 0, bitrates.join());
+  assert.equal(bitrates[2], 0, 'the first sample of another viewer has nothing to compare with');
+});

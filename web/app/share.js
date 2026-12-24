@@ -993,8 +993,8 @@ export class ScreenShare extends EventTarget {
     this.available.set(sender, {
       id: message.id,
       title: typeof message.title === 'string' ? message.title.slice(0, 512) : 'Screen',
-      w: message.w,
-      h: message.h,
+      w: Number.isFinite(message.w) ? message.w : 0,
+      h: Number.isFinite(message.h) ? message.h : 0,
       audio: !!message.audio,
     });
     this.#emit('available', { sender, fresh });
@@ -1146,6 +1146,9 @@ export class ScreenShare extends EventTarget {
         this.#emit('stats');
       }
       return;
+    }
+    if (this.#ownSample.connection !== connection) {
+      this.#ownSample = { ...this.#ownSample, connection, bytes: 0, at: 0 };
     }
     try {
       const report = await connection.getStats();
