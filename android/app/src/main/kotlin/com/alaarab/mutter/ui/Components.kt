@@ -118,11 +118,7 @@ fun Avatar(name: String, talking: Boolean = false, size: Int = 42, rounded: Bool
                 .fold(5381u) { hash, byte -> hash * 33u + byte.toUByte().toUInt() }
                 .rem(6u)
         }
-    val initials =
-        remember(name) {
-            val words = name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-            words.take(2).joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
-        }
+    val letters = remember(name) { initials(name) }
     val shape = if (rounded) MaterialTheme.shapes.small else CircleShape
     val ring by
         animateColorAsState(
@@ -135,7 +131,7 @@ fun Avatar(name: String, talking: Boolean = false, size: Int = 42, rounded: Bool
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            initials,
+            letters,
             color = p["onAvatar"],
             fontWeight = FontWeight.Bold,
             fontSize = (size * .4).sp,
