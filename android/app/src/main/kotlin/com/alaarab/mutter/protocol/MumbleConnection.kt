@@ -372,7 +372,9 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         when (certificateDecision(fingerprint, trustedByAuthority, knownFingerprints)) {
             CertificateDecision.Pinned,
             CertificateDecision.TrustedByAuthority ->
-                if (fingerprint != server.fingerprint) store.trustFingerprint(server, fingerprint)
+                // Trusted with or without this note, so full storage must not end the call.
+                if (fingerprint != server.fingerprint)
+                    bestEffort { store.trustFingerprint(server, fingerprint) }
             CertificateDecision.FirstContact,
             CertificateDecision.Changed -> {
                 link.close()
