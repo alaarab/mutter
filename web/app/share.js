@@ -7,6 +7,7 @@ const VIEWER_CONNECT_TIMEOUT_MS = 25_000;
 const STATS_INTERVAL_MS = 1000;
 const MAX_BITRATE = 6_000_000;
 const CAMERA_MAX_BITRATE = 900_000;
+const SCREEN_SIZE = { width: { max: 1920 }, height: { max: 1080 } };
 const CAMERA_VIDEO = { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 } };
 const CODEC_ORDER = ['video/H264', 'video/VP9', 'video/AV1', 'video/VP8'];
 const BUCKET = { burst: 12, rate: 3 };
@@ -86,6 +87,12 @@ export async function probeIce(settings) {
     clearTimeout(timer);
     connection.close();
   }
+}
+
+// Constraints replace the earlier ones, so the size limit goes in every time.
+// Motion is worth 60 fps where the source has it.
+function screenConstraints(contentHint) {
+  return { ...SCREEN_SIZE, frameRate: { ideal: contentHint === 'motion' ? 60 : 30, max: 60 } };
 }
 
 function prettyTitle(label) {
@@ -253,7 +260,7 @@ export class ScreenShare extends EventTarget {
     const generation = this.#screenGeneration;
     if (!stream) {
       stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 60 }, width: { max: 1920 }, height: { max: 1080 } },
+        video: screenConstraints('detail'),
         audio: {
           echoCancellation: false, noiseSuppression: false, autoGainControl: false,
           // Electron uses process-excluding loopback for this constraint on Windows.
@@ -272,7 +279,7 @@ export class ScreenShare extends EventTarget {
     }
     track.contentHint = contentHint;
     if (contentHint === 'motion') {
-      track.applyConstraints?.({ frameRate: { ideal: 60, max: 60 } }).catch(() => {});
+      track.applyConstraints?.(screenConstraints(contentHint)).catch(() => {});
     }
     const trackSettings = track.getSettings();
     this.sharing = {
@@ -511,8 +518,7 @@ export class ScreenShare extends EventTarget {
     share.contentHint = hint;
     const track = share.stream.getVideoTracks()[0];
     track.contentHint = hint;
-    // Capture asks for 30 fps; motion is worth 60 where the source has it.
-    track.applyConstraints?.({ frameRate: { ideal: hint === 'motion' ? 60 : 30, max: 60 } }).catch(() => {});
+    track.applyConstraints?.(screenConstraints(hint)).catch(() => {});
     for (const peer of share.peers.values()) {
       for (const transceiver of peer.getTransceivers()) {
         if (transceiver.sender.track?.kind === 'video') {

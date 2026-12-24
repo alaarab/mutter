@@ -171,3 +171,16 @@ test('the bitrate shown while sharing never compares two viewers', async t => {
   assert.ok(bitrates[1] > 0 && bitrates[3] > 0, bitrates.join());
   assert.equal(bitrates[2], 0, 'the first sample of another viewer has nothing to compare with');
 });
+
+test('changing between text and motion keeps the 1080p limit', async t => {
+  const stream = capture();
+  const applied = [];
+  stream.track.applyConstraints = async constraints => { applied.push(constraints); };
+  let requested;
+  const { share } = setup(t, async ({ video }) => { requested = video; return stream; });
+  await share.start();
+  share.setContentHint('motion');
+  share.setContentHint('detail');
+  assert.deepEqual([requested, ...applied].map(({ width, height, frameRate }) => [width?.max, height?.max, frameRate.ideal]),
+    [[1920, 1080, 30], [1920, 1080, 60], [1920, 1080, 30]]);
+});
