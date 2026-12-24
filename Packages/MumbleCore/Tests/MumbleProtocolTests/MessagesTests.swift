@@ -121,6 +121,17 @@ final class MessagesTests: XCTestCase {
         }
     }
 
+    func testAPingThatIsNoSensibleNumberIsNotShown() throws {
+        for (sent, shown) in [(Float(42.9), 42), (.infinity, nil), (.nan, nil), (1e30, nil), (-1, nil), (0, nil)] as [(Float, Int?)] {
+            var writer = ProtobufWriter()
+            writer.float(8, sent)
+            writer.float(10, sent)
+            let stats = try UserStatsMessage(payload: writer.data)
+            XCTAssertEqual(stats.udpPingMilliseconds, shown, "\(sent)")
+            XCTAssertEqual(stats.tcpPingMilliseconds, shown, "\(sent)")
+        }
+    }
+
     func testUserStatsAddress() throws {
         var writer = ProtobufWriter()
         writer.bytes(14, Data([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 10, 0, 0, 1]))

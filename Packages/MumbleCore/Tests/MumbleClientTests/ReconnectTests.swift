@@ -51,4 +51,64 @@ final class ReconnectTests: XCTestCase {
         }
         XCTAssertEqual(triesAfterLeaving, 0)
     }
+
+    private func frame(_ type: MessageType, _ write: (inout ProtobufWriter) -> Void) -> ControlConnection.Event {
+        var writer = ProtobufWriter()
+        write(&writer)
+        return .frame(ControlFrame(type: type.rawValue, payload: writer.data))
+    }
+
+    private func channel(_ id: UInt32, _ name: String) -> ControlConnection.Event {
+        frame(.channelState) { $0.uint32(1, id); $0.string(3, name) }
+    }
+
+    private func me(in channel: UInt32) -> ControlConnection.Event {
+        frame(.userState) { $0.uint32(1, 1); $0.string(3, "Me"); $0.uint32(5, channel) }
+    }
+
+    /// The server lets us in, and puts us in its default channel.
+    private var signIn: [ControlConnection.Event] {
+        [channel(0, "Root"), channel(4, "Private"), me(in: 0), frame(.serverSync) { $0.uint32(1, 1) }]
+    }
+
+    func testDroppingAgainBeforeTheReturnIsConfirmedStillLeadsBack() async {
+        let client = MumbleClient()
+        let (signIn, inPrivate, inRoot) = (signIn, me(in: 4), me(in: 0))
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
+        let lost = await inOneGo(client) {
+            var lost: [String?] = []
+            (signIn + [inPrivate]).forEach(client.handleControl)
+            for _ in 0..<2 {
+                client.handleControl(.closed)
+                client.networkReturned()
+                signIn.forEach(client.handleControl)
+                lost.append(client.lostChannel?.name)
+            }
+            client.handleControl(inPrivate)
+            lost.append(client.lostChannel?.name)
+            client.handleControl(inRoot)
+            client.handleControl(.closed)
+            lost.append(client.lostChannel?.name)
+            return lost
+        }
+        XCTAssertEqual(lost, ["Private", "Private", nil, "Root"])
+        client.disconnect()
+    }
+
+    func testAShoutKeepsToItsChannelAndNotToItsNumber() async {
+        let client = MumbleClient()
+        let removal = frame(.channelRemove) { $0.uint32(1, 4) }
+        let (signIn, another) = (signIn, channel(4, "Everyone"))
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
+        await inOneGo(client) { signIn.forEach(client.handleControl) }
+        client.setVoiceTarget(VoiceTargetID(1), channel: 4, named: "Private", links: false, children: false)
+        let reached = await inOneGo(client) {
+            [removal, another].reduce(into: [client.registeredTargets[VoiceTargetID(1)]?.channelId]) { reached, event in
+                client.handleControl(event)
+                reached.append(client.registeredTargets[VoiceTargetID(1)]?.channelId)
+            }
+        }
+        XCTAssertEqual(reached, [4, nil, nil])
+        client.disconnect()
+    }
 }

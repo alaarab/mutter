@@ -96,7 +96,7 @@ struct VoiceBar: View {
                         ForEach(TransmitMode.allCases) { mode in Label(mode.title, systemImage: mode.symbol).tag(mode) }
                     }
                     Button { showTargets = true } label: {
-                        Label(model.whisperTarget == nil ? "Whisper or shout…" : "Whisper target: \(model.whisperTarget!.title(in: session))", systemImage: "person.wave.2")
+                        Label(model.whisperTarget == nil ? "Whisper or shout…" : "Whisper target: \(model.whisperTarget!.title)", systemImage: "person.wave.2")
                     }
                     if model.whisperTarget != nil && model.settings.transmitMode != .pushToTalk {
                         Toggle(isOn: Binding(get: { model.isWhisperMode }, set: { model.isWhisperMode = $0 })) {
@@ -136,7 +136,7 @@ struct VoiceBar: View {
                 if model.whisperTarget != nil && !model.isWhisperMode { WhisperHoldButton() }
             }
             if model.isWhisperingNow, let target = model.whisperTarget {
-                Label("Whispering to \(target.title(in: session))", systemImage: "person.wave.2.fill")
+                Label("Whispering to \(target.title)", systemImage: "person.wave.2.fill")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(Theme.whisper)
             }

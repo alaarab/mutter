@@ -162,6 +162,7 @@ final class AppModel {
         activeServer = target
         collapsedChannels[target.id] = collapsedChannels[target.id] ?? []
         isSessionMinimized = false
+        endShares()
         client.connect(to: target.endpoint, options: options)
     }
 
@@ -211,6 +212,8 @@ final class AppModel {
             requestNotificationPermission()
             whisperTarget?.register(with: client)
             startPresence()
+        case .connecting, .reconnecting:
+            endShares()
         case .disconnected:
             audio.stop()
             screenSharer.shutDown()
@@ -220,6 +223,12 @@ final class AppModel {
         default:
             break
         }
+    }
+
+    /// The next connection may be another server, and has other people behind the same numbers.
+    private func endShares() {
+        screenSharer.stop()
+        screenShare.reset()
     }
 
     func requestDirectMessage(to recipient: User) {

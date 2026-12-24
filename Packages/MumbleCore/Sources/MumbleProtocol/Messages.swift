@@ -781,6 +781,15 @@ public struct UserStatsMessage: DecodableControlMessage, Hashable, Sendable {
     public var strongCertificate: Bool?
     public var opus: Bool?
 
+    public var udpPingMilliseconds: Int? { Self.milliseconds(udpPingAvg) }
+    public var tcpPingMilliseconds: Int? { Self.milliseconds(tcpPingAvg) }
+
+    /// The other person's client picks this number, so it can be infinite or far too large for an Int.
+    private static func milliseconds(_ ping: Float?) -> Int? {
+        guard let ping, ping > 0, ping < 1_000_000 else { return nil }
+        return Int(ping)
+    }
+
     public init(session: UInt32, statsOnly: Bool = false) {
         self.session = session
         self.statsOnly = statsOnly

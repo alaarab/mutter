@@ -5,7 +5,9 @@ import MumbleClient
 struct WhisperTarget: Hashable {
     /// By name, which is theirs alone on a server. Session numbers pass to other people.
     var people: Set<String> = []
+    /// With its name, because its number passes to another channel once it is gone.
     var channelID: UInt32?
+    var channelName = ""
     var includeChildren = false
     var includeLinks = false
 
@@ -13,15 +15,15 @@ struct WhisperTarget: Hashable {
 
     @MainActor func register(with client: MumbleClient) {
         if let channelID {
-            client.setVoiceTarget(VoiceTargetID(1), entries: [VoiceTargetEntry(channelId: channelID, links: includeLinks, children: includeChildren)])
+            client.setVoiceTarget(VoiceTargetID(1), channel: channelID, named: channelName, links: includeLinks, children: includeChildren)
         } else {
             client.setVoiceTarget(VoiceTargetID(1), people: people)
         }
     }
 
-    @MainActor func title(in session: ServerSession) -> String {
-        if let channelID {
-            let name = session.channels[channelID]?.name ?? "channel"
+    var title: String {
+        if channelID != nil {
+            let name = channelName.isEmpty ? "Root" : channelName
             return includeChildren ? "#\(name) + subs" : "#\(name)"
         }
         let names = people.sorted()
@@ -84,13 +86,16 @@ struct VoiceTargetsSheet: View {
                             session.path(to: left.id).map(\.name).joined(separator: "/") < session.path(to: right.id).map(\.name).joined(separator: "/")
                         }
                         ForEach(channels) { channel in
-                            Button { draft.channelID = channel.id } label: {
+                            Button {
+                                draft.channelID = channel.id
+                                draft.channelName = channel.name
+                            } label: {
                                 HStack {
                                     Text(session.path(to: channel.id).map { $0.name.isEmpty ? "Root" : $0.name }.joined(separator: " › "))
                                         .foregroundStyle(Theme.ink)
                                         .lineLimit(1)
                                     Spacer()
-                                    if draft.channelID == channel.id {
+                                    if draft.channelID == channel.id && draft.channelName == channel.name {
                                         Image(systemName: "checkmark").foregroundStyle(Theme.accent)
                                     }
                                 }
