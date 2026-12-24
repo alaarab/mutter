@@ -81,7 +81,9 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     usernameInUseRetries = 0
                     usernameOverride = null
                 }
-                note(error.message ?: "Connection closed")
+                // A server that just hangs up gives an EOFException, which has no message.
+                val reason = error.message ?: "The connection was closed."
+                note(reason)
                 val usernameInUse = error is Rejected && error.type == REJECT_USERNAME_IN_USE
                 if (usernameInUse && synced) {
                     usernameInUseRetries++
@@ -94,7 +96,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                         error is UntrustedCertificate ||
                         (error is Rejected && !usernameInUse)
                 ) {
-                    stopAfterFailure(link, error.message)
+                    stopAfterFailure(link, reason)
                     return@coroutineScope
                 }
             } catch (exhausted: OutOfMemoryError) {
@@ -118,7 +120,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         }
     }
 
-    private fun stopAfterFailure(link: Link, message: String?) {
+    private fun stopAfterFailure(link: Link, message: String) {
         synchronized(stateLock) {
             if (active !== link) return
             link.close()
@@ -388,7 +390,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 }
                 val accepted =
                     try {
-                        withTimeout(120000) { answer.await() }
+                        withTimeoutOrNull(120000) { answer.await() } ?: false
                     } finally {
                         if (trust === answer) trust = null
                     }
@@ -579,8 +581,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     mutableState.update {
                         it.copy(ping = (monotonicMillis() - f.long(1) / 1000).coerceIn(0, 60000))
                     }
-            4 ->
-                throw Rejected(f.int(1), f.text(2, "The server rejected the connection").take(2000))
+            4 -> throw Rejected(f.int(1), rejectionText(f.int(1), f.text(2)).take(2000))
             5 -> {
                 val session = f.int(1)
                 val freshRoster = link.roster
@@ -650,7 +651,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             8 -> {
                 if (link.synced && f.int(1) == state.value.me)
                     throw UntrustedCertificate(
-                        f.text(3, "You were removed from the server").take(2000)
+                        f.text(3).ifBlank { "You were removed from the server." }.take(2000)
                     )
                 lastVoiceAt.remove(f.int(1))
                 updateRoster(link) { it.copy(users = it.users - f.int(1)) }
@@ -698,14 +699,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 )
             }
             12 ->
-                mutableState.update {
-                    it.copy(
-                        error =
-                            f.text(4).take(2000).ifBlank {
-                                "The server denied this action (reason ${f.int(5)})."
-                            }
-                    )
-                }
+                mutableState.update { it.copy(error = denialText(f.int(5), f.text(4)).take(2000)) }
             15 ->
                 when {
                     f.has(1) && f.has(2) && f.has(3) -> {
