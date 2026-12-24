@@ -40,6 +40,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     @Volatile private var desiredDeaf = store.settings.value.selfDeaf
     @Volatile private var desiredMute = store.settings.value.selfMute || desiredDeaf
     @Volatile private var whisperTarget: WhisperTarget? = null
+    /** Kept until the server confirms the return, because the connection can break again first. */
+    @Volatile private var lostChannel: Channel? = null
     private val networks = MutableStateFlow(0)
     private val lastVoiceAt = ConcurrentHashMap<Int, Long>()
     @Volatile
@@ -53,6 +55,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         synchronized(stateLock) {
             stopConnection()
             whisperTarget = null
+            lostChannel = null
             generation++
             mutableState.value = SessionState(status = "connecting", server = server)
             connectionJob = scope.launch { keepConnected(server) }
@@ -606,7 +609,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             5 -> {
                 val session = f.int(1)
                 val freshRoster = link.roster
-                val lostChannel = state.value.channel
+                if (lostChannel == null) lostChannel = state.value.channel
                 publish(link) {
                     link.synced = true
                     val users = freshRoster.users.withChoices(it.localChoices)
@@ -638,9 +641,9 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                             .bool(10, desiredDeaf)
                             .build(),
                     )
-                state.value.returnTo(lostChannel)?.let {
-                    link.send(9, Proto().number(1, session).number(5, it).build())
-                }
+                val returnTo = state.value.returnTo(lostChannel)
+                if (returnTo == null) lostChannel = null
+                else link.send(9, Proto().number(1, session).number(5, returnTo).build())
                 state.value.server?.let { server ->
                     store.servers.value
                         .find { it.id == server.id }
@@ -683,6 +686,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             }
             9 -> {
                 val session = f.int(1)
+                if (link.synced && session == state.value.me && f.has(5)) lostChannel = null
                 updateRoster(link) { s ->
                     if (session !in s.users && s.users.size >= SessionLimits.USERS) s
                     else {

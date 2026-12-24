@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.alaarab.mutter.MutterApplication
 import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.data.readBounded
+import com.alaarab.mutter.protocol.isInChannelOf
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
@@ -92,6 +93,8 @@ fun ChatScreen(
         rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null)
                 app.scope.launch {
+                    val call = app.client.generation
+                    val picked = app.client.state.value
                     processing = true
                     error = null
                     try {
@@ -99,9 +102,17 @@ fun ChatScreen(
                             withContext(Dispatchers.IO) {
                                 imageMessage(app, uri, photoLimit(state.maxImage))
                             }
-                        if (app.client.state.value.hasLeft(direct)) error = "Recipient left"
-                        else if (!app.client.sendText(html, direct = direct))
-                            error = "Connect to send a photo."
+                        val now = app.client.state.value
+                        error =
+                            when {
+                                app.client.generation != call ->
+                                    "You left that server before the photo was ready."
+                                now.hasLeft(direct) -> "Recipient left"
+                                now.connected && direct == null && !now.isInChannelOf(picked) ->
+                                    "You left that channel before the photo was ready."
+                                app.client.sendText(html, direct = direct) -> null
+                                else -> "Connect to send a photo."
+                            }
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not attach the image"
                     }

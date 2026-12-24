@@ -86,4 +86,27 @@ class RosterTest {
         assertNull("Its number is another channel's", session(0, gaming = "Staff").returnTo(lost))
         assertNull("The first connection", session(inChannel = 0).returnTo(SessionState().channel))
     }
+
+    @Test
+    fun aShoutAndAMessageKeepToTheirChannelAndNotToItsNumber() {
+        fun session(channel: Channel?) =
+            SessionState(
+                me = 1,
+                users = mapOf(1 to User(1, name = "Me", channel = 4)),
+                channels = listOfNotNull(Channel(0, name = "Root"), channel).associateBy { it.id },
+            )
+        fun channels(state: SessionState, target: WhisperTarget) =
+            state.registrationOf(target).fields().messages(2).map { it.numbers(2) }
+        val target = WhisperTarget(channel = 4, channelName = "Private")
+        val picked = session(Channel(4, name = "Private"))
+        assertEquals(listOf(listOf(4)), channels(picked, target))
+        assertTrue(picked.canHear(target))
+        assertTrue(session(Channel(4, name = "Private", position = 2)).isInChannelOf(picked))
+        // The channel was removed, and then another one got its number.
+        for (later in listOf(session(null), session(Channel(4, name = "Everyone")))) {
+            assertEquals(emptyList<Any>(), channels(later, target))
+            assertFalse(later.canHear(target))
+            assertFalse(later.isInChannelOf(picked))
+        }
+    }
 }

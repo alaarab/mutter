@@ -57,17 +57,27 @@ fun Channel.updatedBy(f: Fields): Channel =
  * channels that are gone, so the name has to match too.
  */
 fun SessionState.returnTo(lost: Channel?): Int? =
-    lost?.id?.takeIf { it != self?.channel && channels[it]?.name == lost.name }
+    lost?.id?.takeIf { it != self?.channel && isStillThere(it, lost.name) }
+
+private fun SessionState.isStillThere(channel: Int, name: String) = channels[channel]?.name == name
+
+/** Whether [target] has anyone to hear it now. */
+fun SessionState.canHear(target: WhisperTarget): Boolean =
+    target.people.any { someone(it) != null } ||
+        target.channel?.let { isStillThere(it, target.channelName) } == true
+
+/** Whether a message written during [then] would still go to the same channel. */
+fun SessionState.isInChannelOf(then: SessionState): Boolean =
+    channel?.id == then.channel?.id && channel?.name == then.channel?.name
 
 /** The VoiceTarget message that points target 1 at [target], or at nobody when they are all gone. */
 fun SessionState.registrationOf(target: WhisperTarget): Proto {
     val people = target.people.mapNotNull { someone(it)?.session }
     val receivers = Proto()
     people.forEach { receivers.number(1, it) }
-    target.channel?.let { receivers.number(2, it).bool(5, target.children) }
-    return Proto().number(1, 1).apply {
-        if (people.isNotEmpty() || target.channel != null) message(2, receivers)
-    }
+    if (target.channel != null && isStillThere(target.channel, target.channelName))
+        receivers.number(2, target.channel).bool(5, target.children)
+    return Proto().number(1, 1).apply { if (canHear(target)) message(2, receivers) }
 }
 
 fun User.with(choice: LocalChoice?): User =

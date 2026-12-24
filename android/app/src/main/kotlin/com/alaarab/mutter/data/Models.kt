@@ -67,10 +67,11 @@ data class User(
     val listening: Set<Int> = emptySet(),
 )
 
-/** Who hears a whisper: people by name, or a channel. */
+/** Who hears a whisper: people by name, or a channel by number and name. Numbers are reused. */
 data class WhisperTarget(
     val people: Set<String> = emptySet(),
     val channel: Int? = null,
+    val channelName: String = "",
     val children: Boolean = false,
 )
 

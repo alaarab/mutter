@@ -15,24 +15,31 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import com.alaarab.mutter.MutterApplication
 import com.alaarab.mutter.data.*
+import com.alaarab.mutter.protocol.canHear
 
 @Composable
 fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Unit) {
     var held by remember { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
+    var channelName by rememberSaveable { mutableStateOf("") }
     var children by rememberSaveable { mutableStateOf(false) }
     var targetMode by rememberSaveable { mutableStateOf("people") }
     val people = state.users.values.filter { it.session != state.me }.sortedBy { it.name }
-    val hearing = people.filter { it.name in selected }.map { it.session }
-    LaunchedEffect(hearing, channel, children, targetMode) {
-        held = false
-        app.audio.whisperHeld = false
-        app.client.whisper(
-            if (targetMode == "people") WhisperTarget(people = selected.toSet())
-            else WhisperTarget(channel = channel, children = children)
-        )
+    val target =
+        if (targetMode == "people") WhisperTarget(people = selected.toSet())
+        else WhisperTarget(channel = channel, channelName = channelName, children = children)
+    val enabled = state.canHear(target)
+    val canStart by rememberUpdatedState(enabled)
+    fun hold(holding: Boolean) {
+        held = holding
+        app.audio.whisperHeld = holding
     }
+    LaunchedEffect(target) { hold(false) }
+    // Someone who leaves or comes back must not end a whisper that is held: the rest of the
+    // sentence would go to the whole channel.
+    val hearing = people.filter { it.name in target.people }.map { it.session }
+    LaunchedEffect(target, hearing, enabled) { app.client.whisper(target) }
     DisposableEffect(Unit) { onDispose { app.audio.whisperHeld = false } }
     LazyColumn(
         Modifier.fillMaxWidth(),
@@ -66,22 +73,27 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                 Row(
                     Modifier.fillMaxWidth()
                         .selectable(
-                            channel == item.id,
+                            channel == item.id && channelName == item.name,
                             role = Role.RadioButton,
-                            onClick = { channel = item.id },
+                            onClick = {
+                                channel = item.id
+                                channelName = item.name
+                            },
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RadioButton(channel == item.id, null, Modifier.size(48.dp))
+                    RadioButton(
+                        channel == item.id && channelName == item.name,
+                        null,
+                        Modifier.size(48.dp),
+                    )
                     Text(item.name)
                 }
             }
             item { ToggleRow("Include subchannels", children, { children = it }) }
         }
-        item {
-            val enabled =
-                if (targetMode == "people") hearing.isNotEmpty()
-                else channel in state.channels
+        // Without its own key the button is made anew when someone above it leaves, which ends the hold.
+        item(key = "hold") {
             Box(
                 Modifier.fillMaxWidth()
                     .height(64.dp)
@@ -95,22 +107,14 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                         contentDescription = "Hold to whisper"
                         stateDescription =
                             if (held) "Whispering" else if (enabled) "Ready" else "Choose a target"
-                        if (!enabled) disabled()
+                        if (!enabled && !held) disabled()
                         onClick("Toggle whispering") {
-                            if (enabled) {
-                                held = !held
-                                app.audio.whisperHeld = held
-                            }
-                            enabled
+                            val canToggle = canStart || held
+                            if (canToggle) hold(!held)
+                            canToggle
                         }
                     }
-                    .pointerInput(enabled) {
-                        if (enabled)
-                            detectHold { holding ->
-                                held = holding
-                                app.audio.whisperHeld = holding
-                            }
-                    },
+                    .pointerInput(Unit) { detectHold { if (canStart || !it) hold(it) } },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
