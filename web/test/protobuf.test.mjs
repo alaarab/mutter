@@ -38,6 +38,8 @@ function withKey(fieldNumber, wire, body) {
   const complete = new Reader(new Uint8Array([0x08, 0x01, 0x10])).forEachField(() => calls++);
   assert.equal(complete, false);
   assert.equal(calls, 0, 'a truncated message delivers none of its fields');
+  const numberForHash = new Writer().uint(1, 3).uint(16, 9).finish();
+  assert.equal(decode(MessageType.userState, numberForHash).commentHash, undefined, 'a number is no hash');
   console.log(' ok  overlong varints, truncated fields and bad wire types are malformed');
 }
 

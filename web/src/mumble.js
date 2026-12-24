@@ -251,7 +251,7 @@ function fieldValue(field, kind) {
     case 'bool':
       return field.bool;
     case 'bytes':
-      return field.payload;
+      return field.payload ?? undefined;
     case 'int32':
       return Number(BigInt.asIntN(32, field.big));
     default:
