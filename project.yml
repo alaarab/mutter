@@ -93,7 +93,6 @@ targets:
           - PlusJakartaSans-Medium.ttf
           - PlusJakartaSans-SemiBold.ttf
           - PlusJakartaSans-Bold.ttf
-          - PlusJakartaSans-ExtraBold.ttf
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSSupportsLiveActivities: true
@@ -147,7 +146,6 @@ targets:
           - PlusJakartaSans-Medium.ttf
           - PlusJakartaSans-SemiBold.ttf
           - PlusJakartaSans-Bold.ttf
-          - PlusJakartaSans-ExtraBold.ttf
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.alaarab.mutter.widgets
