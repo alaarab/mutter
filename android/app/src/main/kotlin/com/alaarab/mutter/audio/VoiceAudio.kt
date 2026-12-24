@@ -309,12 +309,22 @@ class VoiceAudio(
         if (state.self?.selfDeaf == true || state.self?.deaf == true || !focusAvailable) return
         val user = state.users[packet.session] ?: return
         if (user.localMute) return
+        if (!streams.containsKey(packet.session) && !makeRoom()) return
         val playback = streams.computeIfAbsent(packet.session) { Playback(it) }
         if (!playback.offer(packet)) {
             // The stream just shut down after a long silence; start a fresh one.
             streams.remove(packet.session, playback)
             streams.computeIfAbsent(packet.session) { Playback(it) }.offer(packet)
         }
+    }
+
+    /** Android gives an app 40 AudioTracks. Someone who fell silent makes way for a new speaker. */
+    private fun makeRoom(): Boolean {
+        if (streams.size < MAXIMUM_STREAMS) return true
+        val idle = streams.entries.firstOrNull { it.value.isIdle } ?: return false
+        idle.value.close()
+        streams.remove(idle.key, idle.value)
+        return true
     }
 
     /**
@@ -326,6 +336,8 @@ class VoiceAudio(
         private val decoder = OpusDecoder()
         private val playout = Playout(session, decoder)
         @Volatile private var running = true
+        val isIdle
+            get() = playout.isIdle
 
         init {
             Thread({ run() }, "Mutter playout $session").apply {
@@ -556,6 +568,7 @@ class VoiceAudio(
         private const val FRAME_SAMPLES = 480
         private const val TRACK_BUFFER_BYTES = 48 * 40 * 2
         private const val IDLE_FRAMES_BEFORE_CLOSE = 3000
+        private const val MAXIMUM_STREAMS = 32
         private const val DECODE_WAIT_MICROS = 5000L
         private const val ENCODE_WAIT_MICROS = 10000L
         private const val MICROPHONE_FRAME_SAMPLES = 960
