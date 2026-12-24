@@ -587,7 +587,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 val freshRoster = link.roster
                 publish(link) {
                     link.synced = true
-                    val user = freshRoster.users[session]
+                    val users = freshRoster.users.withLocalChoicesFrom(it.users)
+                    val user = users[session]
                     it.copy(
                         status = "connected",
                         me = session,
@@ -598,9 +599,9 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                         reconnectAttempt = 0,
                         error = null,
                         users =
-                            if (user == null) freshRoster.users
+                            if (user == null) users
                             else
-                                freshRoster.users +
+                                users +
                                     (session to
                                         user.copy(selfMute = desiredMute, selfDeaf = desiredDeaf)),
                     )
@@ -626,28 +627,23 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     )
                 whisperTarget?.let { link.send(19, it) }
                 link.send(20, Proto().number(1, 0).build())
+                requestMissingText(link)
             }
             6 -> updateRoster(link) { it.copy(channels = it.channels - f.int(1)) }
-            7 ->
+            7 -> {
+                val id = f.int(1)
                 updateRoster(link) { s ->
-                    if (f.int(1) !in s.channels && s.channels.size >= SessionLimits.CHANNELS)
-                        return@updateRoster s
-                    val old = s.channels[f.int(1)] ?: Channel(f.int(1))
-                    s.copy(
-                        channels =
-                            s.channels +
-                                (old.id to
-                                    old.copy(
-                                        parent = f.int(2, old.parent),
-                                        name = SessionLimits.name(f.text(3, old.name)),
-                                        description =
-                                            SessionLimits.profileText(f.text(5, old.description)),
-                                        temporary = if (f.has(8)) f.bool(8) else old.temporary,
-                                        position = f.int(9, old.position),
-                                        maxUsers = f.int(11, old.maxUsers),
-                                    ))
-                    )
+                    if (id !in s.channels && s.channels.size >= SessionLimits.CHANNELS) s
+                    else {
+                        val old = s.channels[id] ?: Channel(id)
+                        s.copy(channels = s.channels + (id to old.updatedBy(f)))
+                    }
                 }
+                if (descriptionIsMissing(f)) {
+                    link.missingDescriptions.add(id)
+                    requestMissingText(link)
+                }
+            }
             8 -> {
                 if (link.synced && f.int(1) == state.value.me)
                     throw UntrustedCertificate(
@@ -656,34 +652,20 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 lastVoiceAt.remove(f.int(1))
                 updateRoster(link) { it.copy(users = it.users - f.int(1)) }
             }
-            9 ->
+            9 -> {
+                val session = f.int(1)
                 updateRoster(link) { s ->
-                    if (f.int(1) !in s.users && s.users.size >= SessionLimits.USERS)
-                        return@updateRoster s
-                    val old = s.users[f.int(1)] ?: User(f.int(1))
-                    fun boolean(field: Int, previous: Boolean) =
-                        if (f.has(field)) f.bool(field) else previous
-                    s.copy(
-                        users =
-                            s.users +
-                                (old.session to
-                                    old.copy(
-                                        name = SessionLimits.name(f.text(3, old.name)),
-                                        registered = f.int(4, old.registered),
-                                        channel = f.int(5, old.channel),
-                                        mute = boolean(6, old.mute),
-                                        deaf = boolean(7, old.deaf),
-                                        suppress = boolean(8, old.suppress),
-                                        selfMute = boolean(9, old.selfMute),
-                                        selfDeaf = boolean(10, old.selfDeaf),
-                                        comment = SessionLimits.profileText(f.text(14, old.comment)),
-                                        hash = f.text(15, old.hash),
-                                        priority = boolean(18, old.priority),
-                                        listening =
-                                            old.listening + f.numbers(21) - f.numbers(22).toSet(),
-                                    ))
-                    )
+                    if (session !in s.users && s.users.size >= SessionLimits.USERS) s
+                    else {
+                        val old = s.users[session] ?: User(session)
+                        s.copy(users = s.users + (session to old.updatedBy(f)))
+                    }
                 }
+                if (commentIsMissing(f)) {
+                    link.missingComments.add(session)
+                    requestMissingText(link)
+                }
+            }
             11 -> {
                 val actor = f.int(1)
                 val recipients = f.numbers(2)
@@ -755,6 +737,18 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         }
     }
 
+    /** Asks for the text behind the hashes in the roster. The server answers only after the sync. */
+    private fun requestMissingText(link: Link) {
+        if (!link.synced) return
+        val request = Proto()
+        link.missingComments.forEach { request.number(2, it) }
+        link.missingDescriptions.forEach { request.number(3, it) }
+        link.missingComments.clear()
+        link.missingDescriptions.clear()
+        val message = request.build()
+        if (message.isNotEmpty()) link.send(23, message)
+    }
+
     private class UntrustedCertificate(message: String = "Server certificate was not trusted") :
         Exception(message)
 
@@ -780,6 +774,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         @Volatile var lastUdp = 0L
         val sequence = AtomicLong()
         val crypt = CryptState()
+        val missingComments = mutableSetOf<Int>()
+        val missingDescriptions = mutableSetOf<Int>()
 
         @Synchronized
         fun send(type: Int, data: ByteArray) {
