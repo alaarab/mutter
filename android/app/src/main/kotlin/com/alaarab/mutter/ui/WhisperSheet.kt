@@ -92,7 +92,8 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
             }
             item { ToggleRow("Include subchannels", children, { children = it }) }
         }
-        // Without its own key the button is made anew when someone above it leaves, which ends the hold.
+        // Without its own key the button is made anew when someone above it leaves, which ends
+        // the hold.
         item(key = "hold") {
             Box(
                 Modifier.fillMaxWidth()
