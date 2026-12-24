@@ -3,6 +3,8 @@ package com.alaarab.mutter.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -44,6 +46,7 @@ fun ServerLatency(server: Server) {
 @Composable
 fun DirectoryScreen(select: (Server) -> Unit) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
     var tab by rememberSaveable { mutableStateOf("public") }
     var query by rememberSaveable { mutableStateOf("") }
     var directory by remember { mutableStateOf<List<Server>>(emptyList()) }
@@ -56,6 +59,20 @@ fun DirectoryScreen(select: (Server) -> Unit) {
     var localAccess by remember { mutableStateOf(canDiscover()) }
     val localPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         localAccess = it
+        // Android stops showing its prompt after the second refusal.
+        if (
+            !it &&
+                Build.VERSION.SDK_INT >= 37 &&
+                activity?.shouldShowRequestPermissionRationale(
+                    Manifest.permission.ACCESS_LOCAL_NETWORK
+                ) == false
+        )
+            Toast.makeText(
+                    context,
+                    "Allow nearby devices for Mutter in Android settings to find local servers.",
+                    Toast.LENGTH_LONG,
+                )
+                .show()
     }
     LifecycleResumeEffect(Unit) {
         localAccess = canDiscover()

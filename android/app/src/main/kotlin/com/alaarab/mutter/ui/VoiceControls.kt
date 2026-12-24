@@ -6,7 +6,9 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -50,6 +52,7 @@ fun VoiceControls(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val activity = LocalActivity.current
     var microphoneGranted by remember {
         mutableStateOf(
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
@@ -65,8 +68,21 @@ fun VoiceControls(
         microphoneGranted = granted
     }
     val microphone =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             refreshMicrophone()
+            // Android stops showing its prompt after the second refusal.
+            if (
+                !granted &&
+                    activity?.shouldShowRequestPermissionRationale(
+                        Manifest.permission.RECORD_AUDIO
+                    ) == false
+            )
+                Toast.makeText(
+                        context,
+                        "Allow the microphone for Mutter in Android settings to talk.",
+                        Toast.LENGTH_LONG,
+                    )
+                    .show()
         }
     val screenCaptureConsent =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
