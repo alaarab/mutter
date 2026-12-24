@@ -2,15 +2,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { test } from 'node:test';
 import { launch, startBridge, terminate, exitOf, DevToolsConnection, Page } from '../../web/test/browser.mjs';
 import { startFakeServer } from '../../web/test/fake-server.mjs';
-import { openClient, sleep } from '../../web/test/harness.mjs';
+import { fillConnectForm, openClient, sleep, unusedPort } from '../../web/test/harness.mjs';
 
 const electron = createRequire(import.meta.url)('electron');
 const desktop = fileURLToPath(new URL('../', import.meta.url));
@@ -47,17 +45,6 @@ function boundedCleanup(t, label, work, milliseconds = 10_000) {
     console.log(error.message);
     process.exitCode = 1;
   }));
-}
-
-async function unusedPort() {
-  const socket = net.createServer();
-  try {
-    socket.listen(0, '127.0.0.1');
-    await once(socket, 'listening');
-    return socket.address().port;
-  } finally {
-    if (socket.listening) await new Promise(resolve => socket.close(resolve));
-  }
 }
 
 // Use a private display on Linux, or select the test window on macOS. No capture API is mocked.
@@ -152,9 +139,7 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
   await phase('connect the Electron sharer', 30_000, async () => {
     await sharer.eval(`history.replaceState(null, '', '/?source=tone')`);
     await sharer.eval(`mutter.settings.stun = ''; mutter.settings.transmitMode = 'ptt'`);
-    await sharer.type('#host', '127.0.0.1');
-    await sharer.type('#port', String(server.port));
-    await sharer.type('#username', 'ElectronSharer');
+    await fillConnectForm(sharer, { server }, 'ElectronSharer');
     await sharer.click('#connectBtn');
     await sharer.waitFor(`document.getElementById('certificateDialog').open`);
     assert.equal(await sharer.eval(`document.getElementById('certificateFingerprint').textContent.replaceAll(':', '')`), server.fingerprint);

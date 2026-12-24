@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
 import { THEMES } from '../app/theme-data.js';
-import { startEnvironment, openClient, sleep } from './harness.mjs';
+import { startEnvironment, openClient, sendFromComposer, sleep } from './harness.mjs';
 
 const rgb = (hex) => `rgb(${hex.slice(1).match(/../g).map((part) => parseInt(part, 16)).join(', ')})`;
 
@@ -58,11 +58,9 @@ test('every theme renders in both appearances without resetting the session or o
   t.after(() => environment.close());
   const page = await openClient(environment, 'Morgan');
   const peer = await openClient(environment, 'Jamie');
-  await peer.type('#chatInput', 'The new colors look great. Ready for a quick call?');
-  await peer.click('#sendBtn');
+  await sendFromComposer(peer, 'The new colors look great. Ready for a quick call?');
   await page.send('Page.bringToFront');
-  await page.type('#chatInput', 'Sounds good — see you in Lounge.');
-  await page.click('#sendBtn');
+  await sendFromComposer(page, 'Sounds good — see you in Lounge.');
   await page.click('#railSettings');
   await page.eval(`document.querySelector('#appearance').scrollIntoView({block: 'start'}); window.themeSession = mutter.client.me; window.themeInput = document.querySelector('#chatInput');`);
 

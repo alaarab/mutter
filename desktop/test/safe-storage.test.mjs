@@ -2,19 +2,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import net from 'node:net';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { test } from 'node:test';
+import { unusedPort } from '../../web/test/harness.mjs';
 
 test('Electron protects passwords with OS storage across launches', { timeout: 90_000 }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mutter-secure-storage-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-  const listener = net.createServer();
-  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
-  const port = listener.address().port;
-  await new Promise(resolve => listener.close(resolve));
+  const port = await unusedPort();
   const electron = createRequire(import.meta.url)('electron');
   async function launch(phase) {
     const env = { ...process.env, PORT: String(port), PORTABLE_EXECUTABLE_DIR: directory, MUTTER_CREDENTIAL_PHASE: phase };

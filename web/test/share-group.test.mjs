@@ -1,4 +1,4 @@
-import { startEnvironment, createReporter, openClient, sleep } from './harness.mjs';
+import { startEnvironment, createReporter, openClient, findUser, sleep } from './harness.mjs';
 
 const environment = await startEnvironment({ chromeArgs: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
 const { server, shots } = environment;
@@ -42,7 +42,7 @@ function startCanvasShare({ name, width, height, hue }) {
 
 const tileOf = (name) => `[...document.querySelectorAll('#stage .screen-tile')].find((tile) => tile.querySelector('.stage-bar:not(.own) .title strong')?.textContent === ${JSON.stringify(name)})`;
 
-const sessionOf = (name) => `[...mutter.client.users.values()].find((user) => user.name === ${JSON.stringify(name)}).session`;
+const sessionOf = (name) => `${findUser(name)}.session`;
 
 async function spotlightWithPointer(page) {
   await page.waitFor(`mutter.share.watches.size === 2 && [...mutter.share.watches.values()].every(viewer => viewer.state === 'connected')`,

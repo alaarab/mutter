@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startEnvironment, openClient, findUser, sleep } from './harness.mjs';
+import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep } from './harness.mjs';
 
 const INSTRUMENT = `
   window.capturedTracks = [];
@@ -33,21 +33,6 @@ async function openInstrumented(environment, query = '') {
   await page.goto(`${environment.bridge.url}/${query}`);
   await page.waitFor('!!globalThis.mutter', { label: 'app initialized' });
   return page;
-}
-
-async function fillConnectForm(page, environment, name) {
-  await page.type('#host', '127.0.0.1');
-  await page.type('#port', String(environment.server.port));
-  await page.type('#username', name);
-}
-
-async function trustIfAsked(page, environment) {
-  await page.waitFor(`mutter.client.state !== 'connecting' || document.getElementById('certificateDialog').open`, { timeout: 10_000 });
-  if (await page.eval(`document.getElementById('certificateDialog').open`)) {
-    const fingerprint = await page.eval(`document.getElementById('certificateFingerprint').textContent.replaceAll(':', '')`);
-    assert.equal(fingerprint, environment.server.fingerprint);
-    await page.click('#certificateTrustBtn');
-  }
 }
 
 test('a connect the server rejects leaves no microphone or audio running', { timeout: 60_000 }, async (t) => {
@@ -142,7 +127,7 @@ test('long comments and channel descriptions arrive by hash and follow changes',
   assert.equal(typeof (await bravo.eval('mutter.client.channels.get(1).descriptionHash')), 'string');
   assert.ok(server.blobRequests.some((request) => request.channelDescriptions.includes(1)));
 
-  const alphaSession = [...server.users.values()].find((user) => user.name === 'Alpha').session;
+  const alphaSession = server.userNamed('Alpha').session;
   const biography = `About me: ${'I test voice chat clients. '.repeat(10)}`;
   server.setComment(alphaSession, biography);
   await bravo.waitFor(`${findUser('Alpha')}?.comment === ${JSON.stringify(biography)}`, { label: 'long comment fetched' });
@@ -333,11 +318,7 @@ test('self mute and deafen survive a dropped connection and a relaunch', { timeo
   await page.click('#muteBtn');
   await waitForServer('selfMute', 'the mute');
 
-  for (const user of environment.server.users.values()) {
-    if (user.name === 'Quiet') {
-      user.socket.destroy();
-    }
-  }
+  environment.server.drop('Quiet');
   await page.waitFor(`mutter.client.state === 'reconnecting'`, { timeout: 5000 });
   await page.waitFor(`mutter.client.state === 'connected'`, { timeout: 15_000 });
   await waitForServer('selfMute', 'the mute after reconnecting');
