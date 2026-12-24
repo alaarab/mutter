@@ -7,7 +7,6 @@ import androidx.core.net.toUri
 import android.text.Html
 import android.text.style.StyleSpan
 import android.text.style.URLSpan
-import android.util.Base64
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -27,12 +26,9 @@ import kotlinx.coroutines.withContext
 
 private const val INLINE_PARSE_CHARACTERS = 4000
 private const val LONGEST_IMAGE_SIDE = 1280
-private val imageTag = Regex("<img\\b[^<>]*>", RegexOption.IGNORE_CASE)
-private val imageSource =
-    Regex("<img\\b[^<>]*?\\bsrc=[\"']([^\"'<>]+)[\"'][^<>]*>", RegexOption.IGNORE_CASE)
 
 private fun annotatedMessage(html: String, color: Color): AnnotatedString {
-    val text = Html.fromHtml(html.replace(imageTag, ""), Html.FROM_HTML_MODE_COMPACT)
+    val text = Html.fromHtml(withoutImages(html), Html.FROM_HTML_MODE_COMPACT)
     return buildAnnotatedString {
         append(text.toString().trimEnd())
         text.getSpans(0, text.length, StyleSpan::class.java).forEach { span ->
@@ -63,7 +59,7 @@ private fun annotatedMessage(html: String, color: Color): AnnotatedString {
 
 private fun decodeSharedImage(source: String): Bitmap? =
     runCatching {
-            val bytes = Base64.decode(source.substringAfter(','), Base64.DEFAULT)
+            val bytes = dataImageBytes(source)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
@@ -95,8 +91,7 @@ fun RichMessage(
     val annotated = parsedInline ?: parsedInBackground
     if (annotated != null && annotated.isNotBlank())
         Text(annotated, color = color, style = MaterialTheme.typography.bodyLarge)
-    val images =
-        remember(html) { imageSource.findAll(html).map { it.groupValues[1] }.take(8).toList() }
+    val images = remember(html) { imageSources(html) }
     images.forEach { src ->
         if (src.startsWith("data:image/") && src.length < 3 * 1024 * 1024) {
             val bitmap by
