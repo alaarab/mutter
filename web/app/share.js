@@ -25,29 +25,37 @@ function refillWatchBucket(buckets, session, now) {
   return bucket;
 }
 
-function iceConfig(settings) {
-  const iceServers = [];
-  const stun = splitList(settings.stun);
-  if (stun.length) {
-    iceServers.push({ urls: stun });
+// The browser refuses the whole connection when it cannot use one server: a
+// mistyped address, or a relay whose password was not kept over a restart.
+// Leave that server out instead.
+function openConnection(settings, onRefused) {
+  const { url, username, credential } = settings.turn ?? {};
+  const iceServers = [
+    ...splitList(settings.stun).map((urls) => ({ urls })),
+    ...splitList(url).map((urls) => ({ urls, username: username || undefined, credential: credential || undefined })),
+  ];
+  const connect = (servers) => new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
+  try {
+    return connect(iceServers);
+  } catch {
+    return connect(iceServers.filter((server) => {
+      try {
+        connect([server]).close();
+        return true;
+      } catch (error) {
+        onRefused(`${server.urls} is not used: ${error.message}`);
+        return false;
+      }
+    }));
   }
-  const turn = settings.turn;
-  if (turn?.url) {
-    iceServers.push({
-      urls: splitList(turn.url),
-      username: turn.username || undefined,
-      credential: turn.credential || undefined,
-    });
-  }
-  return { iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' };
 }
 
 export async function probeIce(settings) {
-  const connection = new RTCPeerConnection(iceConfig(settings));
+  let error = null;
+  const connection = openConnection(settings, (reason) => { error ??= reason; });
   const found = new Map();
   const startedAt = performance.now();
   const hasTurn = !!settings.turn?.url;
-  let error = null;
   let timer;
   try {
     connection.createDataChannel('probe');
@@ -637,7 +645,7 @@ export class ScreenShare extends EventTarget {
   }
 
   #newPeer() {
-    const connection = new RTCPeerConnection(iceConfig(this.settings));
+    const connection = openConnection(this.settings, (reason) => this.#diag(reason));
     this.#peerState.set(connection, { sdpSent: false, pendingIce: [] });
     return connection;
   }

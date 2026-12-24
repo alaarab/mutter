@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startEnvironment, openClient } from './harness.mjs';
+import { startEnvironment, openClient, CANVAS_SHARE } from './harness.mjs';
 
 const RECORD_ENCODER = `
   window.encoderBitrates = [];
@@ -105,4 +105,25 @@ test('a new channel is named in the app, without window.prompt', { timeout: 60_0
   assert.equal(await page.eval(`document.getElementById('channelDialog').open`), false);
   assert.equal(await page.eval(`!!${channelNamed('Not this one')}`), false);
   assert.deepEqual(page.errors(), []);
+});
+
+test('a relay without its password or a mistyped server does not stop screen sharing', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment({ chromeArgs: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+  t.after(() => environment.close());
+  const alpha = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+  // The browser build forgets the relay's password on every reload.
+  await bravo.eval(`mutter.settings.turn = { url: 'turn:relay.example:3478', username: 'me', credential: '' }; 1`);
+  await alpha.eval(`mutter.settings.stun = 'relay.example:3478'; 1`);
+  await alpha.eval(CANVAS_SHARE);
+  await bravo.waitFor('mutter.share.available.size === 1');
+  await bravo.eval('mutter.share.watchAll(); 1');
+  await bravo.waitFor(`mutter.share.watching?.state === 'connected'`, { label: 'the screen connects', timeout: 20_000 });
+  for (const [page, url] of [[alpha, 'relay.example:3478'], [bravo, 'turn:relay.example:3478']]) {
+    assert.ok(await page.eval(`mutter.client.log.some((entry) => entry.message.startsWith('${url} is not used'))`), url);
+  }
+  await bravo.eval('iceTest.click(); 1');
+  await bravo.waitFor('!iceTest.disabled', { label: 'the connection test finishes', timeout: 20_000 });
+  assert.match(await bravo.eval('document.getElementById("iceResult").textContent'), /local address +yes[^]*error +turn:relay.example:3478 is not used/);
+  assert.deepEqual([...alpha.errors(), ...bravo.errors()], []);
 });
