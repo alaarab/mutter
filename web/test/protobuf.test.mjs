@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { ByteQueue, Reader, Writer, isWellFormedMessage } from '../src/protobuf.js';
+import { ByteQueue, Reader, Writer, concatBytes, isWellFormedMessage } from '../src/protobuf.js';
 import { FrameParser, MessageType, decode, frame } from '../src/mumble.js';
 
 function varintOf(byteCount) {
@@ -72,12 +72,7 @@ function withKey(fieldNumber, wire, body) {
     frame(MessageType.textMessage, new Writer().string(5, 'x'.repeat(300)).finish()),
     frame(MessageType.serverSync, new Uint8Array(0)),
   ];
-  const stream = new Uint8Array(messages.reduce((sum, message) => sum + message.length, 0));
-  let offset = 0;
-  for (const message of messages) {
-    stream.set(message, offset);
-    offset += message.length;
-  }
+  const stream = concatBytes(messages);
   for (let split = 0; split <= stream.length; split++) {
     const parser = new FrameParser();
     const frames = [...parser.push(stream.subarray(0, split)), ...parser.push(stream.subarray(split))];

@@ -10,12 +10,11 @@ import tls from 'node:tls';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
-import { ByteQueue } from '../src/protobuf.js';
 import { after, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startFakeServer } from './fake-server.mjs';
 import { FrameParser, MessageType, authenticateMessage, frame, pingMessage, versionMessage, CLIENT_VERSION } from '../src/mumble.js';
-import { Writer } from '../src/protobuf.js';
+import { ByteQueue, Writer, concatBytes } from '../src/protobuf.js';
 import { CryptState } from '../src/ocb2.js';
 import { decodeVoice, encodePing } from '../src/voice.js';
 
@@ -57,16 +56,6 @@ function overlongVarint(byteCount) {
   const bytes = new Uint8Array(byteCount).fill(0xff);
   bytes[byteCount - 1] = 0x01;
   return bytes;
-}
-
-function concat(...parts) {
-  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
 }
 
 async function startHostileServer(t, { onDatagram = () => {}, onControl = () => {} } = {}) {
@@ -135,9 +124,9 @@ async function until(condition, label, timeout = 3000) {
   assert.fail(`Timed out waiting for ${label}`);
 }
 
-function upgrade({ origin = url, auth = token, host = new URL(url).host, requestPath } = {}) {
+function upgrade({ origin = url, auth = token, host = new URL(url).host } = {}) {
   return new Promise((resolve, reject) => {
-    const request = http.request(`${url}${requestPath ?? `/bridge?token=${auth}`}`, {
+    const request = http.request(`${url}/bridge?token=${auth}`, {
       headers: {
         Host: host, Origin: origin, Upgrade: 'websocket', Connection: 'Upgrade',
         'Sec-WebSocket-Key': randomBytes(16).toString('base64'), 'Sec-WebSocket-Version': '13',
@@ -427,17 +416,11 @@ test('a WebSocket frame split across many reads is reassembled', async () => {
   socket.setNoDelay(true);
   const replies = [];
   socket.on('data', chunk => replies.push(chunk));
-  const payload = randomBytes(70_000);
-  const mask = randomBytes(4);
-  const lengthHeader = Buffer.alloc(10);
-  lengthHeader[0] = 0x82;
-  lengthHeader[1] = 0xff;
-  lengthHeader.writeBigUInt64BE(BigInt(payload.length), 2);
-  const masked = Buffer.from(payload.map((byte, index) => byte ^ mask[index & 3]));
-  const pieces = [...lengthHeader].map(byte => Buffer.from([byte]));
-  pieces.push(...[...mask].map(byte => Buffer.from([byte])));
-  for (let offset = 0; offset < masked.length; offset += 20_000) {
-    pieces.push(masked.subarray(offset, offset + 20_000));
+  const bytes = maskedFrame(randomBytes(70_000));
+  const headerSize = 14;
+  const pieces = [...bytes.subarray(0, headerSize)].map(byte => Buffer.from([byte]));
+  for (let offset = headerSize; offset < bytes.length; offset += 20_000) {
+    pieces.push(bytes.subarray(offset, offset + 20_000));
   }
   for (const piece of pieces) {
     socket.write(piece);
@@ -451,9 +434,9 @@ test('a malformed server message is dropped without stalling the bridge', async 
   const hostile = await startHostileServer(t, {
     onControl(type) {
       if (type !== 'connected') return;
-      const hostileSetup = concat(Uint8Array.from([0x08]), overlongVarint(128 * 1024));
+      const hostileSetup = concatBytes([Uint8Array.from([0x08]), overlongVarint(128 * 1024)]);
       hostile.control.write(frame(MessageType.cryptSetup, hostileSetup));
-      hostile.control.write(frame(MessageType.version, concat(Uint8Array.from([0x0a]), overlongVarint(64)).subarray(0, 40)));
+      hostile.control.write(frame(MessageType.version, concatBytes([Uint8Array.from([0x0a]), overlongVarint(64)]).subarray(0, 40)));
       hostile.control.write(pingMessage(42n));
     },
   });
@@ -492,7 +475,7 @@ test('hostile UDP replies cannot crash the bridge, and only the server address i
   await sleep(300);
   assert.equal(peer.messages.some(message => message.event === 'udp'), false, 'a pong from another address was accepted');
 
-  const hostilePong = concat(Uint8Array.from([1, 0x08]), overlongVarint(200));
+  const hostilePong = concatBytes([Uint8Array.from([1, 0x08]), overlongVarint(200)]);
   hostile.sendDatagram(hostile.crypt.encrypt(hostilePong));
   hostile.sendDatagram(randomBytes(4096));
   await sleep(200);
