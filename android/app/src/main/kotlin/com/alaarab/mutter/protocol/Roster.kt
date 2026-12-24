@@ -3,7 +3,9 @@ package com.alaarab.mutter.protocol
 import com.alaarab.mutter.data.Channel
 import com.alaarab.mutter.data.LocalChoice
 import com.alaarab.mutter.data.SessionLimits
+import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.data.User
+import com.alaarab.mutter.data.WhisperTarget
 
 private const val COMMENT = 14
 private const val COMMENT_HASH = 16
@@ -48,6 +50,17 @@ fun Channel.updatedBy(f: Fields): Channel =
         position = f.int(9, position),
         maxUsers = f.int(11, maxUsers),
     )
+
+/** The VoiceTarget message that points target 1 at [target], or at nobody when they are all gone. */
+fun SessionState.registrationOf(target: WhisperTarget): Proto {
+    val people = target.people.mapNotNull { someone(it)?.session }
+    val receivers = Proto()
+    people.forEach { receivers.number(1, it) }
+    target.channel?.let { receivers.number(2, it).bool(5, target.children) }
+    return Proto().number(1, 1).apply {
+        if (people.isNotEmpty() || target.channel != null) message(2, receivers)
+    }
+}
 
 fun User.with(choice: LocalChoice?): User =
     if (choice == null) this else copy(localMute = choice.mute, volume = choice.volume)

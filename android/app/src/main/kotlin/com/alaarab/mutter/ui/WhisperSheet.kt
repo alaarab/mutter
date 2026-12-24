@@ -19,17 +19,18 @@ import com.alaarab.mutter.data.*
 @Composable
 fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Unit) {
     var held by remember { mutableStateOf(false) }
-    var selected by rememberSaveable { mutableStateOf(emptyList<Int>()) }
+    var selected by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
     var children by rememberSaveable { mutableStateOf(false) }
     var targetMode by rememberSaveable { mutableStateOf("people") }
-    LaunchedEffect(selected, channel, children, targetMode) {
+    val people = state.users.values.filter { it.session != state.me }.sortedBy { it.name }
+    val hearing = people.filter { it.name in selected }.map { it.session }
+    LaunchedEffect(hearing, channel, children, targetMode) {
         held = false
         app.audio.whisperHeld = false
         app.client.whisper(
-            if (targetMode == "people") selected.toSet() else emptySet(),
-            if (targetMode == "channel") channel else null,
-            children,
+            if (targetMode == "people") WhisperTarget(people = selected.toSet())
+            else WhisperTarget(channel = channel, children = children)
         )
     }
     DisposableEffect(Unit) { onDispose { app.audio.whisperHeld = false } }
@@ -47,8 +48,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
             }
         }
         if (targetMode == "people")
-            items(state.users.values.filter { it.session != state.me }.sortedBy { it.name }) { user
-                ->
+            items(people) { user ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -56,8 +56,8 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                     UserAvatar(user)
                     ToggleRow(
                         user.name,
-                        user.session in selected,
-                        { selected = if (it) selected + user.session else selected - user.session },
+                        user.name in selected,
+                        { selected = if (it) selected + user.name else selected - user.name },
                     )
                 }
             }
@@ -80,7 +80,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
         }
         item {
             val enabled =
-                if (targetMode == "people") selected.any { it in state.users }
+                if (targetMode == "people") hearing.isNotEmpty()
                 else channel in state.channels
             Box(
                 Modifier.fillMaxWidth()

@@ -67,6 +67,13 @@ data class User(
     val listening: Set<Int> = emptySet(),
 )
 
+/** Who hears a whisper: people by name, or a channel. */
+data class WhisperTarget(
+    val people: Set<String> = emptySet(),
+    val channel: Int? = null,
+    val children: Boolean = false,
+)
+
 /** How loud someone is for you alone. */
 data class LocalChoice(val mute: Boolean, val volume: Float)
 
@@ -123,6 +130,9 @@ data class SessionState(
 
     val channel
         get() = channels[self?.channel ?: 0]
+
+    /** Someone else by their name, which is theirs alone here. Session numbers pass to other people. */
+    fun someone(name: String): User? = users.values.firstOrNull { it.name == name && it.session != me }
 
     fun can(permission: Long, channel: Int? = null): Boolean {
         val value = if (channel == null) permissions else channels[channel]?.permissions ?: 0L

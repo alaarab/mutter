@@ -34,7 +34,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     @Volatile private var trust: CompletableDeferred<Boolean>? = null
     @Volatile private var desiredDeaf = store.settings.value.selfDeaf
     @Volatile private var desiredMute = store.settings.value.selfMute || desiredDeaf
-    @Volatile private var whisperTarget: ByteArray? = null
+    @Volatile private var whisperTarget: WhisperTarget? = null
     private val lastVoiceAt = ConcurrentHashMap<Int, Long>()
     @Volatile
     var generation = 0L
@@ -256,32 +256,26 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         }
     }
 
-    fun whisper(users: Set<Int>, channel: Int? = null, children: Boolean = false) {
-        val target = Proto()
-        users.forEach { target.number(1, it) }
-        channel?.let { target.number(2, it).bool(5, children) }
-        val registration =
-            Proto().number(1, 1).apply {
-                if (users.isNotEmpty() || channel != null) message(2, target)
-            }
-        whisperTarget = registration.build()
-        action(19, registration)
+    fun whisper(target: WhisperTarget) {
+        whisperTarget = target
+        action(19, state.value.registrationOf(target))
     }
 
-    fun sendText(html: String, direct: Int? = null): Boolean {
+    /** Sends to your channel, or only to the person named [direct]. */
+    fun sendText(html: String, direct: String? = null): Boolean {
         val current = state.value
         val channel = current.self?.channel ?: 0
+        val recipient = direct?.let { (current.someone(it) ?: return false).session }
         val message = Proto().text(5, html)
-        if (direct != null) message.number(2, direct)
-        else message.number(3, channel)
+        if (recipient != null) message.number(2, recipient) else message.number(3, channel)
         if (!action(11, message)) return false
         addMessage(
             ChatMessage(
                 sender = current.me,
                 name = current.self?.name ?: "Me",
                 html = html,
-                channel = if (direct == null) channel else null,
-                direct = direct,
+                channel = if (recipient == null) channel else null,
+                direct = recipient,
                 own = true,
             )
         )
@@ -636,7 +630,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     addMessage(
                         ChatMessage(name = "Server", html = SessionLimits.messageHtml(f.text(3)))
                     )
-                whisperTarget?.let { link.send(19, it) }
+                whisperTarget?.let { link.send(19, state.value.registrationOf(it).build()) }
                 link.send(20, Proto().number(1, 0).build())
                 requestMissingText(link)
             }

@@ -35,13 +35,16 @@ class MutterApplication : Application() {
 
     private lateinit var signals: SignalChannel
 
+    /** For work that outlasts the screen it was started from. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     override fun onCreate() {
         super.onCreate()
         store = AppStore(this)
         identities = Identities(store)
         client = MumbleConnection(store, identities)
         audio = VoiceAudio(this, store, client)
-        signals = SignalChannel(client, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+        signals = SignalChannel(client, scope)
         val webRtc = WebRtcRuntime(this)
         shares = ShareViewer(webRtc, store, client, signals)
         sharer = ScreenSharer(this, webRtc, store, client, signals)

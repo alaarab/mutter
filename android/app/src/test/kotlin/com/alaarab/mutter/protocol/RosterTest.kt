@@ -2,7 +2,9 @@ package com.alaarab.mutter.protocol
 
 import com.alaarab.mutter.data.Channel
 import com.alaarab.mutter.data.LocalChoice
+import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.data.User
+import com.alaarab.mutter.data.WhisperTarget
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -50,5 +52,23 @@ class RosterTest {
         assertEquals(fresh.getValue(1), restored.getValue(1))
         assertEquals(User(2, name = "Muted", channel = 6, localMute = true), restored[2])
         assertEquals(User(3, name = "Quiet", volume = 0.4f), restored[3])
+    }
+
+    @Test
+    fun aWhisperOrMessageFollowsTheNameAndNeverTheNumber() {
+        fun session(vararg names: String) =
+            SessionState(
+                me = 1,
+                users = names.withIndex().associate { (i, name) -> i + 1 to User(i + 1, name = name) },
+            )
+        fun receivers(state: SessionState, target: WhisperTarget) =
+            state.registrationOf(target).fields().messages(2).map { it.numbers(1) }
+        val toBravo = WhisperTarget(people = setOf("Bravo"))
+        assertEquals(listOf(listOf(2)), receivers(session("Me", "Bravo", "Charlie"), toBravo))
+        // The server restarted, and Charlie was back before Bravo.
+        assertEquals(listOf(listOf(3)), receivers(session("Me", "Charlie", "Bravo"), toBravo))
+        assertEquals(emptyList<Any>(), receivers(session("Me", "Charlie"), toBravo))
+        assertNull(session("Me", "Charlie").someone("Bravo"))
+        assertNull("You are not someone else", session("Me").someone("Me"))
     }
 }

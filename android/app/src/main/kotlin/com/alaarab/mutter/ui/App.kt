@@ -87,7 +87,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
     var draft by rememberSaveable(stateSaver = draftSaver) { mutableStateOf(Server()) }
     var user by rememberSaveable { mutableStateOf<Int?>(null) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
-    var direct by rememberSaveable(session.server?.id) { mutableStateOf<Int?>(null) }
+    var direct by rememberSaveable(session.server?.id) { mutableStateOf<String?>(null) }
     var pendingServer by rememberSaveable { mutableStateOf<String?>(null) }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -408,7 +408,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                     session,
                                     selected,
                                     message = {
-                                        direct = selected.session
+                                        direct = selected.name
                                         page = "chat"
                                         sheet = null
                                     },
