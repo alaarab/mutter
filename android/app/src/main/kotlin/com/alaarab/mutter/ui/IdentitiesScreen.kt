@@ -80,6 +80,7 @@ fun IdentitiesScreen(app: MutterApplication) {
             if (uri != null)
                 scope.launch {
                     busy = true
+                    error = null
                     try {
                         withContext(Dispatchers.IO) {
                             val bytes =
@@ -126,6 +127,7 @@ fun IdentitiesScreen(app: MutterApplication) {
                 Hint(identity.fingerprint)
                 if (identity.id != "default")
                     TextButton({
+                        error = null
                         runCatching { app.store.deleteIdentity(identity.id) }
                             .onFailure { error = it.message }
                     }) {
@@ -147,6 +149,7 @@ fun IdentitiesScreen(app: MutterApplication) {
                 {
                     scope.launch {
                         busy = true
+                        error = null
                         try {
                             withContext(Dispatchers.IO) {
                                 app.identities.create(name.text.toString().ifBlank { "Mutter" })
