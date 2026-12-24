@@ -75,6 +75,7 @@ fun IdentitiesScreen(app: MutterApplication) {
     val password = remember { TextFieldState() }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var removing by remember { mutableStateOf<IdentityInfo?>(null) }
     val picker =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null)
@@ -126,13 +127,7 @@ fun IdentitiesScreen(app: MutterApplication) {
                 SectionDivider()
                 Hint(identity.fingerprint)
                 if (identity.id != "default")
-                    TextButton({
-                        error = null
-                        runCatching { app.store.deleteIdentity(identity.id) }
-                            .onFailure { error = it.message }
-                    }) {
-                        Text("Remove identity")
-                    }
+                    TextButton({ removing = identity }) { Text("Remove identity") }
             }
         }
         item { SectionLabel("Create an identity") }
@@ -184,5 +179,27 @@ fun IdentitiesScreen(app: MutterApplication) {
         }
         error?.let { item { Text(it, color = LocalPalette.current.danger) } }
         if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+    }
+    removing?.let { identity ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove ${identity.name}?") },
+            text = {
+                Text(
+                    "Servers that know you by this certificate will no longer recognize you. Mutter can’t bring it back."
+                )
+            },
+            confirmButton = {
+                TextButton({
+                    removing = null
+                    error = null
+                    runCatching { app.store.deleteIdentity(identity.id) }
+                        .onFailure { error = it.message }
+                }) {
+                    Text("Remove")
+                }
+            },
+            dismissButton = { TextButton({ removing = null }) { Text("Cancel") } },
+        )
     }
 }
