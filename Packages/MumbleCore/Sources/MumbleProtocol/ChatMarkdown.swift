@@ -157,9 +157,13 @@ public enum ChatMarkdown {
     /// The punctuation after a link belongs to the sentence, except for a bracket the link opened itself.
     private static func withoutTrailingPunctuation(_ url: String) -> String {
         var trimmed = url
+        var unopened = url.filter { $0 == ")" }.count - url.filter { $0 == "(" }.count
         while let last = trimmed.last {
-            let isUnopened = last == ")" && trimmed.filter { $0 == ")" }.count > trimmed.filter { $0 == "(" }.count
-            guard isUnopened || ".,;:!?]".contains(last) else { break }
+            if last == ")", unopened > 0 {
+                unopened -= 1
+            } else if !".,;:!?]".contains(last) {
+                break
+            }
             trimmed.removeLast()
         }
         return trimmed

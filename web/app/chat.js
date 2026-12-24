@@ -35,7 +35,7 @@ const CODE_LANGUAGE_CLASS = /^language-[a-z0-9+#-]{1,20}$/;
 const LIST_START = /^\d{1,9}$/;
 const DROPPED_TAGS = new Set(['script', 'style', 'head', 'template']);
 const URL_PATTERN = /https?:\/\/[^\s<>"']+/g;
-const URL_TRAILING = /[.,;:!?\]]+$/;
+const URL_TRAILING = '.,;:!?]';
 export const DEFAULT_IMAGE_LIMIT = 131_072;
 const MAX_IMAGE_EDGE = 1280;
 const SHRINK_ATTEMPTS = 10;
@@ -151,12 +151,18 @@ function normaliseDataUri(source) {
 }
 
 // The punctuation after a link belongs to the sentence, except for a bracket the link opened itself.
+// One pass, because a message can hold a hundred thousand brackets.
 export function withoutTrailingPunctuation(url) {
-  const trimmed = url.replace(URL_TRAILING, '');
-  if (trimmed.endsWith(')') && trimmed.split(')').length > trimmed.split('(').length) {
-    return withoutTrailingPunctuation(trimmed.slice(0, -1));
+  let unopened = url.split(')').length - url.split('(').length;
+  let end = url.length;
+  for (; ; end--) {
+    const last = url[end - 1];
+    if (last === ')' && unopened > 0) {
+      unopened--;
+    } else if (!URL_TRAILING.includes(last)) {
+      return url.slice(0, end);
+    }
   }
-  return trimmed;
 }
 
 export function linkify(text, into) {
