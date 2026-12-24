@@ -30,6 +30,7 @@ public struct ConnectionOptions {
 
 public protocol VoiceSink: AnyObject {
     func receiveAudio(_ packet: AudioPacket)
+    func setVolume(_ volume: Float, for session: UInt32)
     func voiceStreamsDidReset()
 }
 
@@ -82,6 +83,8 @@ public final class MumbleClient {
     private var frameNumber: UInt64 = 0
     private var talkers: [UInt32: Date] = [:]
     private var users: [UInt32: User] = [:]
+    /// How loud people are for you alone, by name, for when they or you reconnect.
+    private var listening: [String: (isMuted: Bool, volume: Float)] = [:]
     private var connectionNumber = 0
     private var serverNumber = 0
     private var nextUserArrivalNumber = 0
@@ -102,6 +105,7 @@ public final class MumbleClient {
             self.intentionalDisconnect = false
             self.reconnectAttempt = 0
             self.isRestoringRoster = false
+            self.listening = [:]
             self.usernameOverride = nil
             self.usernameInUseRetries = 0
             self.ui { session in
@@ -569,13 +573,18 @@ public final class MumbleClient {
         }
     }
 
-    private func applyUserState(_ state: UserStateMessage) {
+    func applyUserState(_ state: UserStateMessage) {
         guard let sessionID = state.session else { return }
         let isNew = users[sessionID] == nil
         var user = users[sessionID] ?? User(session: sessionID, name: state.name ?? "")
         if isNew {
             nextUserArrivalNumber += 1
             user.arrivalNumber = nextUserArrivalNumber
+            if let kept = listening[user.name] {
+                user.isLocallyMuted = kept.isMuted
+                user.localVolume = kept.volume
+            }
+            voiceSink?.setVolume(user.localVolume, for: sessionID)
         }
         let previousChannel = user.channelID
         if let name = state.name { user.name = name }
@@ -1134,16 +1143,26 @@ public final class MumbleClient {
     }
 
     public func setLocalMute(session: UInt32, muted: Bool) {
-        queue.async {
-            self.users[session]?.isLocallyMuted = muted
-            self.ui { $0.users[session]?.isLocallyMuted = muted }
-        }
+        setListening(session: session, muted: muted)
     }
 
     public func setLocalVolume(session: UInt32, volume: Float) {
+        setListening(session: session, volume: volume)
+    }
+
+    private func setListening(session: UInt32, muted: Bool? = nil, volume: Float? = nil) {
         queue.async {
-            self.users[session]?.localVolume = volume
-            self.ui { $0.users[session]?.localVolume = volume }
+            guard let user = self.users[session] else { return }
+            let isMuted = muted ?? user.isLocallyMuted
+            let level = volume ?? user.localVolume
+            self.users[session]?.isLocallyMuted = isMuted
+            self.users[session]?.localVolume = level
+            self.listening[user.name] = (isMuted, level)
+            self.voiceSink?.setVolume(level, for: session)
+            self.ui {
+                $0.users[session]?.isLocallyMuted = isMuted
+                $0.users[session]?.localVolume = level
+            }
         }
     }
 

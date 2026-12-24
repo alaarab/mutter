@@ -432,7 +432,6 @@ final class AppModel {
 
     func setLocalVolume(_ user: User, volume: Float) {
         client.setLocalVolume(session: user.session, volume: volume)
-        audio.setVolume(volume, for: user.session)
     }
 
     func join(_ channel: Channel) {
