@@ -369,13 +369,23 @@ export class AudioEngine extends EventTarget {
   }
 
   setUserVolume(session, gain) {
-    const user = this.client.setListening(session, { localVolume: gain });
-    this.#mixer?.port.postMessage({ type: 'gain', session, gain: user?.localMute ? 0 : gain });
+    this.client.setListening(session, { localVolume: gain });
+    this.#updateGain(session);
   }
 
   setUserLocalMute(session, on) {
-    const user = this.client.setListening(session, { localMute: on });
-    this.#mixer?.port.postMessage({ type: 'gain', session, gain: on ? 0 : (user?.localVolume ?? 1) });
+    this.client.setListening(session, { localMute: on });
+    this.#updateGain(session);
+  }
+
+  // The mixer keeps a second of sound for everyone it hears of, so it only hears of those who spoke.
+  #updateGain(session) {
+    if (!this.#decoders.has(session)) {
+      return;
+    }
+    const user = this.client.users.get(session);
+    const gain = user?.localMute ? 0 : (user?.localVolume ?? 1);
+    this.#mixer?.port.postMessage({ type: 'gain', session, gain });
   }
 
   captureOutput(milliseconds) {
@@ -874,9 +884,7 @@ export class AudioEngine extends EventTarget {
     });
     decoder.configure({ codec: 'opus', sampleRate: SAMPLE_RATE, numberOfChannels: 1 });
     this.#decoders.set(session, decoder);
-    const user = this.client.users.get(session);
-    const gain = user?.localMute ? 0 : (user?.localVolume ?? 1);
-    this.#mixer?.port.postMessage({ type: 'gain', session, gain });
+    this.#updateGain(session);
     return decoder;
   }
 

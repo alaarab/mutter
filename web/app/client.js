@@ -347,7 +347,6 @@ export class MumbleClient extends EventTarget {
       const { localMute, localVolume } = Object.assign(user, change);
       this.#listening.set(user.name, { localMute, localVolume });
     }
-    return user;
   }
 
   setSelfMute(on) {

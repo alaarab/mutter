@@ -257,6 +257,29 @@ test('the voice view mutes and unmutes someone for you', { timeout: 60_000 }, as
   assert.deepEqual(page.errors(), []);
 });
 
+test('volume and mute for one person change what you hear of them', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo', { beforeConnect: (client) => client.eval('mutter.audio.muted = true') });
+  await page.waitFor(`${findUser('Bravo')}?.selfMute`);
+  const set = (method, value) => page.eval(`mutter.audio.${method}(${findUser('Bravo')}.session, ${value})`);
+  const heard = (from, to, label) => page.waitFor(
+    `mutter.audio.captureOutput(100).then((samples) => { const peak = Math.max(...samples.map(Math.abs)); return peak >= ${from} && peak <= ${to}; })`,
+    { label }
+  );
+  await set('setUserVolume', 0.25);
+  await bravo.eval('mutter.audio.setMuted(false)');
+  await heard(0.03, 0.08, 'a quarter of the 0.2 tone, set before Bravo spoke');
+  await set('setUserVolume', 1);
+  await heard(0.15, 0.3, 'the whole tone');
+  await set('setUserLocalMute', true);
+  await heard(0, 0, 'silence');
+  await set('setUserLocalMute', false);
+  await heard(0.15, 0.3, 'the whole tone again');
+  assert.deepEqual(page.errors(), []);
+});
+
 test('a file dropped anywhere stays in Mutter, and an image dropped on the chat or composer is sent', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
