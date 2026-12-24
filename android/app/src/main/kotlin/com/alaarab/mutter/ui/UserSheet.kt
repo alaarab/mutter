@@ -30,7 +30,6 @@ fun UserSheet(
     val isSelf = user.session == state.me
     val transmitting by app.audio.transmitting.collectAsStateWithLifecycle()
     val profile = user.withLocalSpeech(state.me, transmitting)
-    val now = sessionTime()
     val p = LocalPalette.current
     LazyColumn(
         Modifier.fillMaxWidth(),
@@ -43,7 +42,7 @@ fun UserSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    UserAvatar(profile, now, 56)
+                    UserAvatar(profile, 56)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(user.name, style = MaterialTheme.typography.headlineMedium)
                         FlowRow(
@@ -53,7 +52,7 @@ fun UserSheet(
                             if (user.registered >= 0)
                                 StatusPill("Registered", p.muted, Icons.Rounded.Verified)
                             if (user.priority) StatusPill("Priority", p["warn"], Icons.Rounded.Star)
-                            if (userStatus(profile, now) == "Speaking")
+                            if (userStatus(profile) == "Speaking")
                                 StatusPill("Speaking", p.speaking, Icons.Rounded.GraphicEq)
                         }
                         Hint(state.channels[user.channel]?.name ?: "Channel")

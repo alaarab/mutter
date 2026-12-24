@@ -24,7 +24,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alaarab.mutter.data.User
-import kotlinx.coroutines.delay
 
 @Composable
 fun AppCard(
@@ -147,33 +146,21 @@ fun Avatar(name: String, talking: Boolean = false, size: Int = 42, rounded: Bool
 fun User.withLocalSpeech(me: Int?, transmitting: Boolean) =
     if (session == me && transmitting) copy(talkingUntil = Long.MAX_VALUE) else this
 
-fun userStatus(user: User, now: Long): String =
+fun userStatus(user: User): String =
     when {
         user.deaf || user.selfDeaf -> "Deafened"
         user.localMute -> "Muted for you"
         user.mute -> "Server muted"
         user.suppress -> "Suppressed"
         user.selfMute -> "Muted"
-        user.talkingUntil > now -> "Speaking"
+        user.talkingUntil > 0 -> "Speaking"
         else -> "Listening"
     }
 
 @Composable
-fun sessionTime(): Long {
-    val now by
-        produceState(System.currentTimeMillis()) {
-            while (true) {
-                delay(100)
-                value = System.currentTimeMillis()
-            }
-        }
-    return now
-}
-
-@Composable
-fun UserAvatar(user: User, now: Long, size: Int = 42) {
+fun UserAvatar(user: User, size: Int = 42) {
     val p = LocalPalette.current
-    val status = userStatus(user, now)
+    val status = userStatus(user)
     val icon =
         when {
             user.deaf || user.selfDeaf -> Icons.AutoMirrored.Rounded.VolumeOff

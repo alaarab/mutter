@@ -18,7 +18,6 @@ import com.alaarab.mutter.data.*
 
 @Composable
 fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Unit) {
-    val now = sessionTime()
     var held by remember { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptyList<Int>()) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -54,7 +53,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    UserAvatar(user, now)
+                    UserAvatar(user)
                     ToggleRow(
                         user.name,
                         user.session in selected,
