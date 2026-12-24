@@ -18,6 +18,8 @@ const LEVEL_EVENT_EVERY_FRAMES = 3;
 const CAPTURE_STALL_MS = 150;
 const STALL_LOG_INTERVAL_MS = 2000;
 const DEVICE_LIST_TIMEOUT_MS = 2000;
+const OUTPUT_RETRY_MS = 500;
+export const MICROPHONE_BLOCKED = 'Microphone blocked';
 const MAX_CONCEALED_PACKETS = 3;
 const MAX_GAP_PACKETS = 25;
 const CONCEAL_FLOOR = 0.4;
@@ -70,7 +72,7 @@ function fadeIn(pcm) {
 
 function captureErrorText(error) {
   if (error.name === 'NotAllowedError') {
-    return 'Microphone blocked';
+    return MICROPHONE_BLOCKED;
   }
   if (error.name === 'NotFoundError') {
     return 'No microphone';
@@ -123,6 +125,7 @@ export class AudioEngine extends EventTarget {
     client.addEventListener('voice', (event) => this.#onVoice(event.detail));
     client.addEventListener('users', () => this.#pruneDecoders());
     client.addEventListener('server', () => this.#reconfigureEncoder());
+    navigator.mediaDevices?.addEventListener('devicechange', () => this.#onDeviceChange());
   }
 
   static get supported() {
@@ -174,6 +177,7 @@ export class AudioEngine extends EventTarget {
       return;
     }
     this.#context = context;
+    context.onerror = () => this.#recoverOutput(context);
     try {
       this.#createMixer();
       this.#createFramer();
@@ -191,6 +195,9 @@ export class AudioEngine extends EventTarget {
         this.#startTestTone();
       } else {
         await this.#openMicrophone();
+        if (!isStale() && this.#lacksChosenOutput()) {
+          await this.#applySink();
+        }
       }
     } catch (error) {
       if (!isStale()) {
@@ -478,9 +485,8 @@ export class AudioEngine extends EventTarget {
     this.#diag('voice started (test tone)');
   }
 
-  #microphoneConstraints() {
+  #microphoneConstraints(id) {
     const { processing } = this.settings;
-    const id = this.settings.inputDeviceId;
     return {
       echoCancellation: processing.echo !== false,
       noiseSuppression: !!processing.noise,
@@ -497,7 +503,7 @@ export class AudioEngine extends EventTarget {
     this.#stream = null;
   }
 
-  async #openMicrophone() {
+  async #openMicrophone(deviceId = this.settings.inputDeviceId) {
     const request = ++this.#microphoneRequest;
     this.#source?.disconnect();
     this.#stopStream();
@@ -505,16 +511,16 @@ export class AudioEngine extends EventTarget {
     this.captureError = null;
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: this.#microphoneConstraints() });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: this.#microphoneConstraints(deviceId) });
     } catch (error) {
       if (request !== this.#microphoneRequest || !this.running) {
         return;
       }
-      if (this.settings.inputDeviceId) {
-        this.settings.inputDeviceId = '';
-        return this.#openMicrophone();
+      if (deviceId && error.name !== 'NotAllowedError') {
+        return this.#openMicrophone('');
       }
       this.captureError = captureErrorText(error);
+      this.#endTransmission();
       this.#diag(`microphone unavailable: ${error.name} ${error.message} — playback only`);
       this.#emit('state');
       return;
@@ -529,24 +535,61 @@ export class AudioEngine extends EventTarget {
     this.#source.connect(this.#framer);
     track.onended = () => {
       this.#diag('microphone track ended');
-      this.captureError = 'Microphone lost';
-      this.#emit('state');
+      this.#openMicrophone();
     };
     this.#diag(`voice started (${track.label || 'microphone'})`);
     this.#emit('state');
   }
 
   async #applySink() {
+    const context = this.#context;
     const id = this.settings.outputDeviceId;
-    if (!this.#context?.setSinkId) {
+    if (!context?.setSinkId) {
       return;
     }
     try {
-      await this.#context.setSinkId(id || '');
+      await context.setSinkId(id);
       this.#diag(`output → ${id ? id.slice(0, 8) : 'system default'}`);
     } catch (error) {
-      this.#diag(`output device rejected: ${error.message}`);
-      this.settings.outputDeviceId = '';
+      this.#diag(`output device rejected, using the system default: ${error.message}`);
+      await context.setSinkId('').catch(() => {});
+    }
+  }
+
+  #lacksChosenOutput() {
+    const id = this.settings.outputDeviceId;
+    return !!id && this.#context.sinkId !== id;
+  }
+
+  // Losing the output device suspends the whole context, the microphone with it.
+  async #recoverOutput(context) {
+    this.#diag('the output device failed, using the system default');
+    await context.setSinkId?.('').catch(() => {});
+    setTimeout(() => {
+      if (this.#context === context) {
+        context.resume().catch(() => {});
+      }
+    }, OUTPUT_RETRY_MS);
+  }
+
+  // Goes back to the chosen devices when they are plugged in again.
+  async #onDeviceChange() {
+    if (!this.running) {
+      return;
+    }
+    const devices = await this.devices();
+    if (!this.running) {
+      return;
+    }
+    const isPresent = (id) => devices.some((device) => device.deviceId === id);
+    if (this.#lacksChosenOutput() && isPresent(this.settings.outputDeviceId)) {
+      this.#applySink();
+    }
+    const chosen = this.settings.inputDeviceId;
+    const current = this.#stream?.getAudioTracks()[0].getSettings().deviceId;
+    const chosenIsBack = current && chosen && current !== chosen && isPresent(chosen);
+    if (chosenIsBack || (this.captureError && this.captureError !== MICROPHONE_BLOCKED)) {
+      this.#openMicrophone();
     }
   }
 
@@ -658,6 +701,14 @@ export class AudioEngine extends EventTarget {
     if (this.#gateOpen) {
       this.#gateOpen = false;
       this.#closing = true;
+    }
+  }
+
+  // Without a microphone no frame comes to carry the terminator, so send one of silence.
+  #endTransmission() {
+    this.#closeGate();
+    if (this.#closing && this.#encoder?.state === 'configured') {
+      this.#encodeFrame(new Float32Array(FRAME_SAMPLES));
     }
   }
 

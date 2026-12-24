@@ -1,5 +1,5 @@
 import { MumbleClient } from './client.js';
-import { AudioEngine } from './audio.js';
+import { AudioEngine, MICROPHONE_BLOCKED } from './audio.js';
 import { ScreenShare, probeIce } from './share.js';
 import { mountStage } from './stage.js';
 import { mountRoom } from './room.js';
@@ -985,6 +985,14 @@ function renderMePanel() {
   }
 }
 
+function microphoneStatus() {
+  if (!audio.captureError) {
+    return '';
+  }
+  const advice = audio.captureError === MICROPHONE_BLOCKED ? ' Check the site permissions in the address bar.' : '';
+  return `${audio.captureError}.${advice}`;
+}
+
 function renderPanels() {
   $('meChannel').textContent = client.myChannel?.name ?? '—';
   renderMePanel();
@@ -1007,7 +1015,7 @@ function renderPanels() {
   $('pttBtn').classList.toggle('active', audio.pttPressed);
   $('meter').hidden = settings.transmitMode === 'ptt';
   $('meter').classList.toggle('muted', audio.muted);
-  $('micStatus').textContent = audio.captureError ? `${audio.captureError}. Check the site permissions in the address bar.` : '';
+  $('micStatus').textContent = microphoneStatus();
   $('shareBtn').classList.toggle('active', !!share.sharing);
   $('shareBtn').innerHTML = `${ICON[share.sharing ? 'screenOff' : 'screen']}<span>${share.sharing ? 'Stop sharing' : 'Share screen'}</span>`;
   const screenLive = !!(share.watches.size || share.available.size || share.sharing);

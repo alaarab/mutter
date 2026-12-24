@@ -336,6 +336,105 @@ test('a speaker whose frame count starts over is heard, a late packet is not', {
   assert.deepEqual(page.errors(), []);
 });
 
+// `unplugged` holds the ids of devices that are gone. Chromium ends the tracks of a
+// lost microphone, and suspends an audio context whose output is lost.
+const UNPLUGGABLE = `
+  window.unplugged = new Set();
+  const mediaDevices = navigator.mediaDevices;
+  const capture = mediaDevices.getUserMedia.bind(mediaDevices);
+  mediaDevices.getUserMedia = async (constraints) => {
+    if (window.unplugged.has(constraints.audio.deviceId?.exact) || window.unplugged.has('every microphone')) {
+      throw new DOMException('Requested device not found', 'NotFoundError');
+    }
+    return capture(constraints);
+  };
+  const setSinkId = AudioContext.prototype.setSinkId;
+  AudioContext.prototype.setSinkId = async function (id) {
+    if (window.unplugged.has(id)) {
+      throw new DOMException('Requested device not found', 'NotFoundError');
+    }
+    return setSinkId.call(this, id);
+  };
+  window.unplugMicrophone = (...ids) => {
+    ids.forEach((id) => window.unplugged.add(id));
+    const track = window.capturedTracks.at(-1);
+    track.stop();
+    track.dispatchEvent(new Event('ended'));
+  };
+  window.unplugOutput = async (id) => {
+    window.unplugged.add(id);
+    const context = window.audioContexts.at(-1);
+    await context.suspend();
+    context.dispatchEvent(new Event('error'));
+  };
+  window.plugIn = () => {
+    window.unplugged.clear();
+    mediaDevices.dispatchEvent(new Event('devicechange'));
+  };
+`;
+
+async function openWithDevices(environment, name) {
+  const page = await environment.browser.newPage();
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: UNPLUGGABLE + INSTRUMENT });
+  await page.goto(environment.bridge.url);
+  await page.waitFor('!!globalThis.mutter', { label: 'app initialized' });
+  await fillConnectForm(page, environment, name);
+  await page.click('#connectBtn');
+  await trustIfAsked(page, environment);
+  await page.waitFor(`mutter.client.state === 'connected' && window.capturedTracks.length === 1`, { label: 'microphone open' });
+  return page;
+}
+
+const MICROPHONE_IN_USE = `window.capturedTracks.at(-1).getSettings().deviceId`;
+const OUTPUT_IN_USE = `window.audioContexts.at(-1).sinkId`;
+
+test('unplugging the chosen headset falls back to the defaults and plugging it in returns to it', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openWithDevices(environment, 'Headset');
+  const ids = await page.eval(`(async () => {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const idOf = (kind) => devices.filter((device) => device.kind === kind).at(-1).deviceId;
+    return { microphone: idOf('audioinput'), output: idOf('audiooutput') };
+  })()`);
+  await page.eval(`mutter.audio.setInputDevice('${ids.microphone}').then(() => mutter.audio.setOutputDevice('${ids.output}'))`);
+  await page.waitFor(`${MICROPHONE_IN_USE} === '${ids.microphone}' && ${OUTPUT_IN_USE} === '${ids.output}'`);
+
+  await page.eval(`window.unplugMicrophone('${ids.microphone}'); window.unplugOutput('${ids.output}')`);
+  await page.waitFor(`${MICROPHONE_IN_USE} === 'default'`, { label: 'the default microphone took over' });
+  await page.waitFor(`${OUTPUT_IN_USE} === '' && window.audioContexts.at(-1).state === 'running'`, { label: 'the default output took over' });
+  await page.eval(`mutter.audio.addEventListener('level', () => { window.heardMicrophone = true; })`);
+  await page.waitFor('window.heardMicrophone', { label: 'the microphone is heard' });
+  assert.equal(await page.eval('mutter.audio.captureError'), null);
+  assert.deepEqual(await page.eval('({ microphone: mutter.settings.inputDeviceId, output: mutter.settings.outputDeviceId })'), ids, 'the choice is kept');
+
+  await page.eval('window.plugIn()');
+  await page.waitFor(`${MICROPHONE_IN_USE} === '${ids.microphone}' && ${OUTPUT_IN_USE} === '${ids.output}'`, { label: 'back on the headset' });
+  assert.equal(await page.eval(LIVE_TRACKS), 1);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('losing the only microphone stops transmitting until one is plugged in', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const listener = await openClient(environment, 'Listener');
+  const page = await openWithDevices(environment, 'Speaker');
+  await page.eval(`mutter.settings.transmitMode = 'continuous'`);
+  const speaking = `${findUser('Speaker')}?.talking === true`;
+  await listener.waitFor(speaking);
+  await listener.eval(`mutter.client.addEventListener('voice', ({ detail }) => { window.sawEnd ||= detail.isTerminator; })`);
+
+  await page.eval(`window.unplugMicrophone('every microphone')`);
+  await page.waitFor(`document.getElementById('meStatus').textContent === 'No microphone'`);
+  await page.waitFor('!mutter.audio.isTransmitting', { label: 'no longer shown as transmitting' });
+  await listener.waitFor('window.sawEnd', { label: 'the listener was told the speech ended' });
+
+  await page.eval('window.plugIn()');
+  await listener.waitFor(speaking, { label: 'heard again' });
+  assert.equal(await page.eval('mutter.audio.captureError'), null);
+  assert.deepEqual(page.errors(), []);
+});
+
 test('self mute and deafen survive a dropped connection and a relaunch', { timeout: 90_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
