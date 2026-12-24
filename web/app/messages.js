@@ -137,9 +137,7 @@ export class MessageList {
     const content = el('div', { className: 'content' });
     content.append(sanitize(message.html));
     addCodeBlocks(content, frame => this.expanding(frame));
-    content.addEventListener('click', event => {
-      if (event.target instanceof HTMLImageElement) this.ctx.onImage?.(event.target.src);
-    });
+    this.openImages(content);
     body.append(content);
     if (message.failed) {
       body.append(this.failedNote(message));
@@ -160,6 +158,21 @@ export class MessageList {
     }
     row.append(this.tools(message));
     return row;
+  }
+
+  openImages(content) {
+    const open = ({ target }) => {
+      if (target instanceof HTMLImageElement) this.ctx.onImage(target.src);
+    };
+    content.addEventListener('click', open);
+    content.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') open(event);
+    });
+    // Load events do not bubble, and an image from the web is only added when asked for.
+    content.addEventListener('load', ({ target }) => {
+      target.tabIndex = 0;
+      target.setAttribute('role', 'button');
+    }, true);
   }
 
   meta(message) {

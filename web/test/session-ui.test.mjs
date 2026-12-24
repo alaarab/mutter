@@ -332,3 +332,32 @@ test('the server view stays where it was read while the server is busy', { timeo
   assert.equal(await page.eval(`document.querySelectorAll('#serverPane .welcome img').length`), 1, 'the loaded image stays');
   assert.match(await page.eval(`document.getElementById('serverPane').textContent`), /People1 of 100/);
 });
+
+test('an image in the chat opens and closes with the keyboard', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.send('Page.bringToFront');
+  await page.eval(`(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 200;
+    mutter.client.sendText('<img src="' + canvas.toDataURL('image/png') + '">');
+  })()`);
+  const image = `document.querySelector('#messages .content img')`;
+  await page.waitFor(`${image}?.complete`);
+  await page.eval(`document.getElementById('membersBtn').focus()`);
+  const press = async (key, windowsVirtualKeyCode) => {
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode });
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode });
+  };
+  for (let step = 0; step < 20 && !(await page.eval(`document.activeElement === ${image}`)); step++) await press('Tab', 9);
+  assert.equal(await page.eval(`document.activeElement === ${image}`), true, 'Tab reaches the image');
+  const viewerOpen = `!document.getElementById('viewer').hidden`;
+  await press('Enter', 13);
+  assert.equal(await page.eval(viewerOpen), true);
+  assert.equal(await page.eval(`document.querySelector('#viewer img').src === ${image}.src`), true);
+  await press('Escape', 27);
+  assert.equal(await page.eval(viewerOpen), false);
+  assert.equal(await page.eval(`document.activeElement === ${image}`), true, 'the place in the chat is kept');
+  assert.deepEqual(page.errors(), []);
+});
