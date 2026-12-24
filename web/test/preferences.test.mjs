@@ -21,7 +21,9 @@ test('settings preserve existing appearance and audio choices without sharing mu
 
 test('malformed stored preferences recover to usable settings', () => {
   for (const saved of [null, [], 'invalid', { theme: { toString: null }, transmitMode: 'invalid',
-    noiseSuppression: 'invalid', noiseV2: true, processing: null, turn: false, bitrate: 'bad', textSize: null }]) {
+    noiseSuppression: 'invalid', noiseV2: true, processing: null, turn: false, bitrate: 'bad', textSize: null },
+  // The encoder refuses these, and there would be no voice at all.
+  { bitrate: 1 }, { bitrate: -4 }]) {
     const settings = normalizeSettings(saved);
     assert.equal(settings.theme, 'carbon');
     assert.equal(settings.transmitMode, 'vad');

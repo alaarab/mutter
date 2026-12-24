@@ -351,7 +351,7 @@ async function connect(target) {
   }
   showError(null);
   ui.target = target;
-  ui.collapsed = collapsedFor(target.host);
+  ui.collapsed = collapsedFor(target.host, target.port);
   rememberServer(target);
   renderSavedServers();
   renderRail();
