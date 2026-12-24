@@ -69,13 +69,13 @@ enum Theme {
         return danger
     }
 
+    /// How much a code block darkens your own bubble behind it.
+    static let ownCodeShade = 0.18
+
     /// A status colour that stays readable inside a code block on your own
     /// bubble. The bubble is dark in both appearances, so this starts from
     /// the dark palette's colour and moves toward the bubble's text until it
     /// reaches 4.5:1 against the block's shaded fill.
-    /// How much a code block darkens your own bubble behind it.
-    static let ownCodeShade = 0.18
-
     static func onOwnBubble(_ key: KeyPath<ThemeColors, UInt32>) -> Color {
         let palette = style.palette
         return Color(uiColor: UIColor { traits in
