@@ -8,17 +8,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 class SignalChannel(private val client: MumbleConnection, private val scope: CoroutineScope) {
-    private class QueuedFragment(
-        val receivers: List<Int>,
-        val data: ByteArray,
-        val messageNumber: Long,
-        val replaces: String?,
-    )
-
     private val codec = SignalCodec()
-    private val queue = ArrayDeque<QueuedFragment>()
+    private val queue = SignalQueue()
     private val listeners = mutableListOf<(Int, JSONObject) -> Unit>()
-    private var nextMessageNumber = 0L
     private var pump: Job? = null
 
     fun listen(listener: (Int, JSONObject) -> Unit) {
@@ -41,13 +33,16 @@ class SignalChannel(private val client: MumbleConnection, private val scope: Cor
         if (online.isEmpty()) return
         val fragments =
             runCatching { codec.encode(message.toString().toByteArray()) }.getOrNull() ?: return
+        val essential = message.optString("t") in listOf("announce", "stop")
         scope.launch {
-            val messageNumber = nextMessageNumber++
-            if (replaces != null) queue.removeAll { it.replaces == replaces }
-            fragments.forEach { queue.addLast(QueuedFragment(online, it, messageNumber, replaces)) }
-            trimQueue()
+            queue.add(online, fragments, replaces, essential)
             if (pump?.isActive != true) pump = scope.launch { drain() }
         }
+    }
+
+    /** Forgets a message still waiting under [replaces]. */
+    fun drop(replaces: String) {
+        scope.launch { queue.drop(replaces) }
     }
 
     fun clear() {
@@ -56,25 +51,15 @@ class SignalChannel(private val client: MumbleConnection, private val scope: Cor
         queue.clear()
     }
 
-    private fun trimQueue() {
-        while (queue.size > MAXIMUM_QUEUED_FRAGMENTS) {
-            val oldest = queue.first().messageNumber
-            queue.removeAll { it.messageNumber == oldest }
-        }
-    }
-
     private suspend fun drain() {
-        while (queue.isNotEmpty()) {
-            val fragment = queue.removeFirst()
-            client.sendPlugin(fragment.receivers, fragment.data)
-            delay(FRAGMENT_SPACING_MILLISECONDS)
+        while (true) {
+            delay(queue.delayMillis() ?: return)
+            queue.take()?.let { client.sendPlugin(it.receivers, it.data) }
         }
     }
 
     companion object {
         const val DATA_ID = "mutter/rtc"
         const val MAXIMUM_ID_LENGTH = 256
-        const val MAXIMUM_QUEUED_FRAGMENTS = 60
-        const val FRAGMENT_SPACING_MILLISECONDS = 350L
     }
 }
