@@ -117,6 +117,7 @@ export class MumbleClient extends EventTarget {
   #lastPingStamp = 0;
   #timers = {};
   #blobs = new Map();
+  #listening = new Map();
   #awaitedBlobs = { comment: new Set(), description: new Set() };
   #unsentBlobs = { comment: [], description: [] };
   #blobFlushQueued = false;
@@ -129,6 +130,7 @@ export class MumbleClient extends EventTarget {
     this.#usernameInUseRetries = 0;
     this.#usernameOverride = null;
     this.messages = [];
+    this.#listening.clear();
     this.#rosterIsStale = false;
     this.#resetRoster();
     this.#open();
@@ -338,6 +340,16 @@ export class MumbleClient extends EventTarget {
     this.#send(userStateMessage({ session: this.me, channelId }));
   }
 
+  // How loud someone is for you alone, kept by name for when they or you reconnect.
+  setListening(session, change) {
+    const user = this.users.get(session);
+    if (user) {
+      const { localMute, localVolume } = Object.assign(user, change);
+      this.#listening.set(user.name, { localMute, localVolume });
+    }
+    return user;
+  }
+
   setSelfMute(on) {
     const change = on ? { selfMute: true } : { selfMute: false, selfDeaf: false };
     this.#send(userStateMessage({ session: this.me, ...change }));
@@ -519,7 +531,9 @@ export class MumbleClient extends EventTarget {
     try {
       socket?.close();
     } catch {}
-    this.#talkers.clear();
+    for (const session of [...this.#talkers.keys()]) {
+      this.#setTalking(session, false);
+    }
     this.#lastPacket.clear();
     this.#frameNumber = 0;
     this.stats.udp = null;
@@ -562,6 +576,14 @@ export class MumbleClient extends EventTarget {
     this.#emit('users');
   }
 
+  // The server hands out its session numbers again, so nothing may be kept for them.
+  #forgetStaleRoster() {
+    if (this.#rosterIsStale) {
+      this.#rosterIsStale = false;
+      this.#resetRoster();
+    }
+  }
+
   #startTimers() {
     this.#lastReceivedAt = Date.now();
     this.#timers.ping = setInterval(() => {
@@ -582,11 +604,8 @@ export class MumbleClient extends EventTarget {
   }
 
   #onMessage(type, message) {
-    if (this.#rosterIsStale && ROSTER_MESSAGE_TYPES.has(type)) {
-      this.#rosterIsStale = false;
-      this.channels.clear();
-      this.users.clear();
-      this.me = null;
+    if (ROSTER_MESSAGE_TYPES.has(type)) {
+      this.#forgetStaleRoster();
     }
     switch (type) {
       case MessageType.version:
@@ -675,7 +694,8 @@ export class MumbleClient extends EventTarget {
 
   #onUserState(message) {
     const previous = this.users.get(message.session);
-    const user = { ...previous, ...message, channelId: message.channelId ?? previous?.channelId ?? 0 };
+    const known = previous ?? this.#listening.get(message.name);
+    const user = { ...known, ...message, channelId: message.channelId ?? previous?.channelId ?? 0 };
     this.#resolveBlob(user, previous, message, { kind: 'comment', id: message.session, text: 'comment', hash: 'commentHash' });
     this.users.set(message.session, user);
     if (this.isConnected) {
@@ -703,11 +723,7 @@ export class MumbleClient extends EventTarget {
   }
 
   #onServerSync(message) {
-    if (this.#rosterIsStale) {
-      this.#rosterIsStale = false;
-      this.channels.clear();
-      this.users.clear();
-    }
+    this.#forgetStaleRoster();
     clearTimeout(this.#timers.handshake);
     delete this.#timers.handshake;
     this.me = message.session;

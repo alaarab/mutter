@@ -345,18 +345,12 @@ export class AudioEngine extends EventTarget {
   }
 
   setUserVolume(session, gain) {
-    const user = this.client.users.get(session);
-    if (user) {
-      user.localVolume = gain;
-    }
+    const user = this.client.setListening(session, { localVolume: gain });
     this.#mixer?.port.postMessage({ type: 'gain', session, gain: user?.localMute ? 0 : gain });
   }
 
   setUserLocalMute(session, on) {
-    const user = this.client.users.get(session);
-    if (user) {
-      user.localMute = on;
-    }
+    const user = this.client.setListening(session, { localMute: on });
     this.#mixer?.port.postMessage({ type: 'gain', session, gain: on ? 0 : (user?.localVolume ?? 1) });
   }
 

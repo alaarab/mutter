@@ -479,3 +479,37 @@ test('self mute and deafen survive a dropped connection and a relaunch', { timeo
   assert.ok(serverSees('selfMute'), 'deafened implies muted on the server');
   assert.deepEqual(page.errors(), []);
 });
+
+test('a dropped connection leaves nobody shown as talking and keeps who is muted or turned down for you', { timeout: 90_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  let bravo = await openClient(environment, 'Bravo');
+  const charlie = await openClient(environment, 'Charlie');
+  for (const speaker of [bravo, charlie]) {
+    await speaker.eval(`mutter.settings.transmitMode = 'continuous'`);
+  }
+  await page.click('#muteBtn');
+  await page.waitFor(`${findUser('Bravo')}?.talking && ${findUser('Charlie')}?.talking`);
+  await page.eval(`mutter.audio.setUserLocalMute(${findUser('Bravo')}.session, true)`);
+  await page.eval(`mutter.audio.setUserVolume(${findUser('Charlie')}.session, 0.3)`);
+  const chosen = `({ bravo: ${findUser('Bravo')}?.localMute, charlie: ${findUser('Charlie')}?.localVolume })`;
+  const asChosen = `(({ bravo, charlie }) => bravo === true && charlie === 0.3)(${chosen})`;
+  await page.waitFor(asChosen);
+
+  environment.server.drop('Alpha');
+  await page.waitFor(`mutter.client.state === 'reconnecting'`);
+  assert.equal(await page.eval(`document.querySelectorAll('.talking, .speaking').length`), 0);
+  assert.equal(await page.eval(`document.getElementById('talkers').textContent`), '');
+  await page.waitFor(`mutter.client.state === 'connected'`, { timeout: 15_000 });
+  assert.deepEqual(await page.eval(chosen), { bravo: true, charlie: 0.3 });
+
+  await bravo.close();
+  await page.waitFor(`!${findUser('Bravo')}`);
+  bravo = await openClient(environment, 'Bravo');
+  await page.waitFor(`!!${findUser('Bravo')}`);
+  assert.deepEqual(await page.eval(chosen), { bravo: true, charlie: 0.3 });
+  for (const client of [page, bravo, charlie]) {
+    assert.deepEqual(client.errors(), []);
+  }
+});
