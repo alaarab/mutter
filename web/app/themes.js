@@ -1,7 +1,7 @@
 import { THEMES, DEFAULT_THEME } from './theme-data.js';
 import { appearanceForSettings, themeName } from './preferences.js';
 
-export { THEMES, DEFAULT_THEME, appearanceForSettings };
+export { THEMES };
 
 const systemAppearance = matchMedia('(prefers-color-scheme: light)');
 let currentTheme = DEFAULT_THEME;
