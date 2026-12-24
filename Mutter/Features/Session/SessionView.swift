@@ -120,7 +120,7 @@ struct SessionView: View {
             let count = session.users.count
             let ch = session.myChannel?.name ?? ""
             return "\(count) online · in \(ch)"
-        case .connecting, .resolving, .authenticating, .synchronizing: return "Connecting…"
+        case .connecting, .authenticating: return "Connecting…"
         case .reconnecting: return "Reconnecting…"
         case .disconnected: return "Disconnected"
         }

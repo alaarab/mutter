@@ -182,10 +182,8 @@ public struct ConnectionStats: Hashable, Sendable {
 
 public enum ConnectionState: Hashable, Sendable {
     case disconnected
-    case resolving
     case connecting
     case authenticating
-    case synchronizing
     case connected
     case reconnecting(attempt: Int)
 
@@ -212,7 +210,6 @@ public enum ConnectionError: Error, LocalizedError, Sendable {
     case network(String)
     case closedByServer
     case timeout
-    case invalidResponse(String)
 
     public var errorDescription: String? {
         switch self {
@@ -224,7 +221,6 @@ public enum ConnectionError: Error, LocalizedError, Sendable {
         case .network(let message): return message
         case .closedByServer: return "The server closed the connection."
         case .timeout: return "The server stopped responding."
-        case .invalidResponse(let detail): return "Unexpected data from server: \(detail)"
         }
     }
 }
