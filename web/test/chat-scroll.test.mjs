@@ -150,3 +150,20 @@ test('three movers abbreviate at phone width and expand on click', { timeout: 60
   assert.ok((await reader.eval(DISTANCE_FROM_BOTTOM)) < 2, 'expanding the latest notice keeps the bottom in view');
   assert.deepEqual(reader.errors(), []);
 });
+
+test('a long conversation keeps only its latest rows, still at the bottom', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Reader');
+  await page.eval(`(() => {
+    for (let line = 1; line <= 700; line++) {
+      const detail = { id: 'line-' + line, date: new Date(), senderSession: 99, senderName: 'Writer', html: 'Line ' + line, scope: { channelId: 0 }, own: false };
+      mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
+    }
+  })()`);
+  const rows = await page.eval(ROW_COUNT);
+  assert.ok(rows >= 550 && rows <= 650, `${rows} rows`);
+  assert.equal(await page.eval(`document.querySelector('#messages .row:last-child .content').textContent`), 'Line 700');
+  assert.ok((await page.eval(DISTANCE_FROM_BOTTOM)) < 2);
+  assert.deepEqual(page.errors(), []);
+});

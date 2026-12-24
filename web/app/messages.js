@@ -7,6 +7,8 @@ const GROUP_WINDOW_MS = 7 * 60_000;
 const PRESENCE_WINDOW_MS = 30_000;
 const presenceGroups = new WeakMap();
 const MAX_ROWS = 600;
+// Removing the first row restyles all the others, so the old ones go together.
+const TRIM_ROWS = 50;
 const BOTTOM_THRESHOLD_PX = 40;
 const FRESH_MS = 3000;
 // Code longer than this starts folded to its first few lines.
@@ -108,10 +110,11 @@ export class MessageList {
       else this.sizeWatcher.observe(row);
     }
     this.previous = message;
-    while (this.box.children.length > MAX_ROWS) {
-      const oldest = this.box.firstChild;
-      this.sizeWatcher.unobserve(oldest);
-      oldest.remove();
+    if (this.box.children.length > MAX_ROWS + TRIM_ROWS) {
+      for (const oldest of Array.from(this.box.children).slice(0, TRIM_ROWS)) {
+        this.sizeWatcher.unobserve(oldest);
+        oldest.remove();
+      }
     }
     if (stick) {
       this.box.scrollTop = this.box.scrollHeight;
