@@ -75,6 +75,7 @@ public final class MumbleClient {
     private var lastControlReceiveAt = Date()
     private var lastUDPReply: Date?
     private var udpAvailable = false
+    private var hasAskedForTunnel = false
     private var tcpPingSamples: [Double] = []
     private var udpPingSamples: [Double] = []
     private var tcpPacketsSent: UInt32 = 0
@@ -216,6 +217,7 @@ public final class MumbleClient {
         voice?.cancel()
         voice = nil
         udpAvailable = false
+        hasAskedForTunnel = false
         lastUDPReply = nil
         isSynced = false
         while !undeliveredTexts.isEmpty {
@@ -705,6 +707,7 @@ public final class MumbleClient {
         case .ping(let ping):
             if !viaTunnel {
                 lastUDPReply = Date()
+                hasAskedForTunnel = false
                 let roundTrip = Double(nowMicros() &- ping.timestamp) / 1000.0
                 if roundTrip >= 0 && roundTrip < 60_000 {
                     udpPingSamples.append(roundTrip)
@@ -844,12 +847,23 @@ public final class MumbleClient {
             }
         }
 
+        if !udpAvailable { askForTunnel() }
+
         if crypt.isValid, udpAvailable,
            Date().timeIntervalSince(crypt.lastGood) > 5, Date().timeIntervalSince(crypt.lastRequest) > 5 {
             crypt.markResyncRequested()
             send(CryptSetupMessage())
         }
         publishStats()
+    }
+
+    /// The server keeps sending a client its voice over UDP until that client
+    /// tunnels a packet itself. Someone who only listens would hear nothing, so
+    /// tunnel a ping, which the server does not pass on to anyone.
+    private func askForTunnel() {
+        guard isSynced, !hasAskedForTunnel else { return }
+        hasAskedForTunnel = true
+        send(UDPTunnelMessage(packet: VoiceCodec.encodePing(UDPPing(timestamp: nowMicros()), format: wireFormat)))
     }
 
     private func publishStats() {
