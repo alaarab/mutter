@@ -46,6 +46,20 @@ class WebRtcRuntime(private val context: Context) {
 
 const val MAXIMUM_CANDIDATES = 256
 const val MAXIMUM_CANDIDATE_LENGTH = 4096
+const val TRICKLE_BATCH_MILLISECONDS = 250L
+
+/**
+ * The number tagging one watch of a share. The offer and answer for that watch carry it too, so one
+ * still on its way for an earlier watch can't be mistaken for it. Older clients send none.
+ */
+fun watchTag(message: JSONObject): Long? = if (message.has("n")) message.optLong("n") else null
+
+fun isForAnotherWatch(message: JSONObject, tag: Long?): Boolean {
+    val theirs = watchTag(message)
+    return theirs != null && tag != null && theirs != tag
+}
+
+fun JSONObject.withWatchTag(tag: Long?): JSONObject = apply { if (tag != null) put("n", tag) }
 
 fun readIceCandidates(message: JSONObject): List<IceCandidate> {
     val candidates = message.optJSONArray("c") ?: return emptyList()

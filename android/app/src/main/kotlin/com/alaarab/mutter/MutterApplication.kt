@@ -51,6 +51,8 @@ class MutterApplication : Application() {
 
     fun connect(server: Server) {
         store.saveServer(server)
+        // A screen share belongs to the people it was started for, not to the next server.
+        sharer.stop()
         client.connect(server)
         ContextCompat.startForegroundService(this, Intent(this, VoiceService::class.java))
     }

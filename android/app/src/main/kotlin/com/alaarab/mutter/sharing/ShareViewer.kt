@@ -1,7 +1,9 @@
 package com.alaarab.mutter.sharing
 
 import com.alaarab.mutter.data.AppStore
+import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.protocol.MumbleConnection
+import kotlin.random.Random
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -30,16 +32,19 @@ class ShareViewer(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var peer: PeerConnection? = null
+    private var tag = 0L
     private var ready = false
     private val pendingIce = mutableListOf<IceCandidate>()
+    private val foundIce = mutableListOf<IceCandidate>()
+    private var trickle: Job? = null
 
     init {
         signals.listen(::handle)
         scope.launch {
             client.state.collect { state ->
                 if (!state.connected) return@collect
-                shares.update { list -> list.filter { it.sender in state.users } }
-                if (watching.value?.sender?.let { it !in state.users } == true) stop()
+                shares.update { list -> list.filter { isInMyChannel(state, it.sender) } }
+                if (watching.value?.let { isInMyChannel(state, it.sender) } == false) stop()
             }
         }
     }
@@ -48,7 +53,7 @@ class ShareViewer(
         val id = message.optString("id")
         when (message.optString("t")) {
             "announce" ->
-                if (id.isNotBlank() && sender in client.state.value.users) {
+                if (isInMyChannel(client.state.value, sender)) {
                     val name = client.state.value.users[sender]?.name
                     val camera = message.optString("kind") == "camera"
                     val title =
@@ -67,8 +72,11 @@ class ShareViewer(
                 if (watching.value?.let { it.id == id && it.sender == sender } == true) stop()
             }
             "offer" ->
-                if (watching.value?.let { it.id == id && it.sender == sender } == true)
-                    accept(message.optString("sdp"))
+                if (
+                    watching.value?.let { it.id == id && it.sender == sender } == true &&
+                        !isForAnotherWatch(message, tag)
+                )
+                    accept(message.optString("sdp"), watchTag(message))
             "ice" ->
                 if (watching.value?.let { it.id == id && it.sender == sender } == true)
                     readIceCandidates(message).forEach { candidate ->
@@ -82,17 +90,14 @@ class ShareViewer(
         stop()
         watching.value = share
         status.value = "Connecting…"
-        send("watch")
+        tag = Random.nextInt(Int.MAX_VALUE).toLong()
+        send("watch", JSONObject().withWatchTag(tag))
     }
 
     fun stop() {
         send("leave")
-        peer?.close()
-        peer?.dispose()
-        peer = null
-        ready = false
+        closePeer()
         pendingIce.clear()
-        video.value = null
         watching.value = null
     }
 
@@ -100,6 +105,36 @@ class ShareViewer(
         stop()
         shares.value = emptyList()
         signals.clear()
+    }
+
+    /** A share is an offer to the people in one channel, until either side leaves it. */
+    private fun isInMyChannel(state: SessionState, sender: Int): Boolean {
+        val me = state.self ?: return false
+        return state.users[sender]?.channel == me.channel
+    }
+
+    private fun closePeer() {
+        peer?.close()
+        peer?.dispose()
+        peer = null
+        video.value = null
+        ready = false
+        trickle?.cancel()
+        trickle = null
+        foundIce.clear()
+    }
+
+    /** Sends the candidates found within a moment together: each message uses up send allowance. */
+    private fun trickle(candidate: IceCandidate) {
+        foundIce.add(candidate)
+        if (trickle?.isActive == true) return
+        trickle =
+            scope.launch {
+                delay(TRICKLE_BATCH_MILLISECONDS)
+                val batch = candidateList(*foundIce.toTypedArray())
+                foundIce.clear()
+                send("ice", JSONObject().put("c", batch))
+            }
     }
 
     private fun send(type: String, fields: JSONObject = JSONObject()) {
@@ -111,10 +146,9 @@ class ShareViewer(
         )
     }
 
-    private fun accept(sdp: String) {
-        peer?.close()
-        peer?.dispose()
-        ready = false
+    private fun accept(sdp: String, offerTag: Long?) {
+        closePeer()
+        lateinit var connection: PeerConnection
         val observer =
             object : PeerConnection.Observer {
                 override fun onSignalingChange(state: PeerConnection.SignalingState) {}
@@ -128,7 +162,7 @@ class ShareViewer(
                 override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
 
                 override fun onIceCandidate(candidate: IceCandidate) {
-                    scope.launch { send("ice", JSONObject().put("c", candidateList(candidate))) }
+                    scope.launch { if (peer === connection) trickle(candidate) }
                 }
 
                 override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
@@ -149,7 +183,7 @@ class ShareViewer(
                     (receiver.track() as? AudioTrack)?.setEnabled(false)
                 }
             }
-        val connection =
+        connection =
             runtime.factory.createPeerConnection(
                 runtime.configuration(store.settings.value),
                 observer,
@@ -173,7 +207,9 @@ class ShareViewer(
                                                 if (peer === connection)
                                                     send(
                                                         "answer",
-                                                        JSONObject().put("sdp", answer.description),
+                                                        JSONObject()
+                                                            .put("sdp", answer.description)
+                                                            .withWatchTag(offerTag),
                                                     )
                                             }
                                         }

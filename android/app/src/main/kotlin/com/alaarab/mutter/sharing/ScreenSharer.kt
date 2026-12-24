@@ -53,7 +53,7 @@ class ScreenSharer(
     val sharing = MutableStateFlow<OwnScreenShare?>(null)
     val problem = MutableStateFlow<String?>(null)
 
-    private class ViewerConnection(val connection: PeerConnection) {
+    private class ViewerConnection(val connection: PeerConnection, val tag: Long?) {
         var descriptionSent = false
         var answered = false
         var connected = false
@@ -146,8 +146,7 @@ class ScreenSharer(
         val ending = capture ?: return
         capture = null
         signals.send(ending.announced.toList(), JSONObject().put("t", "stop").put("id", ending.id))
-        ending.viewers.values.forEach(::closeViewer)
-        ending.viewers.clear()
+        ending.viewers.keys.toList().forEach { closeViewer(ending, it) }
         bestEffort { ending.capturer.stopCapture() }
         ending.capturer.dispose()
         ending.track.dispose()
@@ -161,10 +160,10 @@ class ScreenSharer(
         val current = capture ?: return
         if (message.optString("id") != current.id) return
         when (message.optString("t")) {
-            "watch" -> offer(current, sender)
-            "answer" -> answer(current, sender, message.optString("sdp"))
+            "watch" -> offer(current, sender, watchTag(message))
+            "answer" -> answer(current, sender, message)
             "leave" -> {
-                current.viewers.remove(sender)?.let(::closeViewer)
+                closeViewer(current, sender)
                 publishViewers()
             }
             "ice" ->
@@ -181,8 +180,11 @@ class ScreenSharer(
     private fun followSession(state: SessionState) {
         val current = capture ?: return
         if (!state.connected) {
-            if (state.status == "disconnected") stop()
-            return
+            if (state.status == "disconnected") return stop()
+            // Everyone saw us leave and dropped the share. Announce it again once reconnected.
+            current.viewers.keys.toList().forEach { closeViewer(current, it) }
+            current.announced.clear()
+            return publishViewers()
         }
         watchLimiter.forgetAllExcept(state.users.keys)
         val members = channelMembers(state).toSet()
@@ -191,9 +193,7 @@ class ScreenSharer(
             current.announced.removeAll(departed.toSet())
             signals.send(departed, JSONObject().put("t", "stop").put("id", current.id))
         }
-        current.viewers.keys.filter { it !in members }.forEach { session ->
-            current.viewers.remove(session)?.let(::closeViewer)
-        }
+        current.viewers.keys.filter { it !in members }.forEach { closeViewer(current, it) }
         val newcomers = members.filter { it !in current.announced }
         announce(current, newcomers)
         publishViewers()
@@ -226,18 +226,18 @@ class ScreenSharer(
         )
     }
 
-    private fun offer(current: Capture, viewerSession: Int) {
+    private fun offer(current: Capture, viewerSession: Int, tag: Long?) {
         if (!isChannelMember(viewerSession)) return
         if (!watchLimiter.allow(viewerSession)) return
         current.announced.add(viewerSession)
-        current.viewers.remove(viewerSession)?.let(::closeViewer)
+        closeViewer(current, viewerSession)
         lateinit var viewer: ViewerConnection
         val connection =
             runtime.factory.createPeerConnection(
                 runtime.configuration(store.settings.value),
                 observer(viewerSession) { viewer },
             ) ?: return
-        viewer = ViewerConnection(connection)
+        viewer = ViewerConnection(connection, tag)
         current.viewers[viewerSession] = viewer
         val transceiver =
             connection.addTransceiver(
@@ -260,21 +260,24 @@ class ScreenSharer(
             viewer.descriptionSent = true
             signals.send(
                 listOf(viewerSession),
-                JSONObject().put("t", "offer").put("id", current.id).put("sdp", description),
-                "offer:$viewerSession:${current.id}",
+                JSONObject()
+                    .put("t", "offer")
+                    .put("id", current.id)
+                    .put("sdp", description)
+                    .withWatchTag(tag),
+                offerKey(current, viewerSession),
             )
         }
     }
 
     private fun closeIfCurrent(current: Capture, viewerSession: Int, viewer: ViewerConnection) {
-        if (current.viewers[viewerSession] === viewer) {
-            current.viewers.remove(viewerSession)
-            closeViewer(viewer)
-        }
+        if (current.viewers[viewerSession] === viewer) closeViewer(current, viewerSession)
     }
 
-    private fun answer(current: Capture, viewerSession: Int, sdp: String) {
+    private fun answer(current: Capture, viewerSession: Int, message: JSONObject) {
         val viewer = current.viewers[viewerSession] ?: return
+        if (isForAnotherWatch(message, viewer.tag)) return
+        val sdp = message.optString("sdp")
         if (sdp.isBlank() || viewer.answered) return
         viewer.connection.setRemoteDescription(
             object : SdpObserver {
@@ -326,10 +329,8 @@ class ScreenSharer(
                     if (
                         state == PeerConnection.PeerConnectionState.FAILED ||
                             state == PeerConnection.PeerConnectionState.CLOSED
-                    ) {
-                        current.viewers.remove(viewerSession)
-                        closeViewer(connection)
-                    }
+                    )
+                        closeViewer(current, viewerSession)
                     publishViewers()
                 }
             }
@@ -379,7 +380,13 @@ class ScreenSharer(
             }
     }
 
-    private fun closeViewer(viewer: ViewerConnection) {
+    private fun offerKey(current: Capture, viewerSession: Int) =
+        "offer:$viewerSession:${current.id}"
+
+    private fun closeViewer(current: Capture, viewerSession: Int) {
+        val viewer = current.viewers.remove(viewerSession) ?: return
+        // An offer still waiting for this connection must not answer a later watch.
+        signals.drop(offerKey(current, viewerSession))
         viewer.trickle?.cancel()
         viewer.connection.close()
         viewer.connection.dispose()
@@ -440,7 +447,6 @@ class ScreenSharer(
         const val MAXIMUM_BITRATE = 2_500_000
         const val LONGEST_EDGE = 1280
         const val GATHERING_DEADLINE_MILLISECONDS = 2500L
-        const val TRICKLE_BATCH_MILLISECONDS = 250L
 
         fun captureSize(displayWidth: Int, displayHeight: Int): Pair<Int, Int> {
             val longest = maxOf(displayWidth, displayHeight, 1)
