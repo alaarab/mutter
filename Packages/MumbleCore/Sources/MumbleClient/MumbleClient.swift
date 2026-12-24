@@ -44,7 +44,7 @@ public final class MumbleClient {
     public var onPluginData: (@MainActor (PluginDataTransmissionMessage) -> Void)?
     public var prepareMessageForDisplay: ((String) -> Void)?
 
-    private let queue = DispatchQueue(label: "mutter.mumble.client", qos: .userInteractive)
+    let queue = DispatchQueue(label: "mutter.mumble.client", qos: .userInteractive)
     private let messagePreparationQueue = DispatchQueue(label: "mutter.mumble.messages", qos: .userInitiated)
     private static let handshakeTimeout: TimeInterval = 30
     private var control: ControlConnection?
@@ -62,7 +62,7 @@ public final class MumbleClient {
     private var undeliveredTexts: [(id: UUID, pingStamp: UInt64)] = []
     private var lastPingStamp: UInt64 = 0
     private var intentionalDisconnect = false
-    private var reconnectAttempt = 0
+    private(set) var reconnectAttempt = 0
     private var reconnectWorkItem: DispatchWorkItem?
     private var isRestoringRoster = false
     private var usernameOverride: String?
@@ -90,15 +90,23 @@ public final class MumbleClient {
     private var registeredSessions: [VoiceTargetID: [UInt32]] = [:]
     /// Where you were when the connection dropped.
     private var lostChannel: Channel?
-    private var connectionNumber = 0
+    private(set) var connectionNumber = 0
     private var serverNumber = 0
     private var nextUserArrivalNumber = 0
     private var channels: [UInt32: Channel] = [:]
 
+    private let network = NWPathMonitor()
+
     @MainActor
     public init() {
         session = ServerSession()
+        network.pathUpdateHandler = { [weak self] path in
+            if path.status == .satisfied { self?.networkReturned() }
+        }
+        network.start(queue: queue)
     }
+
+    deinit { network.cancel() }
 
     public func connect(to endpoint: ServerEndpoint, options: ConnectionOptions) {
         queue.async {
@@ -270,7 +278,7 @@ public final class MumbleClient {
     }
 
     private func scheduleReconnect(_ retry: Bool, error: ConnectionError) {
-        if retry && reconnectAttempt < 6 {
+        if retry {
             reconnectAttempt += 1
             let attempt = reconnectAttempt
             let delay = min(30.0, pow(2.0, Double(attempt)))
@@ -280,14 +288,9 @@ public final class MumbleClient {
                 session.lastError = error
                 session.isTransmitting = false
                 session.markEveryoneQuiet()
-                session.appendNotice(.disconnected(reason: error.errorDescription))
+                if attempt == 1 { session.appendNotice(.disconnected(reason: error.errorDescription)) }
             }
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.intentionalDisconnect, self.control == nil else { return }
-                self.reconnectWorkItem = nil
-                self.ui { $0.state = .connecting }
-                self.openControl()
-            }
+            let work = DispatchWorkItem { [weak self] in self?.reconnect() }
             reconnectWorkItem = work
             queue.asyncAfter(deadline: .now() + delay, execute: work)
         } else {
@@ -301,7 +304,22 @@ public final class MumbleClient {
         }
     }
 
-    private func handleControl(_ event: ControlConnection.Event) {
+    private func reconnect() {
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        guard !intentionalDisconnect, control == nil else { return }
+        ui { $0.state = .connecting }
+        openControl()
+    }
+
+    /// The phone is on a network again: try now, and soon after that, whatever the delay was.
+    func networkReturned() {
+        guard reconnectAttempt > 0 else { return }
+        reconnectAttempt = 1
+        if reconnectWorkItem != nil { reconnect() }
+    }
+
+    func handleControl(_ event: ControlConnection.Event) {
         switch event {
         case .ready:
             startHandshakeTimeout()
