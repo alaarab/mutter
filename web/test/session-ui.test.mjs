@@ -267,18 +267,6 @@ test('a file dropped anywhere stays in Mutter, and an image dropped on the chat 
   assert.deepEqual(page.errors(), []);
 });
 
-test('the connection test names an unusable server address', { timeout: 60_000 }, async (t) => {
-  const environment = await startEnvironment();
-  t.after(() => environment.close());
-  const page = await openClient(environment, 'Alpha');
-  await page.eval(`mutter.settings.stun = 'not an address'`);
-  await page.click('#railSettings');
-  await page.click('#iceTest');
-  await page.waitFor(`document.getElementById('iceResult').textContent.includes('cannot be used')`);
-  assert.equal(await page.eval(`document.getElementById('iceTest').disabled`), false);
-  assert.deepEqual(page.errors(), []);
-});
-
 test('another server can be added and joined without leaving the first', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

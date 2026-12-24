@@ -1453,15 +1453,8 @@ $('iceTest').onclick = async () => {
   output.hidden = false;
   output.textContent = 'Gathering…';
   $('iceTest').disabled = true;
-  let result;
-  try {
-    result = await probeIce(settings);
-  } catch (error) {
-    output.textContent = `The STUN or TURN address cannot be used: ${error.message}`;
-    return;
-  } finally {
-    $('iceTest').disabled = false;
-  }
+  const result = await probeIce(settings);
+  $('iceTest').disabled = false;
   const has = (type) => type in result.types;
   const relayLine = has('relay') ? 'yes' : result.turn ? 'no — the relay did not answer' : 'not configured';
   const lines = [
