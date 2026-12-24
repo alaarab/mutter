@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alaarab.mutter.MutterApplication
+import com.alaarab.mutter.audio.VoiceBitrate
 import com.alaarab.mutter.data.*
 import com.alaarab.mutter.protocol.Proto
 
@@ -55,7 +56,8 @@ fun ServerInfo(app: MutterApplication, state: SessionState) {
                 SectionDivider()
                 DetailRow("Ping", "${state.ping} ms")
                 SectionDivider()
-                DetailRow("Codec", "Opus ${settings.bitrate / 1000} kbit/s · 20 ms")
+                val bitrate = VoiceBitrate.limited(settings.bitrate, state.maxBandwidth)
+                DetailRow("Codec", "Opus ${bitrate / 1000} kbit/s · 20 ms")
             }
         }
         item {

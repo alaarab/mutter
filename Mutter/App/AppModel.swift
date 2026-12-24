@@ -86,6 +86,7 @@ final class AppModel {
                 }
             }
         }
+        client.didChangeBandwidthLimit = { [weak self] in self?.applyAudioSettings() }
         client.didAcceptCertificate = { [weak self] endpoint, info in
             Task { @MainActor in
                 self?.servers.setFingerprint(info.sha256Fingerprint, for: endpoint)
@@ -268,7 +269,7 @@ final class AppModel {
     func applyAudioSettings() {
         audio.transmitMode = settings.transmitMode
         audio.vadThresholdDb = settings.vadThresholdDb
-        audio.bitrate = Int32(settings.bitrate)
+        audio.bitrate = Int32(VoiceBitrate.limited(settings.bitrate, maxBandwidth: session.serverInfo.maxBandwidth, frameMilliseconds: settings.frameMilliseconds))
         audio.frameMilliseconds = settings.frameMilliseconds
         // Reassigning the route would also drop a headset chosen for this call.
         if audio.route != settings.audioRoute { audio.route = settings.audioRoute }

@@ -96,6 +96,14 @@ final class VoicePacketTests: XCTestCase {
         XCTAssertEqual(VoiceWireFormat(serverVersion: ProtocolVersion(1, 6, 1)), .protobuf)
     }
 
+    func testVoiceBitrateLeavesRoomForPacketHeaders() {
+        XCTAssertEqual(VoiceBitrate.limited(40_000, maxBandwidth: nil, frameMilliseconds: 20), 40_000)
+        XCTAssertEqual(VoiceBitrate.limited(96_000, maxBandwidth: 558_000, frameMilliseconds: 20), 96_000)
+        XCTAssertEqual(VoiceBitrate.limited(96_000, maxBandwidth: 72_000, frameMilliseconds: 20), 54_400)
+        XCTAssertEqual(VoiceBitrate.limited(96_000, maxBandwidth: 72_000, frameMilliseconds: 10), 36_800)
+        XCTAssertEqual(VoiceBitrate.limited(40_000, maxBandwidth: 10_000, frameMilliseconds: 20), 8000)
+    }
+
     func testServerProbe() {
         let request = ServerProbe.request(identifier: 0x0102030405060708)
         XCTAssertEqual([UInt8](request), [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
