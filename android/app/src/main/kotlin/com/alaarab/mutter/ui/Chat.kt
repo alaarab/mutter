@@ -27,7 +27,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -378,7 +377,6 @@ private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: In
     val bytes =
         context.contentResolver.openInputStream(uri)?.use { it.readBounded(20 * 1024 * 1024) }
             ?: error("Could not read image")
-    require(bytes.size <= 20 * 1024 * 1024) { "Choose an image smaller than 20 MB." }
     var bitmap =
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) {
             decoder,

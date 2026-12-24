@@ -82,7 +82,6 @@ data class CertificatePrompt(
     val fingerprint: String,
     val previous: String,
     val subject: String,
-    val issuer: String,
     val validUntil: String,
 )
 
