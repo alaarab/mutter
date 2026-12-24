@@ -67,6 +67,25 @@ class StorageTest {
     }
 
     @Test
+    fun losingTheStorageKeyLeavesAWorkingDefaultIdentity() {
+        Identities(AppStore(context)).create("Mutter", "default")
+        for (name in listOf("settings.enc", "identity-default.enc")) {
+            val file = File(directory, name)
+            val encrypted = file.readBytes()
+            encrypted[encrypted.lastIndex] = (encrypted.last().toInt() xor 1).toByte()
+            file.writeBytes(encrypted)
+        }
+        val recovered = AppStore(context)
+        assertNotNull(recovered.recoveryNotice.value)
+        assertTrue(Identities(recovered).keyManagers("default").isNotEmpty())
+        assertTrue(
+            directory.listFiles().orEmpty().any {
+                it.name.startsWith("identity-default.enc.unreadable-")
+            }
+        )
+    }
+
+    @Test
     fun selfMuteAndDeafenSurviveARelaunch() {
         val store = AppStore(context)
         assertFalse(store.settings.value.selfMute)
