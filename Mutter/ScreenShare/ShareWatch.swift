@@ -47,10 +47,6 @@ final class ShareWatch: NSObject {
         share = updated
     }
 
-    func endWithMessage(_ message: String) {
-        connectionState = message
-    }
-
     func receiveOffer(_ sdp: String) {
         Task { await accept(offer: sdp) }
     }

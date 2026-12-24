@@ -20,8 +20,6 @@ final class BroadcastReceiver {
     private var poolHeight = 0
     private let readChunkSize = 64 * 1024
 
-    var isAvailable: Bool { BroadcastChannel.socketURL != nil }
-
     func start() -> Bool {
         guard let url = BroadcastChannel.socketURL else { return false }
         return queue.sync { listen(at: url.path) }
