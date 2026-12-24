@@ -6,6 +6,8 @@ import androidx.core.graphics.scale
 import androidx.core.text.htmlEncode
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -400,6 +402,11 @@ private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: In
                 (info.size.width * scale).toInt().coerceAtLeast(1),
                 (info.size.height * scale).toInt().coerceAtLeast(1),
             )
+            // JPEG has no transparency, and turns what was clear black.
+            decoder.setPostProcessor { canvas ->
+                canvas.drawColor(android.graphics.Color.WHITE, PorterDuff.Mode.DST_OVER)
+                PixelFormat.OPAQUE
+            }
         }
     try {
         repeat(8) { iteration ->

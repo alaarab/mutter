@@ -10,6 +10,7 @@ import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.text.style.URLSpan
+import android.util.LruCache
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -33,6 +34,13 @@ import kotlinx.coroutines.withContext
 
 private const val INLINE_PARSE_CHARACTERS = 4000
 private const val LONGEST_IMAGE_SIDE = 1280
+private const val DECODED_IMAGE_BYTES = 24 * 1024 * 1024
+
+/** Without this, scrolling back to a picture decodes it again and moves the chat as it appears. */
+private val decodedImages =
+    object : LruCache<String, Bitmap>(DECODED_IMAGE_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap) = key.length + value.allocationByteCount
+    }
 
 internal fun annotatedMessage(html: String, color: Color): AnnotatedString {
     val source =
@@ -91,6 +99,7 @@ private fun decodeSharedImage(source: String): Bitmap? =
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         }
         .getOrNull()
+        ?.also { decodedImages.put(source, it) }
 
 @Composable
 fun RichMessage(html: String, color: Color = LocalPalette.current.body) {
@@ -112,8 +121,9 @@ fun RichMessage(html: String, color: Color = LocalPalette.current.body) {
     images.forEach { src ->
         if (src.startsWith("data:image/") && src.length < 3 * 1024 * 1024) {
             val bitmap by
-                produceState<Bitmap?>(null, src) {
-                    value = withContext(Dispatchers.IO) { decodeSharedImage(src) }
+                produceState<Bitmap?>(decodedImages[src], src) {
+                    value =
+                        decodedImages[src] ?: withContext(Dispatchers.IO) { decodeSharedImage(src) }
                 }
             bitmap?.let {
                 Image(
