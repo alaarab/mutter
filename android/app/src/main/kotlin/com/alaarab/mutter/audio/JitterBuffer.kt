@@ -321,7 +321,14 @@ class JitterBuffer(slotCount: Int = 64, val maximumPayloadBytes: Int = 1500) {
                             return fadeOut()
                         } else {
                             becomeIdle()
-                            return null
+                            // The next sentence may have begun to arrive while this one played out.
+                            val following = earliestSlot()
+                            if (following < 0) return null
+                            position = slotFrames[following]
+                            state = State.BUFFERING
+                            resetDecoderOnStart = true
+                            hasPlayed = false
+                            continue
                         }
                     }
 
@@ -340,7 +347,7 @@ class JitterBuffer(slotCount: Int = 64, val maximumPayloadBytes: Int = 1500) {
                         }
                         if (quiet && canDrop(index)) {
                             slotUsed[index] = false
-                            position += units
+                            advance(units)
                             val dropped = units * UNIT_SAMPLES
                             if (recentLow != NONE) recentLow -= dropped
                             if (windowLow != NONE) windowLow -= dropped
@@ -349,8 +356,8 @@ class JitterBuffer(slotCount: Int = 64, val maximumPayloadBytes: Int = 1500) {
                         }
                         slotUsed[index] = false
                         val step = makeStep(Action.PLAY, index, units * UNIT_SAMPLES, 1f)
-                        position += units
                         endPending = slotTerminators[index]
+                        advance(units)
                         lossRunSamples = 0
                         isDry = false
                         noteBufferedLevel()
@@ -387,6 +394,20 @@ class JitterBuffer(slotCount: Int = 64, val maximumPayloadBytes: Int = 1500) {
     }
 
     // Helpers
+
+    /**
+     * Moves on past what just played. A packet that starts before that belongs to time already
+     * played: a sender whose packets overlap, or one that ends on the frame it just sent.
+     */
+    private fun advance(units: Int) {
+        position += units
+        for (index in slotUsed.indices) {
+            if (!slotUsed[index] || slotFrames[index] >= position) continue
+            slotUsed[index] = false
+            endPending = endPending || slotTerminators[index]
+            statistics.late += 1
+        }
+    }
 
     private fun newestEnd(): Long {
         var end = position
@@ -537,7 +558,6 @@ class JitterBuffer(slotCount: Int = 64, val maximumPayloadBytes: Int = 1500) {
     }
 
     private fun becomeIdle() {
-        clearSlots()
         state = State.IDLE
         waitedSamples = 0
         gain = 0f
