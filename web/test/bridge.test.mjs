@@ -538,3 +538,51 @@ test('tunnelled voice does not wait for the server to acknowledge earlier frames
   const upstream = setNoDelay.mock.calls.filter(call => call.this instanceof tls.TLSSocket && call.this.remotePort === hostile.port);
   assert.deepEqual(upstream.map(call => call.arguments), [[true]]);
 });
+
+test('the bridge keeps a quiet session going', { concurrency: true }, async t => {
+  const silentLane = t.test('someone who only listens is moved to the tunnel when UDP stops answering', async t => {
+    const tunnelled = [];
+    let answered = false;
+    const hostile = await startHostileServer(t, {
+      onControl(type, payload) {
+        if (type === 'connected') hostile.sendCryptSetup();
+        if (type === MessageType.udpTunnel) tunnelled.push(decodeVoice(payload, 'protobuf'));
+      },
+      onDatagram(packet) {
+        if (packet?.kind !== 'ping' || answered) return;
+        answered = true;
+        hostile.sendPong();
+      },
+    });
+    const peer = await connect(t);
+    peer.send({ host: '127.0.0.1', port: hostile.port, fingerprint: hostileIdentity.fingerprint });
+    assert.equal((await peer.next('udp')).up, true);
+    await until(() => peer.messages.some(message => message.event === 'udp'), 'the bridge to give up on UDP', 20_000);
+    assert.equal((await peer.next('udp')).up, false);
+    await until(() => tunnelled.length > 0, 'a tunnelled packet, which makes the server tunnel voice back');
+    assert.deepEqual(tunnelled.map(packet => packet?.kind), ['ping']);
+    await sleep(5500);
+    assert.equal(tunnelled.length, 1, 'the server needs to be told only once');
+  });
+
+  const hiddenPage = t.test('the server still hears from a hidden page whose timers are slowed to one a minute', async t => {
+    const pings = [];
+    const hostile = await startHostileServer(t, {
+      onControl(type, payload) {
+        if (type === MessageType.ping) pings.push({ at: Date.now(), bytes: payload.length });
+      },
+    });
+    const peer = await connect(t);
+    peer.send({ host: '127.0.0.1', port: hostile.port, fingerprint: hostileIdentity.fingerprint });
+    await peer.next('open');
+    hostile.control.write(frame(MessageType.serverSync, new Uint8Array()));
+    await sleep(4000);
+    peer.send(pingMessage(42n));
+    const lastFromPage = Date.now();
+    await until(() => pings.length >= 3, 'two pings from the bridge', 28_000);
+    assert.ok(pings[0].bytes > 0, 'the first ping is the one from the page');
+    assert.ok(pings[1].at - lastFromPage >= 9000, 'the bridge stays out of the way while the page pings');
+    assert.ok(pings[1].at - lastFromPage < 20_000 && pings[2].at - pings[1].at < 20_000, 'servers drop a client after 30 s');
+  });
+  await Promise.all([silentLane, hiddenPage]);
+});

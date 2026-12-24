@@ -32,6 +32,11 @@ while TCP retransmits, then dumps the backlog; over UDP a lost packet is just a 
 The Server tab says which lane is in use and counts delivery stalls, playback underruns and
 capture stalls, so a choppy call can be diagnosed from the log.
 
+Two things the bridge does for someone who is only listening. When UDP stops, it tunnels one ping,
+because the server goes on sending a client's voice over UDP until that client tunnels something
+itself. When the page has sent nothing for ten seconds, it pings the server, because browsers slow
+a hidden page's timers to one a minute and the server drops a client after 30 seconds of silence.
+
 ## Running it
 
 **As a desktop app** — download a build from the releases page and run it; no install, no

@@ -18,6 +18,9 @@ const PORT = Number(process.env.PORT ?? 8788);
 const OPEN_WINDOW = !process.argv.includes('--no-open') && !process.env.NO_OPEN;
 const USE_UDP = !process.argv.includes('--tcp') && process.env.VOICE !== 'tcp';
 const PING_MS = 5000;
+// Browsers slow a hidden, silent page's timers to one a minute, and servers
+// drop a client they have not heard from for 30 seconds.
+const KEEP_ALIVE_AFTER_MS = 10_000;
 const UDP_TIMEOUT_MS = 10_000;
 const RESYNC_MS = 5000;
 const MAX_PING_AGE_MS = 60_000;
@@ -185,10 +188,13 @@ class BridgeSession {
     this.udpUp = false;
     this.udpConnected = false;
     this.lastUdpReply = 0;
+    this.askedForTunnel = false;
     this.lastResyncAsk = 0;
     this.cryptKeyedAt = 0;
     this.roundTripMs = 0;
     this.pingTimer = null;
+    this.keepAliveTimer = null;
+    this.lastSentToServer = 0;
     this.trusted = false;
     this.certificate = null;
     this.closed = false;
@@ -245,8 +251,13 @@ class BridgeSession {
           continue;
         }
       }
-      this.upstreamWriter.write(frame(type, payload));
+      this.sendToServer(type, payload);
     }
+  }
+
+  sendToServer(type, payload) {
+    this.lastSentToServer = Date.now();
+    this.upstreamWriter.write(frame(type, payload));
   }
 
   dial(target) {
@@ -326,6 +337,7 @@ class BridgeSession {
           this.onCryptSetup(decode(type, payload));
         } else if (type === MessageType.serverSync) {
           clearTimeout(this.connectionTimer);
+          this.keepAliveTimer ??= setInterval(() => this.keepAlive(), PING_MS);
         }
         this.connection.send(frame(type, payload), false);
       }
@@ -344,7 +356,13 @@ class BridgeSession {
       this.crypt.setDecryptIV(message.serverNonce);
     } else {
       const ourNonce = new Writer().bytes(2, this.crypt.encryptIV).finish();
-      this.upstreamWriter.write(frame(MessageType.cryptSetup, ourNonce));
+      this.sendToServer(MessageType.cryptSetup, ourNonce);
+    }
+  }
+
+  keepAlive() {
+    if (Date.now() - this.lastSentToServer >= KEEP_ALIVE_AFTER_MS) {
+      this.sendToServer(MessageType.ping, new Uint8Array(0));
     }
   }
 
@@ -404,12 +422,13 @@ class BridgeSession {
     const lastGood = this.crypt.lastGood || this.cryptKeyedAt;
     if (now - lastGood > RESYNC_MS && now - this.lastResyncAsk > RESYNC_MS) {
       this.lastResyncAsk = now;
-      this.upstreamWriter.write(frame(MessageType.cryptSetup, new Uint8Array(0)));
+      this.sendToServer(MessageType.cryptSetup, new Uint8Array(0));
     }
   }
 
   onUdpPong(packet) {
     this.lastUdpReply = Date.now();
+    this.askedForTunnel = false;
     const sentAt = Number(BigInt(packet.timestamp) / 1000n);
     if (sentAt > 0 && this.lastUdpReply - sentAt < MAX_PING_AGE_MS) {
       this.roundTripMs = this.lastUdpReply - sentAt;
@@ -423,16 +442,31 @@ class BridgeSession {
     if (!this.udpConnected || !this.crypt.isValid) {
       return;
     }
-    const encrypted = this.crypt.encrypt(encodePing(BigInt(Date.now()) * 1000n, this.wireFormat));
+    const encrypted = this.crypt.encrypt(this.voicePing());
     if (encrypted) {
       this.udp.send(encrypted);
     }
   }
 
+  voicePing() {
+    return encodePing(BigInt(Date.now()) * 1000n, this.wireFormat);
+  }
+
   tick() {
     this.ping();
-    if (this.udpUp && Date.now() - this.lastUdpReply > UDP_TIMEOUT_MS) {
+    if (Date.now() - this.lastUdpReply > UDP_TIMEOUT_MS) {
       this.setUdp(false);
+      this.askForTunnel();
+    }
+  }
+
+  // The server keeps sending a client its voice over UDP until that client
+  // tunnels a packet itself. Someone who only listens would hear nothing, so
+  // tunnel a ping, which the server does not pass on to anyone.
+  askForTunnel() {
+    if (!this.askedForTunnel) {
+      this.askedForTunnel = true;
+      this.sendToServer(MessageType.udpTunnel, this.voicePing());
     }
   }
 
@@ -450,6 +484,7 @@ class BridgeSession {
     this.closed = true;
     clearTimeout(this.connectionTimer);
     clearInterval(this.pingTimer);
+    clearInterval(this.keepAliveTimer);
     this.udp?.close();
     this.udp = null;
     this.udpConnected = false;
