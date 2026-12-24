@@ -75,7 +75,6 @@ function mountIcons() {
     shareBtn: 'screen',
     muteBtn: 'mic',
     deafBtn: 'headphones',
-    settingsBtn: 'settings',
     settingsClose: 'close',
     connectClose: 'close',
     vsLeave: 'leave',
@@ -1216,7 +1215,6 @@ function toggleSettings(open = !isVisible($('settings'))) {
   }
 }
 
-$('settingsBtn').onclick = () => toggleSettings();
 $('railSettings').onclick = () => toggleSettings();
 $('settingsClose').onclick = () => toggleSettings(false);
 

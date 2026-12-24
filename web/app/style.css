@@ -1162,10 +1162,6 @@ input[type=range] {
   height: 28px;
 }
 
-.user-panel #settingsBtn {
-  display: none;
-}
-
 .user-panel .name {
   font-weight: 700;
   font-size: 13.5px;
