@@ -312,21 +312,16 @@ fun VoiceControls(
                     }
                     .testTag("talkButton")
                     .pointerInput(microphoneGranted) {
-                        detectTapGestures(
-                            onPress = {
-                                if (!microphoneGranted) {
-                                    microphone.launch(Manifest.permission.RECORD_AUDIO)
-                                    return@detectTapGestures
-                                }
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                app.audio.held = true
-                                try {
-                                    tryAwaitRelease()
-                                } finally {
-                                    app.audio.held = false
-                                }
+                        if (microphoneGranted)
+                            detectHold { holding ->
+                                if (holding)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                app.audio.held = holding
                             }
-                        )
+                        else
+                            detectTapGestures {
+                                microphone.launch(Manifest.permission.RECORD_AUDIO)
+                            }
                     }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,

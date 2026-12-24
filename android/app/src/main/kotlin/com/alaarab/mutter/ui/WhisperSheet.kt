@@ -1,7 +1,6 @@
 package com.alaarab.mutter.ui
 
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -99,18 +98,10 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                     }
                     .pointerInput(enabled) {
                         if (enabled)
-                            detectTapGestures(
-                                onPress = {
-                                    held = true
-                                    app.audio.whisperHeld = true
-                                    try {
-                                        tryAwaitRelease()
-                                    } finally {
-                                        held = false
-                                        app.audio.whisperHeld = false
-                                    }
-                                }
-                            )
+                            detectHold { holding ->
+                                held = holding
+                                app.audio.whisperHeld = holding
+                            }
                     },
                 contentAlignment = Alignment.Center,
             ) {
