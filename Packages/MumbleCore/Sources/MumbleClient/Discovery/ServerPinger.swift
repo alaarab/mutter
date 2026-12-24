@@ -4,10 +4,8 @@ import Network
 import MumbleProtocol
 
 public struct ServerPingResult: Hashable, Sendable {
-    public var version: ProtocolVersion
     public var users: UInt32
     public var maxUsers: UInt32
-    public var bandwidth: UInt32
     public var latencyMs: Double
 }
 
@@ -40,10 +38,8 @@ public enum ServerPinger {
                         }
                         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - sentAt.uptimeNanoseconds) / 1_000_000
                         finish(ServerPingResult(
-                            version: response.version,
                             users: response.users,
                             maxUsers: response.maxUsers,
-                            bandwidth: response.bandwidth,
                             latencyMs: elapsed
                         ))
                     }

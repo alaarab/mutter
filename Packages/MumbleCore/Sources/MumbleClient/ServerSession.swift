@@ -102,7 +102,6 @@ public final class ServerSession {
     func markEveryoneQuiet() {
         for sessionID in users.keys where users[sessionID]?.isTalking == true {
             users[sessionID]?.isTalking = false
-            users[sessionID]?.lastTalkedAt = Date()
         }
     }
 
