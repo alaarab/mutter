@@ -19,6 +19,7 @@ const CAPTURE_STALL_MS = 150;
 const STALL_LOG_INTERVAL_MS = 2000;
 const DEVICE_LIST_TIMEOUT_MS = 2000;
 const OUTPUT_RETRY_MS = 500;
+const BLOCKED_START_MS = 500;
 export const MICROPHONE_BLOCKED = 'Microphone blocked';
 const MAX_CONCEALED_PACKETS = 3;
 const MAX_GAP_PACKETS = 25;
@@ -187,7 +188,7 @@ export class AudioEngine extends EventTarget {
       if (isStale()) {
         return;
       }
-      await context.resume();
+      await this.#resume(context);
       if (isStale()) {
         return;
       }
@@ -207,6 +208,29 @@ export class AudioEngine extends EventTarget {
     }
     if (!isStale()) {
       this.#emit('state');
+    }
+  }
+
+  // A page that opened by itself, with #auto, stays silent until its first click or key.
+  async #resume(context) {
+    const waiting = new AbortController();
+    const retry = () => context.resume().catch(() => waiting.abort());
+    for (const eventName of ['pointerup', 'keydown']) {
+      window.addEventListener(eventName, retry, { capture: true, signal: waiting.signal });
+    }
+    const say = (text) => {
+      if (this.#context === context) {
+        this.captureError = text;
+        this.#emit('state');
+      }
+    };
+    const notice = setTimeout(() => say('Click to turn on voice'), BLOCKED_START_MS);
+    try {
+      await context.resume();
+    } finally {
+      waiting.abort();
+      clearTimeout(notice);
+      say(null);
     }
   }
 

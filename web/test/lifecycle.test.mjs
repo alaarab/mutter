@@ -513,3 +513,23 @@ test('a dropped connection leaves nobody shown as talking and keeps who is muted
     assert.deepEqual(client.errors(), []);
   }
 });
+
+test('voice that the browser holds back after auto connect starts with the first click', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment({ chromeArgs: ['--autoplay-policy=document-user-activation-required'] });
+  t.after(() => environment.close());
+  const { server, bridge } = environment;
+  const page = await environment.browser.newPage();
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    localStorage.setItem('mutter.servers', JSON.stringify([{ host: '127.0.0.1', port: ${server.port}, username: 'Auto', lastUsed: 1 }]));
+    localStorage.setItem('mutter.certificates', JSON.stringify({ [JSON.stringify(['127.0.0.1', ${server.port}])]: '${server.fingerprint}' }));
+  ` });
+  await page.goto(`${bridge.url}/?source=tone#auto`);
+  const status = `document.getElementById('meStatus').textContent`;
+  await page.waitFor(`mutter.client.state === 'connected' && ${status} === 'Click to turn on voice'`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.send('Input.dispatchMouseEvent', { type, x: 640, y: 300, button: 'left', clickCount: 1 });
+  }
+  await page.waitFor('mutter.audio.isTransmitting', { label: 'voice started' });
+  assert.equal(await page.eval(status), 'Voice activity');
+  assert.deepEqual(page.errors(), []);
+});
