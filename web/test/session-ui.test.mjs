@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startEnvironment, openClient, CANVAS_SHARE, sleep } from './harness.mjs';
+import { startEnvironment, openClient, CANVAS_SHARE, sleep, findUser } from './harness.mjs';
 
 const RECORD_ENCODER = `
   window.encoderBitrates = [];
@@ -193,5 +193,25 @@ test('a press on a button counts even when its icon or label is redrawn meanwhil
   await page.waitFor(`!!document.querySelector('#talkers .names')`, { label: 'someone is talking' });
   await pressDuringRedraw('#talkers .names');
   await page.waitFor(`document.body.dataset.tab === 'voice'`, { label: 'the voice view' });
+  assert.deepEqual(page.errors(), []);
+});
+
+test('the voice view mutes and unmutes someone for you', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+  await page.waitFor(`mutter.client.users.size === 2`);
+  await page.click('#voiceBtn');
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('.room-name .text')].map((name) => name.textContent)`), ['Alpha (you)', 'Bravo']);
+  // Any change of state replaces the user record the tile was made from.
+  await bravo.click('#muteBtn');
+  await page.waitFor(`${findUser('Bravo')}.selfMute`);
+  for (const [action, muted] of [['Mute for me', true], ['Unmute for me', false]]) {
+    await page.click('.room-profile[aria-label="Bravo"]');
+    await page.waitFor(`[...document.querySelectorAll('#popover button')].some((item) => item.textContent === '${action}')`, { label: action });
+    await page.eval(`[...document.querySelectorAll('#popover button')].find((item) => item.textContent === '${action}').click()`);
+    assert.equal(await page.eval(`${findUser('Bravo')}.localMute`), muted);
+  }
   assert.deepEqual(page.errors(), []);
 });

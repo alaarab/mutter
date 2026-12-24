@@ -62,17 +62,18 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
   }
 
   function makeTile(user) {
+    const freshUser = () => client.users.get(user.session) ?? user;
     const picture = avatar(user.name, 'xl');
     picture.style.removeProperty('background');
     const name = el('span', { className: 'room-name' }, el('span', { className: 'glyph' }), el('span', { className: 'text' }));
     const live = el('span', { className: 'room-live', textContent: 'LIVE', hidden: true });
     const profile = el('button', { type: 'button', className: 'room-profile' });
     const watch = el('button', { type: 'button', className: 'room-watch', hidden: true });
-    clickWithoutBubbling(watch, () => onWatch(user));
+    clickWithoutBubbling(watch, () => onWatch(freshUser()));
     const tile = el('div', { className: 'room-tile' }, picture, live, name, profile, watch);
     tile.style.setProperty('--tile', colorFor(user.name));
     tile.style.setProperty('--tile-tint', tintFor(user.name));
-    profile.onclick = () => onUser(profile, user);
+    profile.onclick = () => onUser(profile, freshUser());
     return tile;
   }
 
@@ -147,16 +148,8 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
 
   function render() {
     const channel = client.myChannel;
-    const users = channel && client.isConnected ? [...client.usersIn(channel.channelId)] : [];
-    users.sort((a, b) => {
-      if (a.session === client.me) {
-        return -1;
-      }
-      if (b.session === client.me) {
-        return 1;
-      }
-      return a.name.localeCompare(b.name);
-    });
+    const users = channel && client.isConnected ? client.usersIn(channel.channelId) : [];
+    users.sort((a, b) => (b.session === client.me) - (a.session === client.me));
     const seen = new Set();
     const ordered = [];
     for (const user of users) {
