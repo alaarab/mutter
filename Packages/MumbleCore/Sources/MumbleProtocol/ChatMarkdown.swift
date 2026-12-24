@@ -12,6 +12,8 @@ public enum ChatMarkdown {
     private static let numbered = #/^\s{0,3}(\d{1,9})[.)]\s+(.*)$/#
     private static let quote = #/^\s{0,3}>\s?(.*)$/#
     private static let heading = #/^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/#
+    /// A pasted wall of > would overflow the stack, and nobody can read deeper quotes.
+    private static let maximumQuoteDepth = 16
     private static let marks: [(mark: [Character], tag: String)] = [
         (["*", "*"], "b"), (["_", "_"], "b"), (["~", "~"], "s"), (["*"], "i"), (["_"], "i"),
     ]
@@ -28,7 +30,7 @@ public enum ChatMarkdown {
             .split(separator: "\n", omittingEmptySubsequences: false).map { escape(String($0)) }.joined(separator: "<br />")
     }
 
-    private static func convert(_ source: String) -> String {
+    private static func convert(_ source: String, depth: Int = 0) -> String {
         let lines = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var out = ""
@@ -73,13 +75,13 @@ public enum ChatMarkdown {
                 block("<ol\(start != 1 ? " start=\"\(start)\"" : "")>\(items)</ol>")
                 continue
             }
-            if line.wholeMatch(of: quote) != nil {
+            if depth < maximumQuoteDepth, line.wholeMatch(of: quote) != nil {
                 var quoted: [String] = []
                 while index < lines.count, let match = lines[index].wholeMatch(of: quote) {
                     quoted.append(String(match.1))
                     index += 1
                 }
-                block("<blockquote>\(convert(quoted.joined(separator: "\n")))</blockquote>")
+                block("<blockquote>\(convert(quoted.joined(separator: "\n"), depth: depth + 1))</blockquote>")
                 continue
             }
             if let match = line.wholeMatch(of: heading) {
@@ -122,6 +124,8 @@ public enum ChatMarkdown {
     /// nothing inside them is formatted.
     private static func inline(_ string: String) -> String {
         let text = Array(string)
+        // Marks that nothing closes from here on, so that they are searched for only once.
+        var unclosed: Set<[Character]> = []
         var html = ""
         var index = 0
         while index < text.count {
@@ -142,7 +146,7 @@ public enum ChatMarkdown {
                 index += url.count
                 continue
             }
-            if let span = emphasis(text, index) {
+            if let span = emphasis(text, index, &unclosed) {
                 html += "<\(span.tag)>\(inline(span.inner))</\(span.tag)>"
                 index = span.end
                 continue
@@ -185,23 +189,26 @@ public enum ChatMarkdown {
         return trimmed
     }
 
-    private static func emphasis(_ text: [Character], _ index: Int) -> (tag: String, inner: String, end: Int)? {
+    private static func emphasis(_ text: [Character], _ index: Int, _ unclosed: inout Set<[Character]>) -> (tag: String, inner: String, end: Int)? {
         for (mark, tag) in marks {
-            guard starts(text, with: mark, at: index) else { continue }
+            guard starts(text, with: mark, at: index), !unclosed.contains(mark) else { continue }
             // Underscores inside words (snake_case) are not emphasis.
             if mark[0] == "_" && !boundaryBefore(text, index) { continue }
             let open = index + mark.count
             guard open < text.count, !text[open].isWhitespace, text[open] != mark[0] else { continue }
+            var isClosed = false
             var close = find(mark, in: text, from: open + 1)
             while let found = close {
                 let after = found + mark.count
                 let closesWord = !text[found - 1].isWhitespace && !(mark.count == 1 && after < text.count && text[after] == mark[0])
                 let underscoreBoundary = mark[0] != "_" || after >= text.count || !(text[after].isLetter || text[after].isNumber)
-                if closesWord && underscoreBoundary && !text[open..<found].contains("`") {
-                    return (tag, String(text[open..<found]), after)
+                if closesWord && underscoreBoundary {
+                    isClosed = true
+                    if !text[open..<found].contains("`") { return (tag, String(text[open..<found]), after) }
                 }
                 close = find(mark, in: text, from: found + 1)
             }
+            if !isClosed { unclosed.insert(mark) }
         }
         return nil
     }

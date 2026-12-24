@@ -13,6 +13,8 @@ const NUMBERED = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
 const URL = /^https?:\/\/[^\s<>"']+/;
+// A pasted wall of > would overflow the stack, and nobody can read deeper quotes.
+const MAX_QUOTE_DEPTH = 16;
 
 // Markdown that renders to no visible text (a lone ```, > or "# ") is sent
 // as the plain text it was, so it never arrives as an empty bubble.
@@ -24,7 +26,7 @@ export function markdownToHtml(source) {
   return source.replace(/\r\n?/g, '\n').split('\n').map(escapeText).join('<br />');
 }
 
-function convert(source) {
+function convert(source, depth = 0) {
   const lines = source.replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   // Whether the last thing written was a line of prose, which a following
@@ -64,12 +66,12 @@ function convert(source) {
       }
       continue;
     }
-    if (QUOTE.test(line)) {
+    if (depth < MAX_QUOTE_DEPTH && QUOTE.test(line)) {
       const quoted = [];
       while (index < lines.length && QUOTE.test(lines[index])) {
         quoted.push(lines[index++].match(QUOTE)[1]);
       }
-      block(`<blockquote>${convert(quoted.join('\n'))}</blockquote>`);
+      block(`<blockquote>${convert(quoted.join('\n'), depth + 1)}</blockquote>`);
       continue;
     }
     const heading = line.match(HEADING);
@@ -99,6 +101,8 @@ function fenceLanguage(line) {
 // and bare http(s) links. Code spans are taken first, so nothing inside them
 // is formatted.
 function inline(text) {
+  // Marks that nothing closes from here on, so that they are searched for only once.
+  const unclosed = new Set();
   let html = '';
   let index = 0;
   while (index < text.length) {
@@ -129,7 +133,7 @@ function inline(text) {
         continue;
       }
     }
-    const span = emphasis(text, index);
+    const span = emphasis(text, index, unclosed);
     if (span) {
       html += `<${span.tag}>${inline(span.inner)}</${span.tag}>`;
       index = span.end;
@@ -149,9 +153,9 @@ const MARKS = [
   { mark: '_', tag: 'i' },
 ];
 
-function emphasis(text, index) {
+function emphasis(text, index, unclosed) {
   for (const { mark, tag } of MARKS) {
-    if (!text.startsWith(mark, index)) {
+    if (unclosed.has(mark) || !text.startsWith(mark, index)) {
       continue;
     }
     // Underscores inside words (snake_case) are not emphasis.
@@ -162,16 +166,20 @@ function emphasis(text, index) {
     if (open >= text.length || /\s/.test(text[open]) || text.startsWith(mark[0], open)) {
       continue;
     }
+    let isClosed = false;
     let close = text.indexOf(mark, open + 1);
     while (close !== -1) {
       const after = close + mark.length;
       const closesWord = !/\s/.test(text[close - 1]) && !(mark.length === 1 && text[after] === mark);
       const underscoreBoundary = mark[0] !== '_' || after >= text.length || !/[\p{L}\p{N}]/u.test(text[after]);
-      if (closesWord && underscoreBoundary && !text.slice(open, close).includes('`')) {
-        return { tag, inner: text.slice(open, close), end: after };
+      if (closesWord && underscoreBoundary) {
+        isClosed = true;
+        const inner = text.slice(open, close);
+        if (!inner.includes('`')) return { tag, inner, end: after };
       }
       close = text.indexOf(mark, close + 1);
     }
+    if (!isClosed) unclosed.add(mark);
   }
   return null;
 }
