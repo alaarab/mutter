@@ -156,7 +156,8 @@ fun MutterTheme(settings: Settings, content: @Composable () -> Unit) {
                 )
                 .value
         }
-    val p = Palette(colors)
+    // Remembered with the scheme below: a new instance of either redraws the whole app.
+    val p = remember(colors) { Palette(colors) }
     val body = remember {
         FontFamily(
             Font("PlusJakartaSans-Regular.ttf", context.assets, FontWeight.Normal),
@@ -172,59 +173,61 @@ fun MutterTheme(settings: Settings, content: @Composable () -> Unit) {
             Font("BricolageDisplay-ExtraBold.ttf", context.assets, FontWeight.ExtraBold),
         )
     }
-    val inverse = if (dark) selected.light else selected.dark
-    val base = if (dark) darkColorScheme() else lightColorScheme()
     val scheme =
-        base.copy(
-            primary = p.accent,
-            onPrimary = p["onAccent"],
-            primaryContainer = p.elevated,
-            onPrimaryContainer = p.ink,
-            secondary = p.accent,
-            onSecondary = p["onAccent"],
-            secondaryContainer = p.elevated,
-            onSecondaryContainer = p.ink,
-            tertiary = p.whisper,
-            onTertiary = p["onStatus"],
-            tertiaryContainer = p.whisper.copy(alpha = .12f).compositeOver(p.surface),
-            onTertiaryContainer = p.whisper,
-            inverseSurface = inverse.surface,
-            inverseOnSurface = inverse.ink,
-            inversePrimary = inverse.accent,
-            surfaceTint = p.accent,
-            surfaceBright = p.elevated,
-            surfaceDim = p["sunken"],
-            scrim = selected.dark["sunken"],
-            primaryFixed = selected.light.accent,
-            primaryFixedDim = selected.light.accent,
-            onPrimaryFixed = selected.light["onAccent"],
-            onPrimaryFixedVariant = selected.light["onAccent"],
-            secondaryFixed = selected.light.accent,
-            secondaryFixedDim = selected.light.accent,
-            onSecondaryFixed = selected.light["onAccent"],
-            onSecondaryFixedVariant = selected.light["onAccent"],
-            tertiaryFixed = selected.light.whisper,
-            tertiaryFixedDim = selected.light.whisper,
-            onTertiaryFixed = selected.light["onStatus"],
-            onTertiaryFixedVariant = selected.light["onStatus"],
-            background = p.background,
-            onBackground = p.ink,
-            surface = p.surface,
-            onSurface = p.ink,
-            surfaceVariant = p.elevated,
-            onSurfaceVariant = p.body,
-            surfaceContainer = p.surface,
-            surfaceContainerHigh = p.elevated,
-            surfaceContainerHighest = p.elevated,
-            surfaceContainerLow = p.surface,
-            surfaceContainerLowest = p.background,
-            outline = p.muted,
-            outlineVariant = p.ink.copy(alpha = .12f),
-            error = p.danger,
-            onError = p["onStatus"],
-            errorContainer = p.danger.copy(alpha = .12f).compositeOver(p.surface),
-            onErrorContainer = p.danger,
-        )
+        remember(p, selected, dark) {
+            val inverse = if (dark) selected.light else selected.dark
+            val base = if (dark) darkColorScheme() else lightColorScheme()
+            base.copy(
+                primary = p.accent,
+                onPrimary = p["onAccent"],
+                primaryContainer = p.elevated,
+                onPrimaryContainer = p.ink,
+                secondary = p.accent,
+                onSecondary = p["onAccent"],
+                secondaryContainer = p.elevated,
+                onSecondaryContainer = p.ink,
+                tertiary = p.whisper,
+                onTertiary = p["onStatus"],
+                tertiaryContainer = p.whisper.copy(alpha = .12f).compositeOver(p.surface),
+                onTertiaryContainer = p.whisper,
+                inverseSurface = inverse.surface,
+                inverseOnSurface = inverse.ink,
+                inversePrimary = inverse.accent,
+                surfaceTint = p.accent,
+                surfaceBright = p.elevated,
+                surfaceDim = p["sunken"],
+                scrim = selected.dark["sunken"],
+                primaryFixed = selected.light.accent,
+                primaryFixedDim = selected.light.accent,
+                onPrimaryFixed = selected.light["onAccent"],
+                onPrimaryFixedVariant = selected.light["onAccent"],
+                secondaryFixed = selected.light.accent,
+                secondaryFixedDim = selected.light.accent,
+                onSecondaryFixed = selected.light["onAccent"],
+                onSecondaryFixedVariant = selected.light["onAccent"],
+                tertiaryFixed = selected.light.whisper,
+                tertiaryFixedDim = selected.light.whisper,
+                onTertiaryFixed = selected.light["onStatus"],
+                onTertiaryFixedVariant = selected.light["onStatus"],
+                background = p.background,
+                onBackground = p.ink,
+                surface = p.surface,
+                onSurface = p.ink,
+                surfaceVariant = p.elevated,
+                onSurfaceVariant = p.body,
+                surfaceContainer = p.surface,
+                surfaceContainerHigh = p.elevated,
+                surfaceContainerHighest = p.elevated,
+                surfaceContainerLow = p.surface,
+                surfaceContainerLowest = p.background,
+                outline = p.muted,
+                outlineVariant = p.ink.copy(alpha = .12f),
+                error = p.danger,
+                onError = p["onStatus"],
+                errorContainer = p.danger.copy(alpha = .12f).compositeOver(p.surface),
+                onErrorContainer = p.danger,
+            )
+        }
     fun headingStyle(size: Int, height: Int, weight: FontWeight = FontWeight.Bold) =
         TextStyle(
             fontFamily = heading,
