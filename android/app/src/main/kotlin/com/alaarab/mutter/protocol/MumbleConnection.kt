@@ -349,9 +349,11 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             SSLContext.getInstance("TLS").apply {
                 init(keyManagers, arrayOf(presented), SecureRandom())
             }
-        val raw = Socket()
-        link.attach(raw)
-        raw.connect(InetSocketAddress(server.host, server.port), 10000)
+        val raw =
+            dial(InetAddress.getAllByName(server.host), server.port, 10000) {
+                ensureCurrent(link)
+                link.attach(it)
+            }
         raw.tcpNoDelay = true
         raw.soTimeout = 15000
         val socket =
