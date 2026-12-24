@@ -32,18 +32,15 @@ try {
     },
   });
   const bravo = await openClient(environment, 'Bravo');
-  check(true, 'both tabs connected through the bridge');
   await alpha.waitFor('mutter.client.users.size === 2');
   await alpha.waitFor('mutter.audio.neural === true', { label: 'RNNoise instantiated in the worklet', timeout: 8000 });
   check(
     (await alpha.eval('mutter.settings.noiseSuppression')) === 'neural',
     'neural noise suppression is the default and RNNoise loaded'
   );
-  await sleep(150);
-  const treeNames = await alpha.eval(
-    `[...document.querySelectorAll('.user .name > span:first-child')].map(e => e.textContent).sort().join(',')`
-  );
-  check(treeNames === 'Alpha,Bravo', 'both users in the tree');
+  await step('both users in the tree', () => alpha.waitFor(
+    `[...document.querySelectorAll('.user .name > span:first-child')].map(e => e.textContent).sort().join(',') === 'Alpha,Bravo'`
+  ));
   check((await alpha.eval(`document.querySelectorAll('.ch').length`)) === 5, 'five channels rendered');
   check(
     await alpha.eval(`document.querySelector('.row.system')?.textContent.includes('Welcome')`),
