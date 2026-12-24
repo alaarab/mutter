@@ -7,10 +7,7 @@ import org.junit.Test
 
 /** Stands in for Opus: every decoded sample is a constant, so any gain step shows up as a jump. */
 class ConstantDecoder : Playout.Decoder {
-    var calls = 0
-
     override fun decode(packet: ByteArray, length: Int, output: FloatArray): Int {
-        calls += 1
         val samples = Playout.opusSamples(packet)!!
         output.fill(LEVEL, 0, samples)
         return samples

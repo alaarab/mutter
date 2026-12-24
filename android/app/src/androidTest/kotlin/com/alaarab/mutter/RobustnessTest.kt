@@ -1,7 +1,6 @@
 package com.alaarab.mutter
 
 import android.app.NotificationManager
-import android.os.Build
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
@@ -41,19 +40,7 @@ class RobustnessTest {
 
     @Before
     fun setup() {
-        grantLocalNetworkPermission()
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        automation.grantRuntimePermission("com.alaarab.mutter", "android.permission.RECORD_AUDIO")
-        if (Build.VERSION.SDK_INT >= 33)
-            automation.grantRuntimePermission(
-                "com.alaarab.mutter",
-                "android.permission.POST_NOTIFICATIONS",
-            )
-        if (Build.VERSION.SDK_INT >= 31)
-            automation.grantRuntimePermission(
-                "com.alaarab.mutter",
-                "android.permission.BLUETOOTH_CONNECT",
-            )
+        grantCallPermissions()
         ui.runOnIdle {
             app.disconnect()
             app.forgetTestServers(host)

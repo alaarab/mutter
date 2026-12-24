@@ -24,7 +24,7 @@ class PolishTest {
 
     @Before
     fun setup() {
-        grantLocalNetworkPermission()
+        grantCallPermissions()
         original = app.store.settings.value
         ui.runOnIdle {
             app.disconnect()
@@ -37,18 +37,6 @@ class PolishTest {
                 )
             )
         }
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        automation.grantRuntimePermission("com.alaarab.mutter", "android.permission.RECORD_AUDIO")
-        if (android.os.Build.VERSION.SDK_INT >= 33)
-            automation.grantRuntimePermission(
-                "com.alaarab.mutter",
-                "android.permission.POST_NOTIFICATIONS",
-            )
-        if (android.os.Build.VERSION.SDK_INT >= 31)
-            automation.grantRuntimePermission(
-                "com.alaarab.mutter",
-                "android.permission.BLUETOOTH_CONNECT",
-            )
     }
 
     @After
