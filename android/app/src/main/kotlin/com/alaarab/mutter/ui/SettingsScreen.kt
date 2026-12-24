@@ -59,7 +59,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
-    fun save(change: Settings.() -> Settings) = app.store.updateSettings(change)
+    fun save(change: Settings.() -> Settings) = app.saving { app.store.updateSettings(change) }
     val version = remember {
         app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
     }

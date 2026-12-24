@@ -214,7 +214,9 @@ fun VoiceControls(
                                 if (speaker == preferences.speaker) Icon(Icons.Rounded.Check, null)
                             },
                             onClick = {
-                                app.store.saveSettings(preferences.copy(speaker = speaker))
+                                app.saving {
+                                    app.store.updateSettings { it.copy(speaker = speaker) }
+                                }
                                 app.audio.route()
                                 output = false
                             },
@@ -239,7 +241,9 @@ fun VoiceControls(
                                 },
                                 onClick = {
                                     app.audio.held = false
-                                    app.store.saveSettings(preferences.copy(voiceMode = mode))
+                                    app.saving {
+                                        app.store.updateSettings { it.copy(voiceMode = mode) }
+                                    }
                                     menu = false
                                 },
                             )

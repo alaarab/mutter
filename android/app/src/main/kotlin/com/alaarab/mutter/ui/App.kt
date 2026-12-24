@@ -101,7 +101,9 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                     Toast.LENGTH_LONG,
                 ).show()
             }
-            app.store.servers.value.find { it.id == pendingServer }?.let(app::connect)
+            app.store.servers.value
+                .find { it.id == pendingServer }
+                ?.let { app.saving { app.connect(it) } }
             pendingServer = null
         }
 
@@ -135,12 +137,14 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
             )
                 add(Manifest.permission.BLUETOOTH_CONNECT)
         }
-        if (permissions.isEmpty()) app.connect(server)
-        else {
-            // Kept by id, so recreating the activity under the prompt does not lose the server.
-            app.store.saveServer(server)
-            pendingServer = server.id
-            permission.launch(permissions.toTypedArray())
+        app.saving {
+            if (permissions.isEmpty()) app.connect(server)
+            else {
+                // Kept by id, so recreating the activity under the prompt does not lose the server.
+                app.store.saveServer(server)
+                pendingServer = server.id
+                permission.launch(permissions.toTypedArray())
+            }
         }
     }
     LaunchedEffect(deepLink) {
@@ -260,7 +264,9 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                     onBrowse = { sheet = "directory" },
                                     onSession = { page = "channels" },
                                     onFavorite = {
-                                        app.store.saveServer(it.copy(favorite = !it.favorite))
+                                        app.saving {
+                                            app.store.saveServer(it.copy(favorite = !it.favorite))
+                                        }
                                     },
                                 )
                             "channels" ->
@@ -269,9 +275,11 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                     settings.hideEmpty,
                                     transmitting,
                                     onHideEmpty = {
-                                        app.store.saveSettings(
-                                            settings.copy(hideEmpty = !settings.hideEmpty)
-                                        )
+                                        app.saving {
+                                            app.store.updateSettings {
+                                                it.copy(hideEmpty = !it.hideEmpty)
+                                            }
+                                        }
                                     },
                                     onJoin = app.client::join,
                                     onUser = ::showUser,
@@ -357,16 +365,20 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                 draft,
                                 app,
                                 onSave = {
-                                    app.store.saveServer(it)
-                                    sheet = null
+                                    app.saving {
+                                        app.store.saveServer(it)
+                                        sheet = null
+                                    }
                                 },
                                 onConnect = {
                                     sheet = null
                                     connect(it)
                                 },
                                 onDelete = {
-                                    app.store.deleteServer(draft.id)
-                                    sheet = null
+                                    app.saving {
+                                        app.store.deleteServer(draft.id)
+                                        sheet = null
+                                    }
                                 },
                                 onDismiss = { sheet = null },
                             )
