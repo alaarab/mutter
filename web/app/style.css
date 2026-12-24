@@ -3851,7 +3851,7 @@ body[data-members="off"] #members {
   }
 }
 
-.certificate-dialog {
+.dialog {
   width: min(520px, calc(100vw - 32px));
   padding: 28px;
   border: 1px solid var(--separator);
@@ -3859,13 +3859,13 @@ body[data-members="off"] #members {
   background: var(--surface);
   color: var(--ink);
 }
-.certificate-dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(8px); }
-.certificate-dialog h2 { margin: 0 0 16px; }
-.certificate-dialog p { margin: 16px 0 8px; line-height: 1.5; }
-.certificate-dialog code { display: block; overflow-wrap: anywhere; font-size: 12px; }
-.certificate-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
-.certificate-actions button { padding: 10px 16px; border-radius: 8px; background: var(--elevated); }
-.certificate-actions button:last-child { background: var(--accent); color: var(--on-accent); }
+.dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(8px); }
+.dialog h2 { margin: 0 0 16px; }
+.dialog p { margin: 16px 0 8px; line-height: 1.5; }
+.dialog code { display: block; overflow-wrap: anywhere; font-size: 12px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
+.dialog-actions button { padding: 10px 16px; border-radius: 8px; background: var(--elevated); }
+.dialog-actions button:last-child { background: var(--accent); color: var(--on-accent); }
 
 @media (pointer: coarse) {
   .stage-bar {

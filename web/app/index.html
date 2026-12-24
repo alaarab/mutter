@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="/app/style.css">
 <script type="module" src="/app/themes.js" blocking="render"></script>
 <body data-tab="chat" data-layout="desktop">
-<dialog id="certificateDialog" class="certificate-dialog" aria-labelledby="certificateTitle" aria-describedby="certificateMessage">
+<dialog id="certificateDialog" class="dialog" aria-labelledby="certificateTitle" aria-describedby="certificateMessage">
   <form method="dialog">
     <h2 id="certificateTitle">Trust this server?</h2>
     <p id="certificateMessage"></p>
@@ -21,19 +21,19 @@
       <p>Previously trusted fingerprint</p>
       <code id="certificatePreviousFingerprint"></code>
     </div>
-    <div class="certificate-actions">
+    <div class="dialog-actions">
       <button value="cancel" autofocus>Cancel</button>
       <button id="certificateTrustBtn" value="trust">Trust certificate</button>
     </div>
   </form>
 </dialog>
-<dialog id="channelDialog" class="certificate-dialog" aria-labelledby="channelTitle">
+<dialog id="channelDialog" class="dialog" aria-labelledby="channelDialogTitle">
   <form id="channelForm" method="dialog">
-    <h2 id="channelTitle">New channel</h2>
-    <input id="channelName" aria-label="Channel name" placeholder="Channel name" autocomplete="off" required>
-    <div class="certificate-actions">
+    <h2 id="channelDialogTitle">New channel</h2>
+    <label>Name<input id="channelName" autocomplete="off" required autofocus></label>
+    <div class="dialog-actions">
       <button id="channelCancelBtn" type="button">Cancel</button>
-      <button id="channelCreateBtn">Create</button>
+      <button type="submit">Create channel</button>
     </div>
   </form>
 </dialog>
