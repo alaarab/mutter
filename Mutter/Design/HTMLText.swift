@@ -12,7 +12,6 @@ enum HTMLText {
         /// blocks and quotes.
         var blocks: [Block] = []
         var images: [UIImage]
-        var links: [URL]
         var unreadableImages: Int = 0
     }
 
@@ -116,8 +115,7 @@ enum HTMLText {
             case .code(let code, _): attributed += AttributedString(code)
             }
         }
-        let links = detectLinks(in: String(attributed.characters))
-        let result = Rendered(text: attributed, blocks: blocks, images: prepared.images, links: links, unreadableImages: prepared.unreadableImages)
+        let result = Rendered(text: attributed, blocks: blocks, images: prepared.images, unreadableImages: prepared.unreadableImages)
         cache.setObject(Box(result), forKey: key, cost: cost(of: html, images: prepared.images))
         return result
     }
@@ -327,11 +325,5 @@ enum HTMLText {
         let entities = ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&nbsp;": " ", "&apos;": "'"]
         for (entity, character) in entities { decoded = decoded.replacingOccurrences(of: entity, with: character) }
         return decoded
-    }
-
-    private static func detectLinks(in text: String) -> [URL] {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return [] }
-        let nsText = text as NSString
-        return detector.matches(in: text, range: NSRange(location: 0, length: nsText.length)).compactMap { $0.url }.filter(HTMLSanitizer.isSafeLink)
     }
 }

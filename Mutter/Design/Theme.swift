@@ -116,7 +116,6 @@ enum Theme {
     }
     static let radiusSmall = CGFloat(DesignRadius.small)
     static let radiusMedium = CGFloat(DesignRadius.medium)
-    static let radiusLarge = CGFloat(DesignRadius.large)
 }
 
 enum ThemeMotion {
@@ -127,19 +126,19 @@ enum ThemeMotion {
 }
 
 extension UIColor {
-    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+    convenience init(hex: UInt32) {
         self.init(
             red: CGFloat((hex >> 16) & 0xFF) / 255,
             green: CGFloat((hex >> 8) & 0xFF) / 255,
             blue: CGFloat(hex & 0xFF) / 255,
-            alpha: alpha
+            alpha: 1
         )
     }
 }
 
 extension Color {
-    init(hex: UInt32, alpha: Double = 1) {
-        self.init(uiColor: UIColor(hex: hex, alpha: CGFloat(alpha)))
+    init(hex: UInt32) {
+        self.init(uiColor: UIColor(hex: hex))
     }
 }
 

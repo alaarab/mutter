@@ -380,10 +380,6 @@ enum SoftwareKeyboard {
         let screenHeight = (notification.object as? UIScreen)?.bounds.height ?? frame.maxY
         return screenHeight - frame.minY >= minimumVisibleHeight
     }
-
-    static func dismiss() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
 }
 
 extension Binding where Value == Bool {

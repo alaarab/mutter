@@ -8,8 +8,6 @@ final class VoiceActivityController {
     private var pending: Task<Void, Never>?
     private var freshness = LiveActivityFreshness()
 
-    var isActive: Bool { activity != nil }
-
     nonisolated static func endAllOnLaunch() {
         let activitiesFromEarlierLaunches = Activity<VoiceActivityAttributes>.activities
         Task { @MainActor in await end(activitiesFromEarlierLaunches) }

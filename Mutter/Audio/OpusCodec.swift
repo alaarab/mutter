@@ -3,7 +3,6 @@ import Foundation
 enum OpusError: Error {
     case createFailed(Int32)
     case encodeFailed(Int32)
-    case decodeFailed(Int32)
 }
 
 final class OpusEncoderWrapper {
