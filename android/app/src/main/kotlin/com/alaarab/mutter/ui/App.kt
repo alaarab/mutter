@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alaarab.mutter.MutterApplication
 import com.alaarab.mutter.data.*
 import com.alaarab.mutter.protocol.Proto
+import java.util.UUID
 
 @Composable
 fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> Unit = {}) {
@@ -372,9 +373,12 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                         "settings" -> SettingsScreen(app, settings) { sheet = null }
                         "directory" ->
                             DirectoryScreen {
+                                // A nearby server is listed by its address. Saving it under that
+                                // id again would replace the entry with its password and settings.
                                 draft =
                                     it.copy(
-                                        username = it.username.ifBlank { settings.defaultUsername }
+                                        id = UUID.randomUUID().toString(),
+                                        username = settings.defaultUsername,
                                     )
                                 sheet = "server"
                             }
