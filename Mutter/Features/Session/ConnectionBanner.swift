@@ -49,16 +49,12 @@ struct ConnectionBanner: View {
                         .lineLimit(2)
                 }
                 Spacer(minLength: 8)
-                Button("Leave") { model.disconnect() }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.muted)
-                    .frame(minWidth: 44, minHeight: 44)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 4)
+            .padding(.vertical, 8)
             .background(Theme.warning.opacity(0.12))
             .overlay(alignment: .bottom) { Divider().overlay(Theme.separator) }
-            .accessibilityElement(children: .contain)
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("connection-banner-reconnecting")
             .transition(.move(edge: .top).combined(with: .opacity))
         case .lost(let reason):
