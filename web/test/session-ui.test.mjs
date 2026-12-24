@@ -80,3 +80,29 @@ test('names, statuses and the server menu do what they show', { timeout: 60_000 
   });
   assert.deepEqual(alpha.errors(), []);
 });
+
+test('a new channel is named in the app, without window.prompt', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  // Electron throws here, which left the desktop app's buttons doing nothing.
+  const page = await openClient(environment, 'Alpha', { initScript: `window.prompt = () => { throw new Error('prompt() is not supported.'); }` });
+  const channelNamed = (name) => `[...mutter.client.channels.values()].find((channel) => channel.name === '${name}')`;
+
+  await page.click('#newChannelBtn');
+  assert.equal(await page.eval(`document.getElementById('channelDialog').open && document.activeElement.id`), 'channelName');
+  await page.type('#channelName', 'Not this one');
+  await page.click('#channelCancelBtn');
+  assert.equal(await page.eval(`document.getElementById('channelDialog').open`), false);
+
+  await page.eval(`[...document.querySelectorAll('#tree [role=treeitem]')].find((row) => row.textContent.includes('Games')).click()`);
+  await page.waitFor(`[...document.querySelectorAll('#popover button')].some((item) => item.textContent.includes('New channel inside'))`);
+  await page.eval(`[...document.querySelectorAll('#popover button')].find((item) => item.textContent.includes('New channel inside')).click()`);
+  assert.equal(await page.eval(`document.getElementById('channelName').value`), '');
+  await page.type('#channelName', '  Chess ');
+  await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await page.waitFor(channelNamed('Chess'), { label: 'the new channel' });
+  assert.equal(await page.eval(`${channelNamed('Chess')}.parent`), 2, 'inside Games');
+  assert.equal(await page.eval(`document.getElementById('channelDialog').open`), false);
+  assert.equal(await page.eval(`!!${channelNamed('Not this one')}`), false);
+  assert.deepEqual(page.errors(), []);
+});

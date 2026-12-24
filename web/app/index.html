@@ -27,6 +27,16 @@
     </div>
   </form>
 </dialog>
+<dialog id="channelDialog" class="certificate-dialog" aria-labelledby="channelTitle">
+  <form id="channelForm" method="dialog">
+    <h2 id="channelTitle">New channel</h2>
+    <input id="channelName" aria-label="Channel name" placeholder="Channel name" autocomplete="off" required>
+    <div class="certificate-actions">
+      <button id="channelCancelBtn" type="button">Cancel</button>
+      <button id="channelCreateBtn">Create</button>
+    </div>
+  </form>
+</dialog>
 <div id="app">
   <nav id="rail">
     <button id="railHome" class="rail-btn brand" type="button" data-tip="Mutter"></button>

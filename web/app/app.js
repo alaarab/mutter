@@ -632,12 +632,19 @@ client.addEventListener('talking', (event) => {
   }
 });
 
+// Electron has no window.prompt, so the desktop app needs a dialog of our own.
 function newChannel(parent = client.myChannel?.channelId ?? 0) {
-  const name = prompt('Channel name');
-  if (name?.trim()) {
-    client.createChannel(parent, name.trim(), true);
-  }
+  $('channelName').value = '';
+  $('channelForm').onsubmit = () => {
+    const name = $('channelName').value.trim();
+    if (name) {
+      client.createChannel(parent, name, true);
+    }
+  };
+  $('channelDialog').showModal();
 }
+
+$('channelCancelBtn').onclick = () => $('channelDialog').close();
 
 $('newChannelBtn').onclick = () => newChannel();
 $('serverHead').onclick = () => {
