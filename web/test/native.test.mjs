@@ -53,7 +53,7 @@ if (process.platform !== 'darwin') {
   const liveActivity = compile('LiveActivityProbe', [path.join(root, 'Mutter/LiveActivity/LiveActivityFreshness.swift')]);
   const client = compile('ClientProbe', objects('MumbleClient'));
   const signal = compile('SignalProbe', [path.join(root, 'Mutter/ScreenShare/RTCSignaling.swift'),
-    path.join(root, 'Mutter/ScreenShare/ICECandidateBatcher.swift'), ...objects('MumbleClient')]);
+    path.join(root, 'Mutter/ScreenShare/ICECandidateBatcher.swift')]);
   const credentials = compile('CredentialProbe', [path.join(root, 'Mutter/App/ServerStore.swift'), ...objects('MumbleClient')]);
   const broadcast = compile('BroadcastProbe', [path.join(root, 'Mutter/ScreenShare/BroadcastFrames.swift')]);
 

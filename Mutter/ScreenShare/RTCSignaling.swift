@@ -1,6 +1,5 @@
 import Foundation
 import Compression
-import MumbleClient
 
 enum RTCSignal {
     static let dataId = "mutter/rtc"
@@ -30,6 +29,9 @@ struct SignalMessage: Codable {
     var audio: Bool?
     var sdp: String?
     var candidates: [ICECandidateInit]?
+    /// Numbers one watch of a share. Its offer and answer carry it too, so that one still on its
+    /// way for an earlier watch is not mistaken for it. Older apps send none.
+    var watchTag: Int64?
 
     enum CodingKeys: String, CodingKey {
         case kind = "t"
@@ -41,11 +43,19 @@ struct SignalMessage: Codable {
         case audio
         case sdp
         case candidates = "c"
+        case watchTag = "n"
     }
 
-    static func watch(_ id: String) -> SignalMessage { SignalMessage(kind: .watch, id: id) }
+    func isForAnotherWatch(than tag: Int64?) -> Bool {
+        guard let watchTag, let tag else { return false }
+        return watchTag != tag
+    }
+
+    static func watch(_ id: String, tag: Int64) -> SignalMessage { SignalMessage(kind: .watch, id: id, watchTag: tag) }
     static func leave(_ id: String) -> SignalMessage { SignalMessage(kind: .leave, id: id) }
-    static func answer(_ id: String, sdp: String) -> SignalMessage { SignalMessage(kind: .answer, id: id, sdp: sdp) }
+    static func answer(_ id: String, sdp: String, tag: Int64?) -> SignalMessage {
+        SignalMessage(kind: .answer, id: id, sdp: sdp, watchTag: tag)
+    }
 }
 
 enum SignalError: Error {
@@ -173,11 +183,13 @@ final class SignalSender {
         let receivers: [UInt32]
         let data: Data
         let messageNumber: Int
+        /// An announce or a stop is sent only once, so it never makes room for the rest.
+        let isEssential: Bool
         let replaces: String?
         let scope: String?
     }
 
-    private let client: MumbleClient
+    private let transmit: @MainActor ([UInt32], Data) -> Void
     private var fragmenter = SignalFragmenter()
     private var tokens = SignalSender.burst
     private var lastRefill = Date()
@@ -185,8 +197,8 @@ final class SignalSender {
     private var nextMessageNumber = 0
     private var drainTask: Task<Void, Never>?
 
-    init(client: MumbleClient) {
-        self.client = client
+    init(transmit: @escaping @MainActor ([UInt32], Data) -> Void) {
+        self.transmit = transmit
     }
 
     func send(_ message: SignalMessage, to receivers: [UInt32], replacing replaces: String? = nil, scope: String? = nil) {
@@ -196,10 +208,12 @@ final class SignalSender {
         if let replaces {
             queue.removeAll { $0.replaces == replaces }
         }
+        let isEssential = message.kind == .announce || message.kind == .stop
         for fragment in fragments {
-            queue.append(QueuedFragment(receivers: receivers, data: fragment, messageNumber: messageNumber, replaces: replaces, scope: scope))
+            queue.append(QueuedFragment(receivers: receivers, data: fragment, messageNumber: messageNumber,
+                                        isEssential: isEssential, replaces: replaces, scope: scope))
         }
-        while queue.count > Self.maximumQueuedFragments, let oldest = queue.first?.messageNumber {
+        while queue.count > Self.maximumQueuedFragments, let oldest = queue.first(where: { !$0.isEssential })?.messageNumber {
             queue.removeAll { $0.messageNumber == oldest }
         }
         drain()
@@ -222,7 +236,7 @@ final class SignalSender {
         lastRefill = now
         while tokens >= 1, !queue.isEmpty {
             let item = queue.removeFirst()
-            client.sendPluginData(to: item.receivers, dataId: RTCSignal.dataId, data: item.data)
+            transmit(item.receivers, item.data)
             tokens -= 1
         }
         guard !queue.isEmpty, drainTask == nil else { return }

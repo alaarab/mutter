@@ -25,6 +25,7 @@ final class ShareWatch: NSObject {
     @ObservationIgnored private var remoteDescriptionSet = false
     @ObservationIgnored private var localCandidates = ICECandidateBatcher()
     @ObservationIgnored private var isClosed = false
+    @ObservationIgnored private let tag = Int64.random(in: 1...Int64(Int32.max))
 
     private static let gatheringDeadline: TimeInterval = 1.5
     private static let gatheringPollNanoseconds: UInt64 = 50_000_000
@@ -40,15 +41,20 @@ final class ShareWatch: NSObject {
 
     func start() {
         DiagnosticsLog.shared.add("share", "watching \(share.title)")
-        sender.send(.watch(share.id), to: [share.sender])
+        sender.send(.watch(share.id, tag: tag), to: [share.sender])
     }
 
     func refresh(_ updated: ActiveShare) {
         share = updated
     }
 
-    func receiveOffer(_ sdp: String) {
-        Task { await accept(offer: sdp) }
+    func receiveOffer(_ message: SignalMessage) {
+        guard let sdp = message.sdp else { return }
+        guard !message.isForAnotherWatch(than: tag) else {
+            DiagnosticsLog.shared.add("share", "ignored an offer for an earlier watch")
+            return
+        }
+        Task { await accept(offer: sdp, tag: message.watchTag) }
     }
 
     func receiveCandidates(_ candidates: [ICECandidateInit]) {
@@ -85,7 +91,7 @@ final class ShareWatch: NSObject {
         }
     }
 
-    private func accept(offer sdp: String) async {
+    private func accept(offer sdp: String, tag: Int64?) async {
         guard !isClosed else { return }
         let shareID = share.id
         let sharer = share.sender
@@ -118,7 +124,7 @@ final class ShareWatch: NSObject {
             guard isCurrent(connection) else { return }
             await waitForGathering(connection)
             guard isCurrent(connection), let local = connection.localDescription else { return }
-            sender.send(.answer(shareID, sdp: local.sdp), to: [sharer], replacing: "answer:\(sharer):\(shareID)", scope: localCandidates.scope)
+            sender.send(.answer(shareID, sdp: local.sdp, tag: tag), to: [sharer], replacing: "answer:\(sharer):\(shareID)", scope: localCandidates.scope)
             localCandidates.activate(localSDP: local.sdp) { [weak self, weak connection] candidates in
                 guard let self, let connection, self.isCurrent(connection) else { return }
                 self.sender.send(SignalMessage(kind: .ice, id: shareID, candidates: candidates), to: [sharer], scope: self.localCandidates.scope)
