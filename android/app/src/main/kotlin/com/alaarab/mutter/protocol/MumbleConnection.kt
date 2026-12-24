@@ -592,6 +592,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             5 -> {
                 val session = f.int(1)
                 val freshRoster = link.roster
+                val lostChannel = state.value.channel
                 publish(link) {
                     link.synced = true
                     val users = freshRoster.users.withChoices(it.localChoices)
@@ -623,6 +624,9 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                             .bool(10, desiredDeaf)
                             .build(),
                     )
+                state.value.returnTo(lostChannel)?.let {
+                    link.send(9, Proto().number(1, session).number(5, it).build())
+                }
                 state.value.server?.let { server ->
                     store.servers.value
                         .find { it.id == server.id }

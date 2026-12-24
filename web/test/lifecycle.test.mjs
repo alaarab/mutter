@@ -482,6 +482,29 @@ test('self mute and deafen survive a dropped connection and a relaunch', { timeo
   assert.deepEqual(page.errors(), []);
 });
 
+test('a dropped connection returns you to the channel you were in, unless it is another one now', { timeout: 90_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const channel = () => [...environment.server.users.values()].find((user) => user.name === 'Alpha')?.channelId;
+  const reconnect = async () => {
+    environment.server.drop('Alpha');
+    await page.waitFor(`mutter.client.state === 'reconnecting'`);
+    await page.waitFor(`mutter.client.state === 'connected'`, { timeout: 15_000 });
+  };
+  await page.eval(`mutter.client.joinChannel(3)`);
+  await page.waitFor(`mutter.client.myUser?.channelId === 3`);
+  await reconnect();
+  await page.waitFor(`mutter.client.myUser?.channelId === 3`);
+  assert.equal(channel(), 3);
+
+  environment.server.channels.get(3).name = 'Staff only';
+  await reconnect();
+  await sleep(500);
+  assert.equal(channel(), 0);
+  assert.deepEqual(page.errors(), []);
+});
+
 test('a dropped connection leaves nobody shown as talking and keeps who is muted or turned down for you', { timeout: 90_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

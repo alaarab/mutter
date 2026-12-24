@@ -71,4 +71,19 @@ class RosterTest {
         assertNull(session("Me", "Charlie").someone("Bravo"))
         assertNull("You are not someone else", session("Me").someone("Me"))
     }
+
+    @Test
+    fun aDropoutReturnsYouToTheChannelYouWereIn() {
+        fun session(inChannel: Int, gaming: String = "Gaming") =
+            SessionState(
+                me = 1,
+                users = mapOf(1 to User(1, name = "Me", channel = inChannel)),
+                channels = mapOf(0 to Channel(0, name = "Root"), 1 to Channel(1, name = gaming)),
+            )
+        val lost = session(inChannel = 1).channel
+        assertEquals(1, session(inChannel = 0).returnTo(lost))
+        assertNull("The server put you back already", session(inChannel = 1).returnTo(lost))
+        assertNull("Its number is another channel's", session(0, gaming = "Staff").returnTo(lost))
+        assertNull("The first connection", session(inChannel = 0).returnTo(SessionState().channel))
+    }
 }

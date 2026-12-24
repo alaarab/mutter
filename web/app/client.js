@@ -107,6 +107,7 @@ export class MumbleClient extends EventTarget {
   #intentional = false;
   #reconnectAttempt = 0;
   #rosterIsStale = false;
+  #lostChannel = null;
   #usernameInUseRetries = 0;
   #usernameOverride = null;
   #frameNumber = 0;
@@ -132,6 +133,7 @@ export class MumbleClient extends EventTarget {
     this.messages = [];
     this.#listening.clear();
     this.#rosterIsStale = false;
+    this.#lostChannel = null;
     this.#resetRoster();
     this.#open();
   }
@@ -541,6 +543,9 @@ export class MumbleClient extends EventTarget {
   #fail(message) {
     const wasSynced = this.state === 'connected';
     const wasReconnecting = this.#reconnectAttempt > 0;
+    if (wasSynced) {
+      this.#lostChannel = this.myChannel;
+    }
     this.#teardown();
     if (this.#intentional) {
       this.#setState('disconnected');
@@ -580,6 +585,17 @@ export class MumbleClient extends EventTarget {
     if (this.#rosterIsStale) {
       this.#rosterIsStale = false;
       this.#resetRoster();
+    }
+  }
+
+  // After a dropout the server puts anyone it has not registered in its default channel, where
+  // they would go on talking to other people. It reuses the numbers of channels that are gone.
+  #returnToLostChannel() {
+    const lost = this.#lostChannel;
+    this.#lostChannel = null;
+    if (lost && lost.channelId !== this.myChannel?.channelId &&
+        this.channels.get(lost.channelId)?.name === lost.name) {
+      this.joinChannel(lost.channelId);
     }
   }
 
@@ -733,6 +749,7 @@ export class MumbleClient extends EventTarget {
     this.serverInfo.maxBandwidth = message.maxBandwidth;
     this.#emit('server');
     this.#setState('connected');
+    this.#returnToLostChannel();
     this.#startTimers();
     if (message.welcomeText) {
       this.#pushMessage({ senderName: 'Server', html: message.welcomeText, scope: { system: true } });

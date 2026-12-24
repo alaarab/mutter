@@ -88,6 +88,8 @@ public final class MumbleClient {
     /// Who hears a whisper, by name too: a restarted server gives their numbers to other people.
     private var targetedPeople: [VoiceTargetID: Set<String>] = [:]
     private var registeredSessions: [VoiceTargetID: [UInt32]] = [:]
+    /// Where you were when the connection dropped.
+    private var lostChannel: Channel?
     private var connectionNumber = 0
     private var serverNumber = 0
     private var nextUserArrivalNumber = 0
@@ -110,6 +112,7 @@ public final class MumbleClient {
             self.isRestoringRoster = false
             self.listening = [:]
             self.targetedPeople = [:]
+            self.lostChannel = nil
             self.usernameOverride = nil
             self.usernameInUseRetries = 0
             self.ui { session in
@@ -231,6 +234,7 @@ public final class MumbleClient {
         while !undeliveredTexts.isEmpty {
             failOldestUndeliveredText("connection lost before the server confirmed it", canRetry: true)
         }
+        if let me = mySession.flatMap({ users[$0] }) { lostChannel = channels[me.channelID] }
         mySession = nil
         talkers = [:]
         users = [:]
@@ -514,6 +518,7 @@ public final class MumbleClient {
         if let certificate, let endpoint { didAcceptCertificate?(endpoint, certificate) }
         if let session = sync.session { restoreRememberedSelfState(session: session) }
         registerTargetedPeople()
+        returnToLostChannel()
         startTimers()
         requestMissingBlobs()
     }
@@ -968,6 +973,15 @@ public final class MumbleClient {
             state.selfMute = options.selfMute || options.selfDeaf
             state.selfDeaf = options.selfDeaf
         }
+    }
+
+    /// After a dropout the server puts anyone it has not registered in its default channel, where they
+    /// would go on talking to other people. It reuses the numbers of channels that are gone.
+    private func returnToLostChannel() {
+        defer { lostChannel = nil }
+        guard let lostChannel, let mySession, users[mySession]?.channelID != lostChannel.id,
+              channels[lostChannel.id]?.name == lostChannel.name else { return }
+        sendUserState(session: mySession) { $0.channelId = lostChannel.id }
     }
 
     public func setComment(_ comment: String) {

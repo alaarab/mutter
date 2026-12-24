@@ -51,6 +51,14 @@ fun Channel.updatedBy(f: Fields): Channel =
         maxUsers = f.int(11, maxUsers),
     )
 
+/**
+ * The channel to go back to after a dropout from [lost]. The server puts anyone it has not registered
+ * in its default channel, where they would go on talking to other people. It reuses the numbers of
+ * channels that are gone, so the name has to match too.
+ */
+fun SessionState.returnTo(lost: Channel?): Int? =
+    lost?.id?.takeIf { it != self?.channel && channels[it]?.name == lost.name }
+
 /** The VoiceTarget message that points target 1 at [target], or at nobody when they are all gone. */
 fun SessionState.registrationOf(target: WhisperTarget): Proto {
     val people = target.people.mapNotNull { someone(it)?.session }
