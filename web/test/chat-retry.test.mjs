@@ -73,3 +73,68 @@ test('a message lost with the connection can be sent again once reconnected, and
   assert.deepEqual(reader.errors(), []);
   assert.deepEqual(writer.errors(), []);
 });
+
+test('a direct message reaches that person or nobody', { timeout: 90_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const { server } = environment;
+  const SECRET = 'only for Bravo';
+  const writer = await openClient(environment, 'Writer');
+  const other = await openClient(environment, 'Other');
+  let bravo = await openClient(environment, 'Bravo');
+  const placeholder = `document.getElementById('chatInput').placeholder`;
+  const draft = `document.getElementById('chatInput').value`;
+  const bravoLeaves = async () => {
+    await bravo.close();
+    await writer.waitFor(`![...mutter.client.users.values()].some((user) => user.name === 'Bravo')`, { label: 'Bravo is gone' });
+  };
+
+  await writer.waitFor(`mutter.client.users.size === 3`);
+  await writer.eval(`[...document.querySelectorAll('.member')].find((row) => row.textContent.includes('Bravo')).click()`);
+  await writer.eval(`[...document.querySelectorAll('#popover button')].find((button) => button.textContent.includes('Message')).click()`);
+  assert.equal(await writer.eval(placeholder), 'Message Bravo');
+
+  await t.test('a draft stays put when the person leaves', async () => {
+    await writer.type('#chatInput', SECRET);
+    await bravoLeaves();
+    assert.equal(await writer.eval(placeholder), 'Bravo is no longer connected');
+    await writer.click('#sendBtn');
+    await sleep(300);
+    assert.equal(await writer.eval(draft), SECRET);
+    assert.equal(await other.eval(rowsWith(SECRET)), 0);
+  });
+
+  await t.test('it goes out once they are back, also after reconnecting', async () => {
+    bravo = await openClient(environment, 'Bravo');
+    server.drop('Writer');
+    await writer.waitFor(`mutter.client.state === 'reconnecting'`);
+    await writer.waitFor(`mutter.client.state === 'connected'`, { timeout: 20_000 });
+    await writer.waitFor(`${placeholder} === 'Message Bravo'`);
+    await writer.click('#sendBtn');
+    await bravo.waitFor(`${rowsWith(SECRET)} === 1`, { label: 'Bravo got the message' });
+    await writer.waitFor(`!!${own}.querySelector('.receipt.delivered')`);
+    assert.equal(await other.eval(rowsWith(SECRET)), 0);
+  });
+
+  await t.test('retrying does not send it to whoever has their session number now', async () => {
+    const lost = 'lost on the way to Bravo';
+    server.stall('Writer');
+    await sendFromComposer(writer, lost);
+    await writer.waitFor(`${own}.querySelector('.content').textContent === ${JSON.stringify(lost)}`);
+    const next = server.nextSession;
+    server.nextSession = server.userNamed('Bravo').session;
+    await bravo.close();
+    const heir = await openClient(environment, 'Heir');
+    server.nextSession = next;
+    server.drop('Writer');
+    await writer.waitFor(`mutter.client.state === 'reconnecting'`);
+    await writer.waitFor(`mutter.client.state === 'connected'`, { timeout: 20_000 });
+    await writer.click('.row.failed .failed-note .retry');
+    await sleep(300);
+    assert.equal(await writer.eval(`document.querySelectorAll('.row.failed').length`), 1, 'the message can still be retried later');
+    assert.equal(await heir.eval(rowsWith(lost)), 0);
+    assert.deepEqual(heir.errors(), []);
+  });
+  assert.deepEqual(writer.errors(), []);
+  assert.deepEqual(other.errors(), []);
+});

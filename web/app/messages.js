@@ -190,8 +190,8 @@ export class MessageList {
     bar.append(tool('copy', 'Copy message', () => copyText(messageText(message.html))));
     const senderOnline = message.senderSession !== undefined && this.ctx.client.users.has(message.senderSession);
     if (!message.own && senderOnline) {
-      bar.append(tool('message', 'Message them', () => this.ctx.onMessageUser?.(message.senderSession)));
-      bar.append(tool('volumeOff', 'Mute for me', () => this.ctx.onMuteFor?.(message.senderSession)));
+      bar.append(tool('message', 'Message them', () => this.ctx.onMessageUser?.(message)));
+      bar.append(tool('volumeOff', 'Mute for me', () => this.ctx.onMuteFor?.(message)));
     }
     return bar;
   }

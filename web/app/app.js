@@ -134,29 +134,24 @@ const messages = new MessageList($('messages'), {
     input.focus();
     autoGrowComposer();
   },
-  onAuthor: (anchor, { senderSession, senderName }) => {
-    // Sessions are reused, so the name has to match as well.
-    const user = client.users.get(senderSession);
-    if (user?.name === senderName) {
-      openProfile(anchor, user);
-    } else {
-      toast(`${senderName} is no longer connected`);
-    }
-  },
-  onMessageUser: (session) => {
-    setScope({ sessions: [session] });
-    $('chatInput').focus();
-  },
-  onMuteFor: (session) => {
-    const user = client.users.get(session);
-    if (!user) {
-      return;
-    }
-    audio.setUserLocalMute(session, !user.localMute);
+  onAuthor: (anchor, message) => withSender(message, (user) => openProfile(anchor, user)),
+  onMessageUser: (message) => withSender(message, messageUser),
+  onMuteFor: (message) => withSender(message, (user) => {
+    audio.setUserLocalMute(user.session, !user.localMute);
     toast(user.localMute ? `${user.name} muted for you` : `${user.name} unmuted`);
     scheduleRender();
-  },
+  }),
 });
+
+function withSender({ senderSession, senderName }, action) {
+  // Sessions are reused, so the name has to match as well.
+  const user = client.users.get(senderSession);
+  if (user?.name === senderName) {
+    action(user);
+  } else {
+    toast(`${senderName} is no longer connected`);
+  }
+}
 
 function applyLayout() {
   const desktop = wide.matches;
@@ -418,6 +413,7 @@ function renderConnectionState() {
 function enterSession() {
   if (!ui.inSession) {
     ui.inSession = true;
+    ui.scope = null;
     showConnect(false);
     messages.reset();
     for (const message of client.messages) {
@@ -426,7 +422,6 @@ function enterSession() {
     showTab('chat');
   }
   $('overlay').hidden = true;
-  ui.scope = null;
   audio.resync();
   scheduleRender();
 }
@@ -513,6 +508,11 @@ function messageChannel(scope) {
   showTab('chat');
 }
 
+function messageUser(user) {
+  messageChannel({ sessions: [user.session], name: user.name });
+  $('chatInput').focus();
+}
+
 function treeContext() {
   return {
     client,
@@ -580,10 +580,7 @@ function openProfile(anchor, user) {
       ui.statsFor = { session, el: node };
       client.requestStats(session);
     },
-    onMessage: (someone) => {
-      messageChannel({ sessions: [someone.session] });
-      $('chatInput').focus();
-    },
+    onMessage: messageUser,
     onWatch: watchUser,
     rerender: scheduleRender,
   });
@@ -745,13 +742,7 @@ function renderScope() {
   let title = client.channels.get(scope.channelId)?.name ?? 'Chat';
   let kind = '';
   if (scope.sessions) {
-    const user = client.users.get(scope.sessions[0]);
-    if (!user) {
-      ui.scope = null;
-      renderScope();
-      return;
-    }
-    title = user.name;
+    title = scope.name;
     kind = 'dm';
   } else if (scope.treeId !== undefined) {
     title = `${client.channels.get(scope.treeId)?.name ?? 'Chat'} +`;
@@ -760,7 +751,7 @@ function renderScope() {
   $('scopeName').textContent = title;
   pill.className = `scope ${kind}`;
   pill.hidden = !kind && scope.channelId === client.myChannel?.channelId;
-  $('chatInput').placeholder = kind === 'dm' ? `Message ${title}` : `Message #${title}`;
+  $('chatInput').placeholder = client.unreachable(scope) ?? (kind === 'dm' ? `Message ${title}` : `Message #${title}`);
 }
 
 $('scopePill').onclick = () =>
@@ -777,8 +768,7 @@ $('scopePill').onclick = () =>
       })
     );
     if (scope.sessions) {
-      const name = client.users.get(scope.sessions[0])?.name ?? '';
-      actions.append(menuItem('close', `Stop messaging ${name}`, () => setScope(null)));
+      actions.append(menuItem('close', `Stop messaging ${scope.name}`, () => setScope(null)));
     }
     popover.append(actions, el('p', { className: 'hint', textContent: 'To message one person, click their name.' }));
   });
@@ -821,9 +811,11 @@ function sendComposer() {
 }
 
 async function sendImage(file) {
+  // Preparing the image takes a moment, and it belongs to whoever was chosen when it began.
+  const scope = sendScope();
   try {
     const html = await imageToHtml(file, client.serverInfo.imageMessageLength || DEFAULT_IMAGE_LIMIT);
-    client.sendText(html, sendScope());
+    client.sendText(html, scope);
   } catch (error) {
     toast(error.message, 'warn');
   }

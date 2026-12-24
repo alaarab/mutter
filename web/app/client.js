@@ -223,10 +223,38 @@ export class MumbleClient extends EventTarget {
     };
   }
 
+  // Session numbers are handed to other people once someone leaves, and everyone
+  // gets a new one when the server restarts, so a direct message goes by name.
+  #recipient({ sessions: [session], name }) {
+    const user = this.users.get(session);
+    if (user && (name === undefined || user.name === name)) {
+      return user;
+    }
+    return [...this.users.values()].find((other) => other.name === name);
+  }
+
+  // Why nobody would get a message sent to this scope, or null.
+  unreachable(scope) {
+    if (scope.sessions) {
+      return this.#recipient(scope) ? null : `${scope.name ?? 'This person'} is no longer connected`;
+    }
+    return this.channels.has(scope.treeId ?? scope.channelId) ? null : 'This channel no longer exists';
+  }
+
+  #canSend(scope) {
+    const problem = this.isConnected ? this.unreachable(scope) : 'Not connected';
+    if (problem) {
+      this.#note(`${problem} — message not sent.`);
+    }
+    return !problem;
+  }
+
   sendText(html, scope = { channelId: this.myUser?.channelId ?? 0 }) {
-    if (!this.isConnected) {
-      this.#note('Not connected — message not sent.');
+    if (!this.#canSend(scope)) {
       return false;
+    }
+    if (scope.sessions) {
+      scope = { ...scope, sessions: [this.#recipient(scope).session] };
     }
     this.#send(
       textMessage({
@@ -298,7 +326,7 @@ export class MumbleClient extends EventTarget {
   // a second click sends nothing.
   retryText(message) {
     const index = this.messages.indexOf(message);
-    if (!this.isConnected || !message.retryable || index === -1) {
+    if (!this.isConnected || !message.retryable || index === -1 || !this.#canSend(message.scope)) {
       return false;
     }
     this.messages.splice(index, 1);
