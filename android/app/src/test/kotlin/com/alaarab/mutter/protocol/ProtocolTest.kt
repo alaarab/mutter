@@ -4,6 +4,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.OutputStream
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -103,7 +104,7 @@ class ProtocolTest {
     @Test
     fun controlFramingHandlesSplitReadsAndRejectsOversize() {
         val output = ByteArrayOutputStream()
-        DataOutputStream(output).writeFrame(26, byteArrayOf(1, 2, 3))
+        output.writeFrame(26, byteArrayOf(1, 2, 3))
         val input =
             object : ByteArrayInputStream(output.toByteArray()) {
                 override fun read(b: ByteArray, off: Int, len: Int) =
@@ -115,5 +116,23 @@ class ProtocolTest {
         assertThrows(IllegalArgumentException::class.java) {
             DataInputStream(byteArrayOf(0, 1, 127, -1, -1, -1).inputStream()).readFrame()
         }
+    }
+
+    @Test
+    fun aFrameIsOneWriteSoThatItIsOnePacket() {
+        val writes = mutableListOf<ByteArray>()
+        val socket =
+            object : OutputStream() {
+                override fun write(value: Int) {
+                    writes.add(byteArrayOf(value.toByte()))
+                }
+
+                override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    writes.add(bytes.copyOfRange(offset, offset + length))
+                }
+            }
+        DataOutputStream(socket).writeFrame(1, byteArrayOf(9, 8))
+        assertEquals(1, writes.size)
+        assertArrayEquals(byteArrayOf(0, 1, 0, 0, 0, 2, 9, 8), writes[0])
     }
 }

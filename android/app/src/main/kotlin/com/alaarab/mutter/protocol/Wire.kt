@@ -2,7 +2,7 @@ package com.alaarab.mutter.protocol
 
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
-import java.io.DataOutputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -190,6 +190,7 @@ fun mumbleVarint(value: Long): ByteArray {
 }
 
 const val MAX_FRAME = 8 * 1024 * 1024
+private const val FRAME_HEADER_BYTES = 6
 
 data class Frame(val type: Int, val payload: ByteArray)
 
@@ -200,11 +201,11 @@ fun DataInputStream.readFrame(): Frame {
     return Frame(type, ByteArray(count).also(::readFully))
 }
 
-fun DataOutputStream.writeFrame(type: Int, payload: ByteArray) {
+/** Writes the frame in one go: every write to the TLS socket is a packet of its own. */
+fun OutputStream.writeFrame(type: Int, payload: ByteArray) {
     require(type in 0..65535 && payload.size <= MAX_FRAME)
-    writeShort(type)
-    writeInt(payload.size)
-    write(payload)
+    val frame = ByteBuffer.allocate(FRAME_HEADER_BYTES + payload.size)
+    write(frame.putShort(type.toShort()).putInt(payload.size).put(payload).array())
     flush()
 }
 

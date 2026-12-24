@@ -4,7 +4,7 @@ import com.alaarab.mutter.bestEffort
 import com.alaarab.mutter.data.*
 import com.alaarab.mutter.monotonicMillis
 import java.io.DataInputStream
-import java.io.DataOutputStream
+import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -405,7 +405,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         ensureCurrent(link)
         publish(link) { it.copy(status = "authenticating", certificate = null) }
         socket.soTimeout = 20000
-        link.output = DataOutputStream(socket.outputStream)
+        link.output = socket.outputStream
         val input = DataInputStream(socket.inputStream)
         link.send(
             0,
@@ -446,9 +446,10 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                             continue
                         }
                         link.lastUdp = monotonicMillis()
-                        if (VoiceWire.isPing(plain, link.modern))
+                        if (VoiceWire.isPing(plain, link.modern)) {
+                            link.askedForTunnel = false
                             publish(link) { it.copy(udp = true) }
-                        else voice(link, plain)
+                        } else voice(link, plain)
                     } catch (_: java.net.SocketTimeoutException) {} catch (error: Exception) {
                         if (udp.isClosed || active !== link) break
                         publish(link) { it.copy(udp = false) }
@@ -477,8 +478,10 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                                         link.sendUdp(VoiceWire.ping(now * 1000, link.modern))
                                     }
                                     .isSuccess
-                            if (!pinged || now - link.lastUdp > 10000)
+                            if (!pinged || now - link.lastUdp > 10000) {
                                 publish(link) { it.copy(udp = false) }
+                                askForTunnel(link)
+                            }
                         }
                     }
                         .onFailure { link.close() }
@@ -739,6 +742,16 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         }
     }
 
+    /**
+     * The server keeps sending us voice over UDP until we tunnel a packet ourselves, so someone who
+     * only listens would hear nothing. It passes a tunnelled ping on to nobody.
+     */
+    private fun askForTunnel(link: Link) {
+        if (link.askedForTunnel) return
+        link.askedForTunnel = true
+        link.send(1, VoiceWire.ping(monotonicMillis() * 1000, link.modern))
+    }
+
     /** Asks for the text behind the hashes in the roster. The server answers after the sync. */
     private fun requestMissingText(link: Link) {
         if (!link.synced) return
@@ -766,7 +779,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
 
         @Volatile private var raw: Socket? = null
         @Volatile private var socket: SSLSocket? = null
-        @Volatile var output: DataOutputStream? = null
+        @Volatile var output: OutputStream? = null
         @Volatile private var udp: DatagramSocket? = null
         @Volatile private var udpTarget: InetSocketAddress? = null
         @Volatile var chain: Array<X509Certificate>? = null
@@ -774,6 +787,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         @Volatile var modern = true
         @Volatile var synced = false
         @Volatile var lastUdp = 0L
+        @Volatile var askedForTunnel = false
         val sequence = AtomicLong()
         val crypt = CryptState()
         val missingComments = mutableSetOf<Int>()
