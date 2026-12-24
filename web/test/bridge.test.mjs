@@ -528,3 +528,13 @@ test('crypt resyncs are requested only after a failed decrypt, not while voice d
   await sleep(100);
   assert.equal(healthy.resyncRequests, 0);
 });
+
+test('tunnelled voice does not wait for the server to acknowledge earlier frames', async t => {
+  const hostile = await startHostileServer(t);
+  const setNoDelay = t.mock.method(net.Socket.prototype, 'setNoDelay');
+  const peer = await connect(t);
+  peer.send({ host: '127.0.0.1', port: hostile.port, fingerprint: hostileIdentity.fingerprint });
+  await peer.next('open');
+  const upstream = setNoDelay.mock.calls.filter(call => call.this instanceof tls.TLSSocket && call.this.remotePort === hostile.port);
+  assert.deepEqual(upstream.map(call => call.arguments), [[true]]);
+});

@@ -273,6 +273,9 @@ class BridgeSession {
         this.fail(error.message);
       }
     });
+    // Otherwise each tunnelled voice frame waits for the server to acknowledge
+    // the one before it. tls.connect ignores its own noDelay option.
+    this.upstream.setNoDelay(true);
     this.upstreamWriter = new BoundedWriter(this.upstream, {
       pause: () => this.connection.pause(),
       resume: () => this.connection.resume(),
