@@ -6,6 +6,9 @@ on:
     paths: ['Mutter/**', 'MutterBroadcast/**', 'MutterWidgets/**', 'MutterUITests/**', 'Packages/**', 'web/test/native/**', 'web/test/native.test.mjs', 'web/test/fake-server.mjs', 'scripts/screen-tour-server.mjs', 'scripts/share-tour-sharers.mjs', 'web/src/**', 'design/**', 'project.yml', 'Signing.xcconfig', '.github/workflows/ios.yml']
   pull_request:
     paths: ['Mutter/**', 'MutterBroadcast/**', 'MutterWidgets/**', 'MutterUITests/**', 'Packages/**', 'web/test/native/**', 'web/test/native.test.mjs', 'web/test/fake-server.mjs', 'scripts/screen-tour-server.mjs', 'scripts/share-tour-sharers.mjs', 'web/src/**', 'design/**', 'project.yml', 'Signing.xcconfig', '.github/workflows/ios.yml']
+  # The share tour only runs when started by hand: on hosted runners it keeps
+  # hitting its time limit. The gitboy ui lane runs the same tests.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -155,8 +158,7 @@ jobs:
           if-no-files-found: warn
 
   share-tour:
-    needs: screen-tour-changes
-    if: needs.screen-tour-changes.outputs.touches-ios == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:

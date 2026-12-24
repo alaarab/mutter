@@ -155,7 +155,6 @@ right. Under 880px it becomes the phone layout — one pane at a time behind a t
 | `app/audio.js`, `app/worklets.js`, `app/dsp.js` | Capture → noise suppressor → gate → Opus → tunnel; tunnel → Opus → mixer |
 | `app/share.js`, `app/stage.js` | WebRTC screen share (one connection per viewer) and its UI |
 | `app/app.js`, `tree.js`, `messages.js`, `members.js`, `popovers.js`, `chat.js`, `store.js`, `themes.js`, `icons.js`, `ui.js` | The UI |
-| `probe.mjs` | CLI handshake test — connects and dumps the roster, no browser involved |
 | `test/` | Fake Mumble server, headless-Chromium driver, end-to-end and codec tests |
 
 Field numbers match the Swift and Kotlin protocol implementations. Cross-platform tests exercise
@@ -177,6 +176,7 @@ node --test web/test/certificate.test.mjs           # browser certificate approv
 node --test web/test/persistence.test.mjs           # settings survive browser + bridge restarts on a fixed port
 node --test web/test/lifecycle.test.mjs             # audio released on failed connects, handshake timeout, comment blobs, stall counting
 node --test web/test/chat-scroll.test.mjs           # the latest message stays in view through window resizes and pictures loading
+node --test web/test/chat-retry.test.mjs            # resending a message lost with the connection, once
 node --test web/test/native.test.mjs                # macOS: native reconnect and exact loss-concealment duration
 node web/test/e2e.test.mjs                          # two tabs, voice both ways over UDP, chat, images, reconnect
 FAKE_VERSION=1.4.287 node web/test/e2e.test.mjs     # same, legacy voice format
@@ -194,7 +194,6 @@ node web/test/protobuf.test.mjs                     # protobuf reader bounds, ho
 node web/test/jitter.test.mjs                       # the playout buffer's grow/trim policy: quiet calls, near misses, damping
 node web/test/quality.test.mjs                      # a tone through two tabs: SNR, clicks, dropouts, underruns; FAKE_LOSS=0.05 FAKE_JITTER=40 to impair
 node web/test/fake-server.mjs                       # keep one running to click around against
-node web/probe.mjs <host> [port] [username]         # handshake against any server, read-only
 ```
 
 `SHOTS=dir` saves screenshots from the end-to-end run; `VERBOSE=1` shows page console output.
