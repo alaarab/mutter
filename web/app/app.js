@@ -45,7 +45,7 @@ const ui = {
   scope: null,
   collapsed: null,
   target: null,
-  statsFor: null,
+  profile: null,
   renderQueued: false,
   inSession: false,
   filter: '',
@@ -503,6 +503,7 @@ function renderAll() {
   if (document.body.dataset.tab === 'voice') {
     room.render();
   }
+  closeProfileOfTheGone();
   $('subtitle').textContent = `${client.users.size} online · in #${client.myChannel?.name ?? '—'}`;
 }
 
@@ -594,14 +595,25 @@ function openProfile(anchor, user) {
     audio,
     share,
     presence: (someone) => presence(someone, treeContext()),
-    statsFor: (session, node) => {
-      ui.statsFor = { session, el: node };
-      client.requestStats(session);
+    showStats: (node) => {
+      ui.profile = { session: user.session, name: user.name, stats: node };
+      client.requestStats(user.session);
     },
     onMessage: messageUser,
     onWatch: watchUser,
     rerender: scheduleRender,
   });
+}
+
+// Their number goes to someone else, whose volume the card would then change.
+function closeProfileOfTheGone() {
+  const { profile } = ui;
+  if (profile && client.users.get(profile.session)?.name !== profile.name) {
+    ui.profile = null;
+    if (profile.stats.isConnected) {
+      closePopover();
+    }
+  }
 }
 
 function formatDuration(seconds) {
@@ -616,7 +628,7 @@ function formatDuration(seconds) {
 
 client.addEventListener('user-stats', (event) => {
   const stats = event.detail;
-  if (ui.statsFor?.session !== stats.session) {
+  if (ui.profile?.session !== stats.session) {
     return;
   }
   const parts = [];
@@ -632,7 +644,7 @@ client.addEventListener('user-stats', (event) => {
   if (stats.tcpPackets !== undefined && !stats.udpPackets) {
     parts.push('TCP only');
   }
-  ui.statsFor.el.textContent = parts.join(' · ') || 'No stats';
+  ui.profile.stats.textContent = parts.join(' · ') || 'No stats';
 });
 
 client.addEventListener('talking', (event) => {

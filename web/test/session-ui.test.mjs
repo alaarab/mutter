@@ -257,6 +257,23 @@ test('the voice view mutes and unmutes someone for you', { timeout: 60_000 }, as
   assert.deepEqual(page.errors(), []);
 });
 
+test('the profile of someone who leaves closes', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+  await page.waitFor(`${findUser('Bravo')} && document.querySelectorAll('.member').length === 2`);
+  await page.eval(`[...document.querySelectorAll('.member')].find((member) => member.textContent.includes('Bravo')).click()`);
+  const isOpen = `!!document.querySelector('#popover.profile:not([inert])')`;
+  await page.waitFor(isOpen, { label: 'Bravo’s profile' });
+  await bravo.click('#muteBtn');
+  await page.waitFor(`${findUser('Bravo')}.selfMute`);
+  assert.equal(await page.eval(isOpen), true, 'a change of state leaves it open');
+  await bravo.eval('mutter.client.disconnect()');
+  await page.waitFor(`mutter.client.users.size === 1 && !(${isOpen})`, { timeout: 5000, label: 'the profile to close' });
+  assert.deepEqual(page.errors(), []);
+});
+
 test('volume and mute for one person change what you hear of them', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

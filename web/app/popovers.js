@@ -96,7 +96,7 @@ function descriptionBlock(html) {
 }
 
 export function profileCard(anchor, user, ctx) {
-  const { client, audio, share, statsFor } = ctx;
+  const { client, audio, share, showStats } = ctx;
   const isMe = user.session === client.me;
   const [status, statusClass] = ctx.presence(user);
   const channelName = client.channels.get(user.channelId)?.name ?? '';
@@ -144,7 +144,7 @@ export function profileCard(anchor, user, ctx) {
       }
       const stats = el('div', { className: 'pstats', textContent: '…' });
       popover.append(el('h4', { textContent: 'Connection' }), stats);
-      statsFor(user.session, stats);
+      showStats(stats);
       if (!isMe) {
         popover.append(menuSeparator(), profileActions(user, ctx), volumeControl(user, audio));
       }
