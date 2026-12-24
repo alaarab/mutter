@@ -399,6 +399,7 @@ function continuesGroup(message, previous) {
   }
   return (
     previous.senderSession === message.senderSession &&
+    previous.senderName === message.senderName &&
     scopeKey(previous.scope) === scopeKey(message.scope) &&
     message.date - previous.date < GROUP_WINDOW_MS &&
     dayKey(previous.date) === dayKey(message.date)

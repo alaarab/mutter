@@ -167,3 +167,19 @@ test('a long conversation keeps only its latest rows, still at the bottom', { ti
   assert.ok((await page.eval(DISTANCE_FROM_BOTTOM)) < 2);
   assert.deepEqual(page.errors(), []);
 });
+
+test('someone who got another person’s session number is not grouped under their name', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Reader');
+  await page.eval(`(() => {
+    for (const senderName of ['Bravo', 'Bravo', 'Charlie']) {
+      const detail = { id: crypto.randomUUID(), date: new Date(), senderSession: 99, senderName, html: 'Hi', scope: { channelId: 0 }, own: false };
+      mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
+    }
+  })()`);
+  assert.deepEqual(
+    await page.eval(`[...document.querySelectorAll('#messages .row:not(.system)')].map((row) => row.querySelector('.author')?.textContent ?? '')`),
+    ['Bravo', '', 'Charlie']
+  );
+});
