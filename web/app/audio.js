@@ -642,6 +642,7 @@ export class AudioEngine extends EventTarget {
     const now = performance.now();
     this.#openFrames = wants ? this.#openFrames + 1 : 0;
     const bypassesDebounce = this.settings.transmitMode !== 'vad' || this.pttPressed;
+    const hangover = this.settings.transmitMode === 'ptt' ? 0 : HANGOVER_MS;
     const shouldOpen = wants && (this.#gateOpen || this.#openFrames >= OPEN_FRAMES || bypassesDebounce);
     if (shouldOpen) {
       this.#lastVoiceAt = now;
@@ -649,7 +650,7 @@ export class AudioEngine extends EventTarget {
         this.#gateOpen = true;
         this.#setTransmitting(true);
       }
-    } else if (this.#gateOpen && now - this.#lastVoiceAt > HANGOVER_MS) {
+    } else if (this.#gateOpen && now - this.#lastVoiceAt > hangover) {
       this.#closeGate();
     }
   }

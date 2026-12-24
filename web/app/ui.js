@@ -66,6 +66,25 @@ export function clickWithoutBubbling(button, action) {
   };
 }
 
+// Only the press that started on the button ends with it, so moving the pointer
+// across it does not cut off someone who is holding the push-to-talk key.
+export function holdToTalk(button, audio) {
+  let held = false;
+  button.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    held = true;
+    audio.setPTT(true);
+  });
+  for (const eventName of ['pointerup', 'pointercancel', 'pointerleave']) {
+    button.addEventListener(eventName, () => {
+      if (held) {
+        held = false;
+        audio.setPTT(false);
+      }
+    });
+  }
+}
+
 export function colorFor(name) {
   let hash = 5381;
   for (const byte of new TextEncoder().encode(name ?? '')) {

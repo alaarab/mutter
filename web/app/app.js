@@ -15,7 +15,7 @@ import { MessageList, transcriptText, copyText } from './messages.js';
 import { markdownToHtml } from './markdown.js';
 import { renderMembers } from './members.js';
 import { openPopover, closePopover, menuItem, profileCard, channelMenu, serverMenu } from './popovers.js';
-import { $, el, avatar, colorFor, initials } from './ui.js';
+import { $, el, avatar, colorFor, holdToTalk, initials } from './ui.js';
 import { ICON, MARK } from './icons.js';
 
 const DEFAULT_MESSAGE_LIMIT = 5000;
@@ -1088,13 +1088,7 @@ $('deafBtn').onclick = () => audio.setDeafened(!audio.deafened);
 $('vsLeave').onclick = leave;
 $('vsGo').onclick = () => showTab('voice');
 $('vpGo').onclick = () => showTab('voice');
-$('pttBtn').addEventListener('pointerdown', (event) => {
-  event.preventDefault();
-  audio.setPTT(true);
-});
-for (const eventName of ['pointerup', 'pointercancel', 'pointerleave']) {
-  $('pttBtn').addEventListener(eventName, () => audio.setPTT(false));
-}
+holdToTalk($('pttBtn'), audio);
 
 const TYPING_PATTERN = /^(Key|Digit|Numpad|Space|Backquote|Minus|Equal|Bracket|Semicolon|Quote|Comma|Period|Slash|Backslash|Enter|Backspace)/;
 

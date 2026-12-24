@@ -1,5 +1,5 @@
 import { ICON } from './icons.js';
-import { el, avatar, colorFor, clickWithoutBubbling } from './ui.js';
+import { el, avatar, colorFor, clickWithoutBubbling, holdToTalk } from './ui.js';
 import { presence, STATUS_CLASSES } from './tree.js';
 
 function statusGlyph(statusClass) {
@@ -50,13 +50,7 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
   flip.onclick = () => share.flipCamera().catch((error) => onError(`Camera: ${error.message}`));
   screen.onclick = onShare;
   hangup.onclick = leave;
-  talk.addEventListener('pointerdown', (event) => {
-    event.preventDefault();
-    audio.setPTT(true);
-  });
-  for (const eventName of ['pointerup', 'pointercancel', 'pointerleave']) {
-    talk.addEventListener(eventName, () => audio.setPTT(false));
-  }
+  holdToTalk(talk, audio);
 
   function tintFor(name) {
     const tints = ['--accent', '--secondary', '--streaming', '--online', '--away', '--whisper'];

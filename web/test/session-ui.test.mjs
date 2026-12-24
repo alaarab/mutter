@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startEnvironment, openClient, CANVAS_SHARE } from './harness.mjs';
+import { startEnvironment, openClient, CANVAS_SHARE, sleep } from './harness.mjs';
 
 const RECORD_ENCODER = `
   window.encoderBitrates = [];
@@ -126,4 +126,52 @@ test('a relay without its password or a mistyped server does not stop screen sha
   await bravo.waitFor('!iceTest.disabled', { label: 'the connection test finishes', timeout: 20_000 });
   assert.match(await bravo.eval('document.getElementById("iceResult").textContent'), /local address +yes[^]*error +turn:relay.example:3478 is not used/);
   assert.deepEqual([...alpha.errors(), ...bravo.errors()], []);
+});
+
+test('push to talk lasts exactly as long as the key or the button is held', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.click('#railSettings');
+  await page.click('#transmitMode [data-value="ptt"]');
+  await page.click('#settingsClose');
+  await page.waitFor(`!mutter.audio.isTransmitting && document.getElementById('settings').hidden`, { label: 'quiet until pressed' });
+  await page.eval(`(() => {
+    const send = mutter.client.sendAudio;
+    window.packets = 0;
+    mutter.client.sendAudio = function (...packet) {
+      window.packets++;
+      return send.apply(this, packet);
+    };
+  })()`);
+  const moveTo = (x, y) => page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  const press = (type, at) => page.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+  const button = await page.eval(`(() => { const box = document.getElementById('pttBtn').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+
+  await t.test('a pointer passing over the button leaves the held key alone', async () => {
+    await page.key('Space', ' ', { up: false });
+    await page.waitFor('mutter.audio.isTransmitting');
+    await moveTo(button.x, button.y);
+    await moveTo(700, 300);
+    await sleep(600);
+    assert.equal(await page.eval('mutter.audio.isTransmitting'), true);
+  });
+
+  await t.test('letting go stops the voice at once', async () => {
+    await page.key('Space', ' ', { down: false });
+    await page.eval('window.packets = 0');
+    await sleep(600);
+    const packets = await page.eval('window.packets');
+    assert.ok(packets < 10, `${packets * 20} ms of voice followed the release`);
+    assert.equal(await page.eval('mutter.audio.isTransmitting'), false);
+  });
+
+  await t.test('the button works by itself', async () => {
+    await moveTo(button.x, button.y);
+    await press('mousePressed', button);
+    await page.waitFor('mutter.audio.isTransmitting');
+    await press('mouseReleased', button);
+    await page.waitFor('!mutter.audio.isTransmitting');
+  });
+  assert.deepEqual(page.errors(), []);
 });
