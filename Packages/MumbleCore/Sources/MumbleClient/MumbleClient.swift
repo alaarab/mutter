@@ -85,6 +85,9 @@ public final class MumbleClient {
     private var users: [UInt32: User] = [:]
     /// How loud people are for you alone, by name, for when they or you reconnect.
     private var listening: [String: (isMuted: Bool, volume: Float)] = [:]
+    /// Who hears a whisper, by name too: a restarted server gives their numbers to other people.
+    private var targetedPeople: [VoiceTargetID: Set<String>] = [:]
+    private var registeredSessions: [VoiceTargetID: [UInt32]] = [:]
     private var connectionNumber = 0
     private var serverNumber = 0
     private var nextUserArrivalNumber = 0
@@ -106,6 +109,7 @@ public final class MumbleClient {
             self.reconnectAttempt = 0
             self.isRestoringRoster = false
             self.listening = [:]
+            self.targetedPeople = [:]
             self.usernameOverride = nil
             self.usernameInUseRetries = 0
             self.ui { session in
@@ -230,6 +234,7 @@ public final class MumbleClient {
         mySession = nil
         talkers = [:]
         users = [:]
+        registeredSessions = [:]
         channels = [:]
         frameNumber = 0
         tcpPingSamples = []
@@ -456,6 +461,7 @@ public final class MumbleClient {
         let name = users[removal.session]?.name ?? "Someone"
         let actorName = removal.actor.flatMap { users[$0]?.name }
         users[removal.session] = nil
+        registerTargetedPeople()
         talkers[removal.session] = nil
         let wasKicked = removal.actor != nil && actorName != nil
         if !isRestoringRoster {
@@ -507,6 +513,7 @@ public final class MumbleClient {
         }
         if let certificate, let endpoint { didAcceptCertificate?(endpoint, certificate) }
         if let session = sync.session { restoreRememberedSelfState(session: session) }
+        registerTargetedPeople()
         startTimers()
         requestMissingBlobs()
     }
@@ -611,6 +618,7 @@ public final class MumbleClient {
         for channelID in state.listeningChannelAdd { user.listeningChannels.insert(channelID) }
         for channelID in state.listeningChannelRemove { user.listeningChannels.remove(channelID) }
         users[sessionID] = user
+        if isNew || state.name != nil { registerTargetedPeople() }
 
         let synced = isSynced
         let me = mySession
@@ -1139,7 +1147,33 @@ public final class MumbleClient {
     }
 
     public func setVoiceTarget(_ id: VoiceTargetID, entries: [VoiceTargetEntry]) {
-        queue.async { self.send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: entries)) }
+        queue.async {
+            self.targetedPeople[id] = nil
+            self.registeredSessions[id] = nil
+            self.send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: entries))
+        }
+    }
+
+    /// Follows these people as they leave and come back, until the target is set again.
+    public func setVoiceTarget(_ id: VoiceTargetID, people: Set<String>) {
+        queue.async {
+            self.targetedPeople[id] = people
+            self.registerTargetedPeople()
+        }
+    }
+
+    func sessions(of people: Set<String>) -> [UInt32] {
+        users.values.filter { $0.session != mySession && people.contains($0.name) }.map(\.session).sorted()
+    }
+
+    private func registerTargetedPeople() {
+        guard isSynced else { return }
+        for (id, people) in targetedPeople {
+            let present = sessions(of: people)
+            guard registeredSessions[id] != present else { continue }
+            registeredSessions[id] = present
+            send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: [VoiceTargetEntry(sessions: present)]))
+        }
     }
 
     public func setLocalMute(session: UInt32, muted: Bool) {

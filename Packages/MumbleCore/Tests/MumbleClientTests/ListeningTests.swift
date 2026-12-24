@@ -44,4 +44,17 @@ final class ListeningTests: XCTestCase {
         XCTAssertFalse(bob.isLocallyMuted)
         XCTAssertEqual(sink.volumes, [5: 0.25, 9: 0.25, 10: 1])
     }
+
+    func testAWhisperFollowsTheNameAndNeverTheNumber() {
+        let client = MumbleClient()
+        client.applyUserState(arrival(5, "Alice"))
+        client.applyUserState(arrival(6, "Bob"))
+        XCTAssertEqual(client.sessions(of: ["Alice"]), [5])
+
+        let restarted = MumbleClient()
+        restarted.applyUserState(arrival(5, "Bob"))
+        XCTAssertEqual(restarted.sessions(of: ["Alice"]), [], "Bob has her number now")
+        restarted.applyUserState(arrival(6, "Alice"))
+        XCTAssertEqual(restarted.sessions(of: ["Alice"]), [6])
+    }
 }

@@ -3,18 +3,20 @@ import MumbleProtocol
 import MumbleClient
 
 struct WhisperTarget: Hashable {
-    var sessions: Set<UInt32> = []
+    /// By name, which is theirs alone on a server. Session numbers pass to other people.
+    var people: Set<String> = []
     var channelID: UInt32?
     var includeChildren = false
     var includeLinks = false
 
-    var isEmpty: Bool { sessions.isEmpty && channelID == nil }
+    var isEmpty: Bool { people.isEmpty && channelID == nil }
 
-    var entries: [VoiceTargetEntry] {
+    @MainActor func register(with client: MumbleClient) {
         if let channelID {
-            return [VoiceTargetEntry(channelId: channelID, links: includeLinks, children: includeChildren)]
+            client.setVoiceTarget(VoiceTargetID(1), entries: [VoiceTargetEntry(channelId: channelID, links: includeLinks, children: includeChildren)])
+        } else {
+            client.setVoiceTarget(VoiceTargetID(1), people: people)
         }
-        return [VoiceTargetEntry(sessions: Array(sessions))]
     }
 
     @MainActor func title(in session: ServerSession) -> String {
@@ -22,7 +24,7 @@ struct WhisperTarget: Hashable {
             let name = session.channels[channelID]?.name ?? "channel"
             return includeChildren ? "#\(name) + subs" : "#\(name)"
         }
-        let names = sessions.compactMap { session.users[$0]?.name }.sorted()
+        let names = people.sorted()
         if names.count <= 2 { return names.joined(separator: ", ") }
         return "\(names[0]), \(names[1]) +\(names.count - 2)"
     }
@@ -50,7 +52,7 @@ struct VoiceTargetsSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: mode) { _, selected in
-                        if selected == 0 { draft.channelID = nil } else { draft.sessions = [] }
+                        if selected == 0 { draft.channelID = nil } else { draft.people = [] }
                     }
                 }
                 .themedRows()
@@ -60,7 +62,7 @@ struct VoiceTargetsSheet: View {
                         let others = session.users.values.filter { $0.session != session.mySession }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
                         ForEach(others) { user in
                             Button {
-                                if draft.sessions.contains(user.session) { draft.sessions.remove(user.session) } else { draft.sessions.insert(user.session) }
+                                if draft.people.contains(user.name) { draft.people.remove(user.name) } else { draft.people.insert(user.name) }
                             } label: {
                                 HStack(spacing: 10) {
                                     UserAvatar(user: user, size: 30)
@@ -69,8 +71,8 @@ struct VoiceTargetsSheet: View {
                                         Text(session.channels[user.channelID]?.name ?? "").font(.caption2).foregroundStyle(Theme.muted)
                                     }
                                     Spacer()
-                                    Image(systemName: draft.sessions.contains(user.session) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(draft.sessions.contains(user.session) ? Theme.accent : Theme.muted)
+                                    Image(systemName: draft.people.contains(user.name) ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(draft.people.contains(user.name) ? Theme.accent : Theme.muted)
                                 }
                             }
                         }
