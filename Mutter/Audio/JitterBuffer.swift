@@ -178,6 +178,8 @@ struct JitterBuffer {
 
     mutating func insert(frame: UInt64, samples: Int, payload: UnsafeRawBufferPointer, isTerminator: Bool) {
         guard payload.count <= maximumPayloadBytes, !payload.isEmpty || isTerminator else { return }
+        // Counting from here would overflow. No real speaker comes near it.
+        guard frame < UInt64.max / 2 else { return }
         let units = payload.isEmpty ? 0 : max(1, (samples + Self.unitSamples - 1) / Self.unitSamples)
         if units > 0, units != packetUnits {
             packetUnits = units
@@ -312,7 +314,13 @@ struct JitterBuffer {
                         return fadeOut()
                     } else {
                         becomeIdle()
-                        return nil
+                        // The next sentence may have begun to arrive while this one played out.
+                        guard let following = earliestSlot() else { return nil }
+                        position = slots[following].frame
+                        state = .buffering
+                        resetDecoderOnStart = true
+                        hasPlayed = false
+                        continue
                     }
                 }
 
@@ -330,7 +338,7 @@ struct JitterBuffer {
                     }
                     if quiet, canDrop(packet) {
                         slots[index].used = false
-                        position += UInt64(packet.units)
+                        advance(units: packet.units)
                         let dropped = packet.units * Self.unitSamples
                         recentLow = recentLow.map { $0 - dropped }
                         windowLow = windowLow.map { $0 - dropped }
@@ -339,8 +347,8 @@ struct JitterBuffer {
                     }
                     slots[index].used = false
                     let step = makeStep(.play(slot: index), samples: packet.units * Self.unitSamples, gainTo: 1)
-                    position += UInt64(packet.units)
                     endPending = packet.isTerminator
+                    advance(units: packet.units)
                     lossRunSamples = 0
                     isDry = false
                     noteBufferedLevel()
@@ -383,6 +391,17 @@ struct JitterBuffer {
     }
 
     // MARK: Helpers
+
+    /// Moves on past what just played. A packet that starts before that belongs to time already played: a
+    /// sender whose packets overlap, or one that ends on the frame it just sent.
+    private mutating func advance(units: Int) {
+        position += UInt64(units)
+        for index in slots.indices where slots[index].used && slots[index].frame < position {
+            slots[index].used = false
+            endPending = endPending || slots[index].isTerminator
+            statistics.late += 1
+        }
+    }
 
     private var newestEnd: UInt64 {
         var end = position
@@ -500,7 +519,6 @@ struct JitterBuffer {
     }
 
     private mutating func becomeIdle() {
-        clearSlots()
         state = .idle
         waitedSamples = 0
         gain = 0

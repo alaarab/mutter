@@ -66,7 +66,7 @@ struct Player {
             while let arrival = pending.first, arrival.at <= time {
                 pending.removeFirst()
                 buffer.insert(frame: arrival.frame, samples: arrival.units * 480,
-                              payload: [UInt8(arrival.units), UInt8(truncatingIfNeeded: arrival.frame)],
+                              payload: arrival.units == 0 ? [] : [UInt8(arrival.units), UInt8(truncatingIfNeeded: arrival.frame)],
                               isTerminator: arrival.terminator)
             }
             if !stalled.contains(time) {
@@ -219,6 +219,29 @@ func jitterBufferChecks() {
     let last = run.plays.last!.frame
     let lag = run.playedAt[last]! - (Int(last) * 480 + 240)
     check(lag <= player.buffer.targetSamples + 960, "shrink: still \(lag) samples behind at target \(player.buffer.targetSamples)")
+
+    // A packet inside the one before it is dropped, and an end marker on the frame just sent still ends the sentence.
+    player = Player()
+    run = player.run([Arrival(at: 0, frame: 10, units: 6), Arrival(at: 0, frame: 12, units: 2), Arrival(at: 0, frame: 16, units: 6),
+                      Arrival(at: 0, frame: 22, units: 6), Arrival(at: 0, frame: 27, units: 0, terminator: true)],
+                     until: 48 * 1000, label: "overlap")
+    check(run.plays.map(\.frame) == [10, 16, 22] && run.statistics.late == 2 && run.statistics.underruns == 0 && player.buffer.isIdle,
+          "overlap: \(run.plays.map(\.frame)), \(run.statistics)")
+
+    // Frame numbers near the largest there is are ignored, and the speaker is still heard after them.
+    player = Player()
+    run = player.run([Arrival(at: 0, frame: .max, units: 6), Arrival(at: 0, frame: .max - 1, units: 6)]
+                     + stream(frames: stride(from: 0, to: 40, by: 2), units: 2), until: 48 * 1000, label: "huge frame numbers")
+    check(run.plays.count == 20, "huge frame numbers: \(run.plays.count) plays")
+
+    // A sentence that follows at once is heard from its start, with the delay grown past the pause between them.
+    player = Player()
+    _ = player.run(bursty, until: 48 * 10_000, label: "grow")
+    _ = player.run([], until: 48 * 12_000, label: "quiet")
+    talk = stream(frames: stride(from: 1200, to: 1242, by: 2), units: 2) + stream(frames: stride(from: 1246, to: 1302, by: 2), units: 2)
+    run = player.run(talk, until: 48 * 15_000, label: "quick restart")
+    check(run.plays.map(\.frame) == talk.map(\.frame) && run.steps.filter(\.resetsDecoder).count == 2 && run.statistics.underruns == 0,
+          "quick restart: \(run.plays.count) of \(talk.count) plays, \(run.statistics)")
 
     print("PASS: jitter buffer handles steady, 60 ms, bursty, lost, reordered, duplicate, stalled and terminated streams")
 }
