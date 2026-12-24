@@ -143,7 +143,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             "Default username",
                                         )
                                     }
-                                    Hint("Used for quick connect and new servers.")
+                                    Hint("Used for new servers.")
                                 }
                                 item { SectionLabel("Appearance") }
                                 item {

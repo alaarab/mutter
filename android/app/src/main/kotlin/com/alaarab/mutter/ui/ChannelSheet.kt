@@ -28,7 +28,8 @@ fun ChannelSheet(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Heading(channel.name, "${state.users.values.count { it.channel == channel.id }} people")
+            val people = state.users.values.count { it.channel == channel.id }
+            Heading(channel.name, if (people == 1) "1 person" else "$people people")
         }
         if (channel.description.isNotBlank())
             item { AppCard(Modifier.fillMaxWidth()) { RichMessage(channel.description) } }
