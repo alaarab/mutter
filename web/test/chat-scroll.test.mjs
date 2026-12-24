@@ -183,3 +183,29 @@ test('someone who got another person’s session number is not grouped under the
     ['Bravo', '', 'Charlie']
   );
 });
+
+test('the "New messages" line stands above the first unread message until the chat is left again', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const reader = await openClient(environment, 'Reader');
+  const writer = await openClient(environment, 'Writer');
+  const say = async (text) => {
+    await writer.eval(`mutter.client.sendText('${text}')`);
+    await reader.waitFor(`mutter.client.messages.some((message) => message.html === '${text}')`);
+  };
+  const afterLine = `[...document.querySelectorAll('#messages .newmsgs')].map((line) => line.nextElementSibling.querySelector('.content').textContent)`;
+  await reader.send('Page.bringToFront');
+  await say('read');
+  await reader.click('#serverBtn');
+  await say('first unread');
+  await say('second unread');
+  await reader.click('#serverBtn');
+  assert.equal(await reader.eval(`document.body.dataset.tab`), 'chat');
+  assert.deepEqual(await reader.eval(afterLine), ['first unread']);
+  await reader.click('#voiceBtn');
+  assert.deepEqual(await reader.eval(afterLine), []);
+  await say('third unread');
+  await reader.click('#voiceBtn');
+  assert.deepEqual(await reader.eval(afterLine), ['third unread']);
+  assert.deepEqual(reader.errors(), []);
+});

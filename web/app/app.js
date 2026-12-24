@@ -206,9 +206,10 @@ function showTab(name) {
   if (name === 'voice') {
     room.render();
   }
+  // The "New messages" line is there to be read, so it goes when the chat is left again.
+  if (name !== 'chat') messages.clearUnread();
   if (chatVisible()) {
     clearUnread();
-    messages.clearUnread();
     $('messages').scrollTop = $('messages').scrollHeight;
   }
   renderChannelHead();
@@ -788,7 +789,7 @@ client.addEventListener('text', (event) => {
   }
   const message = event.detail;
   if (!message.own && !message.scope?.system && !chatVisible()) {
-    messages.markUnreadFromHere();
+    if (!ui.unread) messages.markUnreadFromHere();
     ui.unread++;
     $('backBadge').hidden = false;
     $('backBadge').textContent = ui.unread > 99 ? '99+' : String(ui.unread);
