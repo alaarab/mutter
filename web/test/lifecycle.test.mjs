@@ -318,17 +318,18 @@ test('a speaker whose frame count starts over is heard, a late packet is not', {
   const played = await page.eval(`(async () => {
     const { voice, count, wait, stop } = await (${LISTENER})();
     const heard = {};
-    const say = async (label, frames) => {
+    const say = async (label, frames, expected) => {
       const before = count('push');
       frames.forEach((frame) => voice(frame));
+      for (const end = performance.now() + 5000; count('push') < before + expected && performance.now() < end; ) await wait(20);
       await wait(100);
       heard[label] = count('push') - before;
     };
-    await say('first', [3000, 3002, 3004]);
-    await say('late', [3002]);
-    await say('restarted', [0, 2, 4]);
+    await say('first', [3000, 3002, 3004], 3);
+    await say('late', [3002], 0);
+    await say('restarted', [0, 2, 4], 3);
     await wait(1100);
-    await say('restartedAfterAShortWord', [0, 2, 4]);
+    await say('restartedAfterAShortWord', [0, 2, 4], 3);
     await stop();
     return heard;
   })()`);
