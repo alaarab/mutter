@@ -4,12 +4,14 @@ import com.alaarab.mutter.bestEffort
 import com.alaarab.mutter.data.*
 import com.alaarab.mutter.monotonicMillis
 import java.io.DataInputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -343,7 +345,16 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     link.authType = type
                 }
             }
-        val keyManagers = identities.keyManagers(server.identity)
+        val keyManagers =
+            try {
+                identities.keyManagers(server.identity)
+            } catch (unreadable: GeneralSecurityException) {
+                // A failed decryption has no message of its own.
+                throw IOException(
+                    "This certificate can't be opened. Choose another identity in server settings.",
+                    unreadable,
+                )
+            }
         ensureCurrent(link)
         val ssl =
             SSLContext.getInstance("TLS").apply {
@@ -725,10 +736,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 }
             22 ->
                 mutableState.update {
-                    it.copy(
-                        userStats =
-                            "${it.users[f.int(1)]?.name ?: "User"}\n${f.messages(12).firstOrNull()?.text(2).orEmpty()}\nConnected: ${f.long(16)} seconds\nIdle: ${f.long(17)} seconds\nStrong certificate: ${f.bool(18)}\nOpus: ${f.bool(19)}"
-                    )
+                    it.copy(userStats = userStatsText(it.users[f.int(1)]?.name ?: "User", f))
                 }
             24 ->
                 mutableState.update {
