@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { startEnvironment, openClient, CANVAS_SHARE, sleep, findUser } from './harness.mjs';
+import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep, CANVAS_SHARE } from './harness.mjs';
+import { startFakeServer } from './fake-server.mjs';
 
 const RECORD_ENCODER = `
   window.encoderBitrates = [];
@@ -275,5 +276,37 @@ test('the connection test names an unusable server address', { timeout: 60_000 }
   await page.click('#iceTest');
   await page.waitFor(`document.getElementById('iceResult').textContent.includes('cannot be used')`);
   assert.equal(await page.eval(`document.getElementById('iceTest').disabled`), false);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('another server can be added and joined without leaving the first', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const second = await startFakeServer({ port: 0, quiet: true });
+  t.after(() => second.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.send('Page.bringToFront');
+  const connectOpen = `!document.getElementById('connect').hidden`;
+
+  await page.click('#railAdd');
+  assert.deepEqual(await page.eval(`(({ textContent, disabled }) => ({ textContent, disabled }))(document.getElementById('connectBtn'))`), { textContent: 'Connect', disabled: false });
+  const visited = new Set();
+  for (let step = 0; step < 15; step++) {
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    visited.add(await page.eval(`document.activeElement === document.body || !!document.activeElement.closest('#connect')`));
+  }
+  assert.deepEqual([...visited], [true], 'Tab stays in the form while it covers everything else');
+  await page.key('Escape', 'Escape');
+  assert.equal(await page.eval(connectOpen), false);
+  assert.equal(await page.eval('document.activeElement.id'), 'railAdd');
+
+  await page.click('#railAdd');
+  await fillConnectForm(page, { server: second }, 'Alpha');
+  await page.click('#connectBtn');
+  await trustIfAsked(page, { server: second });
+  await page.waitFor(`mutter.client.state === 'connected' && ${connectOpen} === false`, { label: 'joined the second server' });
+  assert.equal(second.users.size, 1);
+  while (environment.server.users.size) await sleep(50);
+  assert.equal(await page.eval(`document.getElementById('app').inert`), false);
   assert.deepEqual(page.errors(), []);
 });

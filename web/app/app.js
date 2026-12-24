@@ -334,6 +334,7 @@ function readForm() {
 
 function showConnect(open) {
   $('connect').hidden = !open;
+  $('app').inert = open;
   $('connectClose').hidden = !ui.inSession;
   if (open) {
     $('host').focus();
@@ -389,7 +390,12 @@ $('railAdd').onclick = () => {
   fillForm({ host: '', port: DEFAULT_PORT, username: servers[0]?.username ?? '' });
   showConnect(true);
 };
-$('connectClose').onclick = () => showConnect(false);
+function cancelAddServer() {
+  showConnect(false);
+  $('railAdd').focus({ preventScroll: true });
+}
+
+$('connectClose').onclick = cancelAddServer;
 $('connectForm').addEventListener('submit', (event) => {
   event.preventDefault();
   connect(readForm());
@@ -412,8 +418,8 @@ function renderConnectionState() {
   const waiting = !connected && state !== 'disconnected';
   const dotClass = connected ? 'on' : waiting ? 'wait' : '';
   $('dot').className = `dot ${dotClass}`;
-  $('connectBtn').disabled = state !== 'disconnected';
-  $('connectBtn').textContent = state === 'disconnected' ? 'Connect' : CONNECT_BUTTON_TEXT[state];
+  $('connectBtn').disabled = waiting;
+  $('connectBtn').textContent = CONNECT_BUTTON_TEXT[state] ?? 'Connect';
   const voiceState = document.querySelector('.vp-state');
   voiceState.className = `vp-state${connected ? '' : waiting ? ' wait' : ' off'}`;
   voiceState.querySelector('.dot').className = `dot${dotClass ? ` ${dotClass}` : ''}`;
@@ -1154,6 +1160,8 @@ window.addEventListener('keydown', (event) => {
     $('viewer').hidden = true;
     if (!$('settings').hidden) {
       toggleSettings(false);
+    } else if (ui.inSession && !$('connect').hidden) {
+      cancelAddServer();
     }
     return;
   }

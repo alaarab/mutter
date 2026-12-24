@@ -123,7 +123,7 @@
     </header>
 
     <section id="paneChat" class="pane">
-      <div id="messages" class="messages"></div>
+      <div id="messages" class="messages" role="log" aria-label="Messages"></div>
       <div id="voiceStrip" class="voice-strip" hidden>
         <button id="vsGo" class="vs-go" type="button">
           <span class="dot on"></span>
@@ -185,7 +185,7 @@
           <label class="check"><input id="remember" type="checkbox"> <span id="rememberLabel">Keep password for this session</span></label>
           <button id="connectBtn" type="submit">Connect</button>
         </div>
-        <p id="error" class="error" hidden></p>
+        <p id="error" class="error" role="alert" hidden></p>
         <p id="credentialStatus" class="hint" hidden></p>
       </form>
     </div>
