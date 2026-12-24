@@ -510,7 +510,7 @@ export class AudioEngine extends EventTarget {
     chunk.copyTo(bytes);
     const isTerminator = this.#pendingTerminators.shift() ?? false;
     this.client.sendAudio(bytes, FRAMES_PER_PACKET, isTerminator);
-    if (isTerminator) {
+    if (isTerminator && !this.#gateOpen) {
       this.#setTransmitting(false);
     }
   }
@@ -688,6 +688,7 @@ export class AudioEngine extends EventTarget {
       this.#lastVoiceAt = now;
       if (!this.#gateOpen) {
         this.#gateOpen = true;
+        this.#closing = false;
         this.#setTransmitting(true);
       }
     } else if (this.#gateOpen && now - this.#lastVoiceAt > hangover) {

@@ -217,6 +217,23 @@ test('push to talk lasts exactly as long as the key or the button is held', { ti
   assert.deepEqual(page.errors(), []);
 });
 
+test('talking again before the last packet is out still counts as talking', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.waitFor('mutter.audio.isTransmitting');
+  for (const pause of [0, 20, 25, 30]) {
+    await page.eval(`(async () => {
+      mutter.audio.setMuted(true);
+      if (${pause}) await new Promise((resolve) => setTimeout(resolve, ${pause}));
+      mutter.audio.setMuted(false);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    })()`);
+    assert.equal(await page.eval('mutter.audio.isTransmitting'), true, `unmuted after ${pause} ms`);
+  }
+  assert.deepEqual(page.errors(), []);
+});
+
 test('a press on a button counts even when its icon or label is redrawn meanwhile', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
