@@ -437,11 +437,27 @@ export class ScreenShare extends EventTarget {
       }
       feed.state = connection.connectionState;
       if (feed.state === 'failed') {
-        this.#explainPath(connection, `camera ${sender}`);
+        this.#failFeed(feed);
+        return;
       }
+      feed.hasConnected ||= feed.state === 'connected';
       this.#emit('feed', { sender });
     };
     this.#send([sender], { t: 'watch', id: offer.id }, null, feed);
+  }
+
+  // A camera has no Retry button. Show the person instead of a frozen picture,
+  // and ask again only if this connection had worked.
+  async #failFeed(feed) {
+    const { sender } = feed;
+    feed.state = 'failed';
+    feed.stream = new MediaStream();
+    this.#emit('feed', { sender });
+    await this.#explainPath(feed.pc, `camera ${sender}`);
+    if (feed.hasConnected && this.feeds.get(sender) === feed) {
+      this.unwatchCamera(sender);
+      this.watchCamera(sender);
+    }
   }
 
   unwatchCamera(sender, notify = true) {
@@ -876,8 +892,7 @@ export class ScreenShare extends EventTarget {
       if (this.#isCurrentWatch(viewer)) {
         this.#failViewer(viewer);
       } else {
-        viewer.state = 'failed';
-        this.#emit('feed', { sender });
+        this.#failFeed(viewer);
       }
     }
   }

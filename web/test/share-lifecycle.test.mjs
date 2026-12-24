@@ -184,3 +184,35 @@ test('changing between text and motion keeps the 1080p limit', async t => {
   assert.deepEqual([requested, ...applied].map(({ width, height, frameRate }) => [width?.max, height?.max, frameRate.ideal]),
     [[1920, 1080, 30], [1920, 1080, 60], [1920, 1080, 30]]);
 });
+
+test('a camera whose connection breaks shows the person again and is asked for once more', async t => {
+  const { client, share } = setup(t);
+  const connections = [];
+  t.after(() => { delete globalThis.RTCPeerConnection; delete globalThis.MediaStream; });
+  globalThis.MediaStream = class { tracks = []; addTrack(track) { this.tracks.push(track); } };
+  globalThis.RTCPeerConnection = class {
+    constructor() { connections.push(this); }
+    change(state) { this.connectionState = state; this.onconnectionstatechange(); }
+    async getStats() { return new Map(); }
+    close() { this.closed = true; }
+  };
+  for (const data of await encodeSignal({ t: 'announce', id: 'camera', kind: 'camera' }, 1)) {
+    client.dispatchEvent(new CustomEvent('plugin', { detail: { sender: 2, dataId: DATA_ID, data } }));
+  }
+  await sleep(50);
+  share.watchCamera(2);
+  const [first] = connections;
+  first.ontrack({ track: 'picture' });
+  first.change('connected');
+  assert.deepEqual(share.feeds.get(2).stream.tracks, ['picture']);
+  first.change('failed');
+  assert.deepEqual(share.feeds.get(2).stream.tracks, [], 'no frozen picture');
+  await sleep(50);
+  assert.equal(first.closed, true);
+  assert.equal(connections.length, 2, 'asked again');
+  connections[1].ontrack({ track: 'picture' });
+  connections[1].change('failed');
+  await sleep(50);
+  assert.equal(connections.length, 2, 'a path that never worked is not tried for ever');
+  assert.deepEqual([share.feeds.get(2).state, share.feeds.get(2).stream.tracks], ['failed', []]);
+});
