@@ -128,3 +128,48 @@ test('a long code block keeps its header in view while scrolling through it', { 
   assert.ok(placement.copyReachable, 'Copy can still be clicked');
   assert.deepEqual(reader.errors(), []);
 });
+
+test('list numbers, links and transparent images look the way they were sent', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const own = `[...document.querySelectorAll('#messages .row.own')].at(-1)`;
+
+  await sendFromComposer(page, '3. third\n4. fourth');
+  await page.waitFor(`${own}?.querySelector('li')?.textContent === 'third'`);
+  assert.equal(await page.eval(`${own}.querySelector('ol').start`), 3);
+
+  const rendered = await page.eval(`(async () => {
+    const { sanitize } = await import('/app/chat.js');
+    const render = (html) => { const host = document.createElement('div'); host.append(sanitize(html)); return host; };
+    const links = (text) => [...render(text).querySelectorAll('a')].map((link) => link.getAttribute('href'));
+    return {
+      start: render('<ol start="2 onclick=x"><li>x</li></ol>').innerHTML,
+      text: render('Look at https://example.com/page. Now!').textContent,
+      links: links('https://example.com/page. (https://example.com/a), https://example.com/b_(c) https://example.com/?q=1&amp;r=2! https://example.com/d'),
+    };
+  })()`);
+  assert.equal(rendered.start, '<ol><li>x</li></ol>');
+  assert.equal(rendered.text, 'Look at https://example.com/page. Now!');
+  assert.deepEqual(rendered.links, [
+    'https://example.com/page',
+    'https://example.com/a',
+    'https://example.com/b_(c)',
+    'https://example.com/?q=1&r=2',
+    'https://example.com/d',
+  ]);
+
+  const corner = await page.eval(`(async () => {
+    const { imageToHtml } = await import('/app/chat.js');
+    const canvas = new OffscreenCanvas(40, 40);
+    canvas.getContext('2d').fillRect(10, 10, 20, 20);
+    const image = new Image();
+    image.src = (await imageToHtml(await canvas.convertToBlob())).match(/"(.+)"/)[1];
+    await image.decode();
+    const context = new OffscreenCanvas(40, 40).getContext('2d');
+    context.drawImage(image, 0, 0);
+    return [...context.getImageData(2, 2, 1, 1).data];
+  })()`);
+  assert.ok(corner.every((value) => value > 240), `the transparent corner became ${corner}`);
+  assert.deepEqual(page.errors(), []);
+});
