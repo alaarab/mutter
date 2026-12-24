@@ -739,7 +739,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         }
     }
 
-    /** Asks for the text behind the hashes in the roster. The server answers only after the sync. */
+    /** Asks for the text behind the hashes in the roster. The server answers after the sync. */
     private fun requestMissingText(link: Link) {
         if (!link.synced) return
         val request = Proto()

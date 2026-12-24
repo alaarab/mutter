@@ -11,7 +11,7 @@ class RosterTest {
     @Test
     fun aPartialStateChangesOnlyWhatItCarries() {
         val user =
-            User(7, name = "Sam", channel = 3, selfMute = true, comment = "hi", listening = setOf(1))
+            User(7, name = "Sam", channel = 3, selfMute = true, comment = "a", listening = setOf(1))
         assertEquals(user, user.updatedBy(Proto().number(1, 7).fields()))
         val moved = user.updatedBy(Proto().number(5, 4).bool(9, false).number(21, 2).fields())
         assertEquals(user.copy(channel = 4, selfMute = false, listening = setOf(1, 2)), moved)

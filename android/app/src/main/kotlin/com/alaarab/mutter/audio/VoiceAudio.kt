@@ -10,6 +10,7 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import com.alaarab.mutter.bestEffort
 import com.alaarab.mutter.data.AppStore
+import com.alaarab.mutter.monotonicMillis
 import com.alaarab.mutter.protocol.MumbleConnection
 import com.alaarab.mutter.protocol.VoicePacket
 import java.nio.ByteBuffer
@@ -109,156 +110,127 @@ class VoiceAudio(
         )
             return
         job = scope.launch {
-            var encoder: MediaCodec? = null
-            var input: AudioRecord? = null
-            val effects = mutableListOf<android.media.audiofx.AudioEffect>()
-            try {
-                val minimum =
-                    AudioRecord.getMinBufferSize(
-                        48000,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                    )
-                val record =
-                    AudioRecord.Builder()
-                        .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                        .setAudioFormat(
-                            AudioFormat.Builder()
-                                .setSampleRate(48000)
-                                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .build()
-                        )
-                        .setBufferSizeInBytes(maxOf(minimum, 960 * 8))
-                        .build()
-                input = record
-                require(record.state == AudioRecord.STATE_INITIALIZED) {
-                    "Microphone could not start"
+            var lastFailure: String? = null
+            while (isActive) {
+                try {
+                    capture()
+                } catch (error: Exception) {
+                    val failure = "Audio: ${error.message}"
+                    if (isActive && failure != lastFailure) client.note(failure)
+                    lastFailure = failure
                 }
-                recorder = record
-                if (AcousticEchoCanceler.isAvailable())
-                    AcousticEchoCanceler.create(record.audioSessionId)?.let {
-                        it.enabled = store.settings.value.echoCancellation
-                        effects.add(it)
-                    }
-                if (NoiseSuppressor.isAvailable())
-                    NoiseSuppressor.create(record.audioSessionId)?.let {
-                        it.enabled = store.settings.value.noiseSuppression
-                        effects.add(it)
-                    }
-                if (AutomaticGainControl.isAvailable())
-                    AutomaticGainControl.create(record.audioSessionId)?.let {
-                        it.enabled = store.settings.value.autoGain
-                        effects.add(it)
-                    }
-                record.startRecording()
-                val pcm = ShortArray(960)
-                var talking = false
-                var spurtTarget = 0
-                var hangover = 0L
-                var timestamp = 0L
-                var bitrate = -1
-                while (isActive) {
-                    val count = record.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
-                    if (count < 0) error("Microphone read failed ($count)")
-                    if (count == 0) continue
-                    val settings = store.settings.value
-                    val wantedBitrate =
-                        VoiceBitrate.limited(
-                            settings.bitrate,
-                            client.state.value.maxBandwidth,
-                        )
-                    if (bitrate != wantedBitrate) {
-                        encoder?.stop()
-                        encoder?.release()
-                        encoder =
-                            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply {
-                                configure(
-                                    MediaFormat.createAudioFormat(
-                                            MediaFormat.MIMETYPE_AUDIO_OPUS,
-                                            48000,
-                                            1,
-                                        )
-                                        .apply {
-                                            setInteger(MediaFormat.KEY_BIT_RATE, wantedBitrate)
-                                            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1920)
-                                        },
-                                    null,
-                                    null,
-                                    MediaCodec.CONFIGURE_FLAG_ENCODE,
-                                )
-                                start()
-                            }
-                        bitrate = wantedBitrate
-                    }
-                    var sum = 0.0
-                    for (index in 0 until count) {
-                        val value = pcm[index].toDouble() / 32768
-                        sum += value * value
-                    }
-                    val rms = sqrt(sum / count).toFloat()
-                    level.value = rms.coerceIn(0f, 1f)
-                    val now = System.currentTimeMillis()
-                    if (rms > settings.threshold) hangover = now + 250
-                    val self = client.state.value.self
-                    val allowed =
-                        focusAvailable &&
-                            self != null &&
-                            !self.selfMute &&
-                            !self.selfDeaf &&
-                            !self.mute &&
-                            !self.suppress
-                    val open =
-                        allowed &&
-                            (whisperHeld ||
-                                held ||
-                                settings.voiceMode == "continuous" ||
-                                (settings.voiceMode == "vad" && now < hangover))
-                    val target = if (whisperHeld) 1 else 0
-                    if (open && talking && target != spurtTarget) {
-                        encoder?.let { finished ->
-                            drain(finished) { packet ->
-                                client.sendAudio(packet, target = spurtTarget)
-                            }
-                        }
-                        client.sendAudio(byteArrayOf(), end = true, target = spurtTarget)
-                        talking = false
-                    }
-                    if (open) {
-                        spurtTarget = target
-                        val codec = encoder!!
-                        val index = codec.dequeueInputBuffer(10000)
-                        if (index >= 0) {
-                            codec
-                                .getInputBuffer(index)!!
-                                .order(ByteOrder.LITTLE_ENDIAN)
-                                .asShortBuffer()
-                                .put(pcm, 0, count)
-                            codec.queueInputBuffer(index, 0, count * 2, timestamp, 0)
-                            timestamp += count * 1000000L / 48000
-                        }
-                        drain(codec) { packet -> client.sendAudio(packet, target = spurtTarget) }
-                    } else if (talking) {
-                        encoder?.let {
-                            drain(it) { packet -> client.sendAudio(packet, target = spurtTarget) }
-                        }
-                        client.sendAudio(byteArrayOf(), end = true, target = spurtTarget)
-                    }
-                    transmitting.value = open
-                    talking = open
-                }
-            } catch (error: Exception) {
-                if (isActive) client.note("Audio: ${error.message}")
-            } finally {
-                bestEffort { input?.stop() }
-                input?.release()
-                if (recorder === input) recorder = null
-                effects.forEach { it.release() }
-                bestEffort { encoder?.stop() }
-                encoder?.release()
-                level.value = 0f
-                transmitting.value = false
+                // The system can take the microphone away in the middle of a call; try again.
+                delay(MICROPHONE_RETRY_MILLIS)
             }
+        }
+    }
+
+    /** Sends the microphone until the call ends. [start] has checked the permission. */
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun CoroutineScope.capture() {
+        var encoder: OpusEncoder? = null
+        var input: AudioRecord? = null
+        val effects = mutableListOf<android.media.audiofx.AudioEffect>()
+        val send = { packet: ByteArray, frame: SpeechFrame ->
+            client.sendAudio(packet, frame.end, frame.target)
+        }
+        try {
+            val minimum =
+                AudioRecord.getMinBufferSize(
+                    48000,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                )
+            val record =
+                AudioRecord.Builder()
+                    .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(48000)
+                            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(maxOf(minimum, MICROPHONE_FRAME_SAMPLES * 8))
+                    .build()
+            input = record
+            require(record.state == AudioRecord.STATE_INITIALIZED) { "Microphone could not start" }
+            recorder = record
+            if (AcousticEchoCanceler.isAvailable())
+                AcousticEchoCanceler.create(record.audioSessionId)?.let {
+                    it.enabled = store.settings.value.echoCancellation
+                    effects.add(it)
+                }
+            if (NoiseSuppressor.isAvailable())
+                NoiseSuppressor.create(record.audioSessionId)?.let {
+                    it.enabled = store.settings.value.noiseSuppression
+                    effects.add(it)
+                }
+            if (AutomaticGainControl.isAvailable())
+                AutomaticGainControl.create(record.audioSessionId)?.let {
+                    it.enabled = store.settings.value.autoGain
+                    effects.add(it)
+                }
+            record.startRecording()
+            val pcm = ShortArray(MICROPHONE_FRAME_SAMPLES)
+            val silence = ShortArray(MICROPHONE_FRAME_SAMPLES)
+            val speech = SpeechFrames()
+            var hangover = 0L
+            var bitrate = -1
+            while (isActive) {
+                val count = record.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
+                if (count < 0) error("Microphone read failed ($count)")
+                // A blocking read comes up short only when the recorder is being stopped.
+                if (count < pcm.size) continue
+                val settings = store.settings.value
+                val wantedBitrate =
+                    VoiceBitrate.limited(settings.bitrate, client.state.value.maxBandwidth)
+                if (bitrate != wantedBitrate) {
+                    encoder?.run {
+                        drain(send)
+                        release()
+                    }
+                    encoder = OpusEncoder(wantedBitrate)
+                    bitrate = wantedBitrate
+                }
+                var sum = 0.0
+                for (sample in pcm) {
+                    val value = sample.toDouble() / 32768
+                    sum += value * value
+                }
+                val rms = sqrt(sum / count).toFloat()
+                level.value = rms.coerceIn(0f, 1f)
+                val now = monotonicMillis()
+                if (rms > settings.threshold) hangover = now + 250
+                val self = client.state.value.self
+                val allowed =
+                    focusAvailable &&
+                        self != null &&
+                        !self.selfMute &&
+                        !self.selfDeaf &&
+                        !self.mute &&
+                        !self.suppress
+                val open =
+                    allowed &&
+                        (whisperHeld ||
+                            held ||
+                            settings.voiceMode == "continuous" ||
+                            (settings.voiceMode == "vad" && now < hangover))
+                val target = if (!open) null else if (whisperHeld) 1 else 0
+                speech.next(target, allowed).forEach { frame ->
+                    encoder?.encode(if (frame.silent) silence else pcm, frame)
+                }
+                encoder?.drain(send)
+                transmitting.value = open
+            }
+        } finally {
+            bestEffort { input?.stop() }
+            input?.release()
+            if (recorder === input) recorder = null
+            effects.forEach { it.release() }
+            encoder?.release()
+            level.value = 0f
+            transmitting.value = false
         }
     }
 
@@ -303,8 +275,11 @@ class VoiceAudio(
                             setOf(
                                 AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
                                 AudioDeviceInfo.TYPE_BLE_HEADSET,
+                                AudioDeviceInfo.TYPE_HEARING_AID,
                                 AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
                                 AudioDeviceInfo.TYPE_USB_HEADSET,
+                                AudioDeviceInfo.TYPE_USB_DEVICE,
                             )
                     } ?: devices.find { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
             device?.let { manager.setCommunicationDevice(it) }
@@ -450,6 +425,54 @@ class VoiceAudio(
         }
     }
 
+    /** MediaCodec's Opus encoder. It runs in another process and answers a bit later, in order. */
+    private class OpusEncoder(bitrate: Int) {
+        private val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+        private val inFlight = ArrayDeque<SpeechFrame>()
+        private var timestamp = 0L
+
+        init {
+            try {
+                codec.configure(
+                    MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, 1)
+                        .apply {
+                            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MICROPHONE_FRAME_SAMPLES * 2)
+                        },
+                    null,
+                    null,
+                    MediaCodec.CONFIGURE_FLAG_ENCODE,
+                )
+                codec.start()
+            } catch (error: Exception) {
+                codec.release()
+                throw error
+            }
+        }
+
+        fun encode(pcm: ShortArray, frame: SpeechFrame) {
+            val index = codec.dequeueInputBuffer(ENCODE_WAIT_MICROS)
+            if (index < 0) return
+            codec.getInputBuffer(index)!!.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(pcm)
+            codec.queueInputBuffer(index, 0, pcm.size * 2, timestamp, 0)
+            timestamp += pcm.size * 1000000L / 48000
+            inFlight.addLast(frame)
+        }
+
+        /** Hands over what is encoded, waiting a moment for the newest frame so it goes out now. */
+        fun drain(send: (ByteArray, SpeechFrame) -> Unit) {
+            if (inFlight.isEmpty()) return
+            drain(codec, { if (inFlight.isEmpty()) 0 else ENCODE_WAIT_MICROS }) { packet ->
+                inFlight.removeFirstOrNull()?.let { send(packet, it) }
+            }
+        }
+
+        fun release() {
+            bestEffort { codec.stop() }
+            codec.release()
+        }
+    }
+
     /**
      * MediaCodec's Opus decoder used one packet at a time. It has no loss concealment or FEC
      * entry point, which is why Playout conceals by itself.
@@ -461,42 +484,28 @@ class VoiceAudio(
         private var timestamp = 0L
 
         fun start() {
-            codec =
-                MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply {
-                    configure(
-                        MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, 1)
-                            .apply {
-                                val header = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
-                                header
-                                    .put("OpusHead".toByteArray())
-                                    .put(1)
-                                    .put(1)
-                                    .putShort(0)
-                                    .putInt(48000)
-                                    .putShort(0)
-                                    .put(0)
-                                setByteBuffer("csd-0", ByteBuffer.wrap(header.array()))
-                                setByteBuffer(
-                                    "csd-1",
-                                    ByteBuffer.allocate(8)
-                                        .order(ByteOrder.nativeOrder())
-                                        .putLong(0)
-                                        .apply { flip() },
-                                )
-                                setByteBuffer(
-                                    "csd-2",
-                                    ByteBuffer.allocate(8)
-                                        .order(ByteOrder.nativeOrder())
-                                        .putLong(80000000)
-                                        .apply { flip() },
-                                )
-                            },
-                        null,
-                        null,
-                        0,
-                    )
-                    start()
+            val header = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
+            header
+                .put("OpusHead".toByteArray())
+                .put(1)
+                .put(1)
+                .putShort(0)
+                .putInt(48000)
+                .putShort(0)
+                .put(0)
+            fun nanoseconds(value: Long) =
+                ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(value).also {
+                    it.flip()
                 }
+            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48000, 1)
+            format.setByteBuffer("csd-0", ByteBuffer.wrap(header.array()))
+            format.setByteBuffer("csd-1", nanoseconds(0))
+            format.setByteBuffer("csd-2", nanoseconds(80000000))
+            // Kept before it is configured, so that release() frees it even if that fails.
+            val created = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            codec = created
+            created.configure(format, null, null, 0)
+            created.start()
         }
 
         // The decoder is never flushed between utterances: a flush makes the Android decoder
@@ -548,6 +557,9 @@ class VoiceAudio(
         private const val TRACK_BUFFER_BYTES = 48 * 40 * 2
         private const val IDLE_FRAMES_BEFORE_CLOSE = 3000
         private const val DECODE_WAIT_MICROS = 5000L
+        private const val ENCODE_WAIT_MICROS = 10000L
+        private const val MICROPHONE_FRAME_SAMPLES = 960
+        private const val MICROPHONE_RETRY_MILLIS = 2000L
 
         private fun attributes() =
             AudioAttributes.Builder()
@@ -555,10 +567,14 @@ class VoiceAudio(
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
 
-        fun drain(codec: MediaCodec, output: (ByteArray) -> Unit) {
+        fun drain(
+            codec: MediaCodec,
+            waitMicros: () -> Long = { 0 },
+            output: (ByteArray) -> Unit,
+        ) {
             val info = MediaCodec.BufferInfo()
             while (true) {
-                val index = codec.dequeueOutputBuffer(info, 0)
+                val index = codec.dequeueOutputBuffer(info, waitMicros())
                 if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
                 if (index < 0) break
                 if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {

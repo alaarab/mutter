@@ -17,7 +17,7 @@ fun rejectionText(type: Int, reason: String): String =
         }
     }
 
-/** Why the server refused an action. Murmur sends only the PermissionDenied type for most of them. */
+/** Why the server refused an action. Murmur sends most denials with only their type. */
 fun denialText(type: Int, reason: String): String =
     reason.ifBlank {
         when (type) {
