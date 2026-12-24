@@ -84,10 +84,12 @@ struct UserSheet: View {
                                     Label("Register on this server", systemImage: "checkmark.seal")
                                 }
                             }
-                            Toggle(isOn: Binding(
-                                get: { user.isRecording },
-                                set: { model.client.setRecording($0) }
-                            )) { Label("Show as recording", systemImage: "record.circle") }
+                            if session.serverInfo.recordingAllowed {
+                                Toggle(isOn: Binding(
+                                    get: { user.isRecording },
+                                    set: { model.client.setRecording($0) }
+                                )) { Label("Show as recording", systemImage: "record.circle") }
+                            }
                         } header: { SectionLabel(text: "You") }
                         .themedRows()
                     }

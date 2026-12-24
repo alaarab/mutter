@@ -8,9 +8,13 @@ struct ActiveShare: Identifiable, Equatable {
     let id: String
     let sender: UInt32
     var title: String
+    var isCamera: Bool
     var width: Int
     var height: Int
     var lastSeen: Date
+
+    var noun: String { isCamera ? "camera" : "screen" }
+    var symbol: String { isCamera ? "video.fill" : "rectangle.on.rectangle.fill" }
 }
 
 struct ShareStats: Equatable {
@@ -67,7 +71,6 @@ final class ScreenShareModel: NSObject {
         }
     }
 
-    var sharingSessions: Set<UInt32> { Set(shares.values.map(\.sender)) }
     var availableShares: [ActiveShare] { shares.values.sorted { $0.lastSeen > $1.lastSeen } }
     var isWatching: Bool { !watches.isEmpty }
     var spotlight: ShareWatch? { watches.first { $0.id == spotlightID } ?? watches.first }
@@ -115,6 +118,7 @@ final class ScreenShareModel: NSObject {
             id: message.id,
             sender: sender,
             title: String((message.title ?? client.session.users[sender]?.name ?? "Screen").prefix(512)),
+            isCamera: message.shareKind == "camera",
             width: message.width ?? 0,
             height: message.height ?? 0,
             lastSeen: Date()
@@ -123,6 +127,12 @@ final class ScreenShareModel: NSObject {
         shares[message.id] = share
         watch(for: message.id)?.refresh(share)
         if isNew { DiagnosticsLog.shared.add("share", "\(share.title) announced by session \(sender)") }
+    }
+
+    /// A screen wins over a camera when someone shares both.
+    func badgeSymbol(for session: UInt32) -> String? {
+        let shared = shares.values.filter { $0.sender == session }
+        return (shared.first { !$0.isCamera } ?? shared.first)?.symbol
     }
 
     func displayName(for share: ActiveShare?) -> String {

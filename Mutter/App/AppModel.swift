@@ -323,7 +323,7 @@ final class AppModel {
     func toggleTalk() {
         if settings.transmitMode == .pushToTalk {
             audio.isPushToTalkPressed.toggle()
-            Haptics.impact(.rigid)
+            if settings.hapticsOnTransmit { Haptics.impact(.rigid) }
         } else {
             toggleMute()
         }

@@ -322,7 +322,8 @@ enum HTMLText {
 
     private static func decodeEntities(_ text: String) -> String {
         var decoded = text
-        let entities = ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&nbsp;": " ", "&apos;": "'"]
+        // The ampersand comes last, so "&amp;lt;" becomes "&lt;" and is not decoded twice.
+        let entities: KeyValuePairs = ["&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&nbsp;": " ", "&apos;": "'", "&amp;": "&"]
         for (entity, character) in entities { decoded = decoded.replacingOccurrences(of: entity, with: character) }
         return decoded
     }
