@@ -160,6 +160,7 @@ fun MutterTheme(settings: Settings, content: @Composable () -> Unit) {
     val body = remember {
         FontFamily(
             Font("PlusJakartaSans-Regular.ttf", context.assets, FontWeight.Normal),
+            Font("PlusJakartaSans-Medium.ttf", context.assets, FontWeight.Medium),
             Font("PlusJakartaSans-SemiBold.ttf", context.assets, FontWeight.SemiBold),
             Font("PlusJakartaSans-Bold.ttf", context.assets, FontWeight.Bold),
         )

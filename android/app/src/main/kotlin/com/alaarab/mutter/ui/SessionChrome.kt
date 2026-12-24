@@ -259,7 +259,12 @@ fun ShareBanner(app: MutterApplication) {
         ) {
             shares.forEach { share ->
                 TextButton({ app.shares.watch(share) }) {
-                    Icon(Icons.AutoMirrored.Rounded.ScreenShare, null, Modifier.size(18.dp))
+                    Icon(
+                        if (share.camera) Icons.Rounded.Videocam
+                        else Icons.AutoMirrored.Rounded.ScreenShare,
+                        null,
+                        Modifier.size(18.dp),
+                    )
                     Spacer(Modifier.width(8.dp))
                     Text("Watch ${share.title}")
                 }

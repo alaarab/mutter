@@ -60,6 +60,9 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
     fun save(change: Settings.() -> Settings) = app.store.updateSettings(change)
+    val version = remember {
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+    }
 
     val defaultUsername =
         rememberSettingField(settings.defaultUsername) { save { copy(defaultUsername = it) } }
@@ -274,7 +277,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             else "Copy connection log"
                                         )
                                     }
-                                    Hint("Mutter · Android · 0.1.0")
+                                    Hint("Mutter · Android · $version")
                                 }
                             }
                             "voice" -> {

@@ -8,7 +8,12 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import org.webrtc.*
 
-data class ActiveShare(val id: String, val sender: Int, val title: String)
+data class ActiveShare(
+    val id: String,
+    val sender: Int,
+    val title: String,
+    val camera: Boolean,
+)
 
 class ShareViewer(
     private val runtime: WebRtcRuntime,
@@ -44,15 +49,12 @@ class ShareViewer(
         when (message.optString("t")) {
             "announce" ->
                 if (id.isNotBlank() && sender in client.state.value.users) {
-                    val share =
-                        ActiveShare(
-                            id,
-                            sender,
-                            message.optString(
-                                "title",
-                                client.state.value.users[sender]?.name ?: "Screen",
-                            ).take(512),
-                        )
+                    val name = client.state.value.users[sender]?.name
+                    val camera = message.optString("kind") == "camera"
+                    val title =
+                        if (camera) "${name ?: "Someone"}'s camera"
+                        else message.optString("title", name ?: "Screen")
+                    val share = ActiveShare(id, sender, title.take(512), camera)
                     shares.update {
                         val others = it.filterNot { old -> old.id == id && old.sender == sender }
                         if (others.size < 256) others + share else it

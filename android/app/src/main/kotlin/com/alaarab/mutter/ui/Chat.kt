@@ -375,8 +375,9 @@ fun ChatScreen(
 private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: Int): String {
     require(maxSize > 0) { "This server does not allow image messages." }
     val bytes =
-        context.contentResolver.openInputStream(uri)?.use { it.readBounded(20 * 1024 * 1024) }
-            ?: error("Could not read image")
+        context.contentResolver.openInputStream(uri)?.use {
+            it.readBounded(20 * 1024 * 1024, "Choose an image smaller than 20 MB.")
+        } ?: error("Could not read image")
     var bitmap =
         ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) {
             decoder,
