@@ -250,51 +250,89 @@ test('auto connect keeps the saved password in secure storage', { timeout: 60_00
   assert.deepEqual(page.errors(), []);
 });
 
+// Plays packets from a made-up speaker (session 2) and records what reaches the mixer.
+const LISTENER = `async () => {
+  const { AudioEngine } = await import('/app/audio.js');
+  const { normalizeSettings } = await import('/app/preferences.js');
+  const packets = [];
+  const encoder = new AudioEncoder({ output: (chunk) => { const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); packets.push(bytes); }, error() {} });
+  encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: 20000 } });
+  for (let index = 0; index < 3; index++) {
+    encoder.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: 960, numberOfChannels: 1, timestamp: index * 20000, data: new Float32Array(960).fill(0.01) }));
+  }
+  await encoder.flush();
+  const posted = [];
+  const originalPost = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function (message, ...rest) {
+    if (message?.session === 2) {
+      posted.push(message.type);
+    }
+    return originalPost.call(this, message, ...rest);
+  };
+  const client = Object.assign(new EventTarget(), {
+    users: new Map([[2, { session: 2, name: 'Talker' }]]),
+    serverInfo: {},
+    isConnected: false,
+    diag() {},
+    setSelfMute() {},
+    setSelfDeaf() {},
+  });
+  const engine = new AudioEngine(client, normalizeSettings({}));
+  await engine.start({ source: 'tone' });
+  return {
+    engine,
+    packets,
+    count: (type) => posted.filter((sent) => sent === type).length,
+    wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    voice: (frameNumber, opus = packets[1], isTerminator = false) =>
+      client.dispatchEvent(new CustomEvent('voice', { detail: { session: 2, frameNumber: BigInt(frameNumber), opus, isTerminator } })),
+    async stop() {
+      await engine.stop();
+      MessagePort.prototype.postMessage = originalPost;
+    },
+  };
+}`;
+
 test('an empty terminator packet still ends the speaker’s stream', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
   const page = await environment.browser.newPage(environment.bridge.url);
   const ended = await page.eval(`(async () => {
-    const { AudioEngine } = await import('/app/audio.js');
-    const { normalizeSettings } = await import('/app/preferences.js');
-    const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-    const packets = [];
-    const encoder = new AudioEncoder({ output: (chunk) => { const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); packets.push(bytes); }, error() {} });
-    encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: 20000 } });
-    for (let index = 0; index < 3; index++) {
-      encoder.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: 960, numberOfChannels: 1, timestamp: index * 20000, data: new Float32Array(960).fill(0.01) }));
-    }
-    await encoder.flush();
-    const ends = [];
-    const originalPost = MessagePort.prototype.postMessage;
-    MessagePort.prototype.postMessage = function (message, ...rest) {
-      if (message?.type === 'end') {
-        ends.push(message.session);
-      }
-      return originalPost.call(this, message, ...rest);
-    };
-    const client = Object.assign(new EventTarget(), {
-      users: new Map([[2, { session: 2, name: 'Talker' }]]),
-      serverInfo: {},
-      isConnected: false,
-      diag() {},
-      setSelfMute() {},
-      setSelfDeaf() {},
-    });
-    const engine = new AudioEngine(client, normalizeSettings({}));
-    await engine.start({ source: 'tone' });
-    const voice = (frameNumber, opus, isTerminator = false) =>
-      client.dispatchEvent(new CustomEvent('voice', { detail: { session: 2, frameNumber: BigInt(frameNumber), opus, isTerminator } }));
+    const { voice, packets, count, wait, stop } = await (${LISTENER})();
     voice(0, packets[0]);
     voice(2, packets[1]);
     await wait(100);
     voice(4, new Uint8Array(0), true);
     await wait(100);
-    await engine.stop();
-    MessagePort.prototype.postMessage = originalPost;
-    return ends;
+    await stop();
+    return count('end');
   })()`);
-  assert.deepEqual(ended, [2]);
+  assert.equal(ended, 1);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a speaker whose frame count starts over is heard, a late packet is not', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  const played = await page.eval(`(async () => {
+    const { voice, count, wait, stop } = await (${LISTENER})();
+    const heard = {};
+    const say = async (label, frames) => {
+      const before = count('push');
+      frames.forEach((frame) => voice(frame));
+      await wait(100);
+      heard[label] = count('push') - before;
+    };
+    await say('first', [3000, 3002, 3004]);
+    await say('late', [3002]);
+    await say('restarted', [0, 2, 4]);
+    await wait(1100);
+    await say('restartedAfterAShortWord', [0, 2, 4]);
+    await stop();
+    return heard;
+  })()`);
+  assert.deepEqual(played, { first: 3, late: 0, restarted: 3, restartedAfterAShortWord: 3 });
   assert.deepEqual(page.errors(), []);
 });
 

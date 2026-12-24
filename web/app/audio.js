@@ -24,6 +24,10 @@ const CONCEAL_FLOOR = 0.4;
 const CONCEAL_FADE_SAMPLES = 96;
 const REORDER_WAIT_MS = 30;
 const MAX_REORDER_DEPTH = 1;
+// Desktop Mumble counts from zero again after five seconds of silence. An earlier
+// frame number this far back, or this long after the last packet, is a new count.
+const LATE_TOLERANCE_UNITS = 100;
+const RESTART_AFTER_MS = 1000;
 const OPUS_COMPLEXITY = 10;
 const EXPECTED_PACKET_LOSS_PERCENT = 10;
 
@@ -677,11 +681,24 @@ export class AudioEngine extends EventTarget {
     }
     const receiver = this.#receiverFor(packet.session);
     const sequence = Number(packet.frameNumber);
+    const now = performance.now();
     if (receiver.nextSequence !== null && sequence < receiver.nextSequence) {
-      return;
+      const behind = receiver.nextSequence - sequence;
+      if (behind <= LATE_TOLERANCE_UNITS && now - receiver.lastPacketAt < RESTART_AFTER_MS) {
+        return;
+      }
+      this.#restartCount(receiver);
     }
+    receiver.lastPacketAt = now;
     receiver.pending.set(sequence, packet);
     this.#drainPending(receiver, false);
+  }
+
+  #restartCount(receiver) {
+    this.#drainPending(receiver, true);
+    receiver.nextSequence = null;
+    receiver.lastSequence = null;
+    receiver.queue.push({ broke: true });
   }
 
   #endWithoutAudio(session) {
@@ -702,6 +719,7 @@ export class AudioEngine extends EventTarget {
         session,
         nextSequence: null,
         lastSequence: null,
+        lastPacketAt: 0,
         lastPcm: null,
         unitsPerPacket: FRAMES_PER_PACKET,
         pending: new Map(),
