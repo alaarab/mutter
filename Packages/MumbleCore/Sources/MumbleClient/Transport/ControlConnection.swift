@@ -52,8 +52,6 @@ final class ControlConnection {
         connection = NWConnection(host: NWEndpoint.Host(endpoint.host), port: port, using: params)
     }
 
-    var remoteEndpoint: NWEndpoint? { connection.currentPath?.remoteEndpoint }
-
     func start() {
         connection.stateUpdateHandler = { [weak self] state in
             guard let self, !self.isCancelled else { return }

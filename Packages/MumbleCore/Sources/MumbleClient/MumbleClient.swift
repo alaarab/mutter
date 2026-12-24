@@ -1068,12 +1068,11 @@ public final class MumbleClient {
         return .posted
     }
 
-    public func createChannel(name: String, parent: UInt32, temporary: Bool, description: String? = nil) {
+    public func createChannel(name: String, parent: UInt32, temporary: Bool) {
         sendChannelState { change in
             change.parent = parent
             change.name = name
             change.temporary = temporary
-            change.description = description
         }
     }
 
@@ -1088,20 +1087,12 @@ public final class MumbleClient {
         }
     }
 
-    public func linkChannels(_ id: UInt32, add: [UInt32] = [], remove: [UInt32] = []) {
-        sendChannelState { change in
-            change.channelId = id
-            change.linksAdd = add
-            change.linksRemove = remove
-        }
-    }
-
     public func requestPermissions(channel id: UInt32) {
         queue.async { self.send(PermissionQueryMessage(channelId: id)) }
     }
 
-    public func requestStats(session: UInt32, statsOnly: Bool = false) {
-        queue.async { self.send(UserStatsMessage(session: session, statsOnly: statsOnly)) }
+    public func requestStats(session: UInt32) {
+        queue.async { self.send(UserStatsMessage(session: session)) }
     }
 
     public func requestRegisteredUsers() {

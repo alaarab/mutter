@@ -89,11 +89,6 @@ public final class ServerSession {
         users.values.filter { $0.isTalking }.sorted { $0.name < $1.name }
     }
 
-    public func messages(for scope: MessageScope?) -> [ChatMessage] {
-        guard let scope else { return messages }
-        return messages.filter { $0.scope == scope || $0.scope == .system }
-    }
-
     func reset() {
         channels = [:]
         users = [:]
