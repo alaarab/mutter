@@ -34,11 +34,10 @@ const RESTART_AFTER_MS = 1000;
 const OPUS_COMPLEXITY = 10;
 const EXPECTED_PACKET_LOSS_PERCENT = 10;
 
-function rmsDb(samples, gain) {
+function rmsDb(samples) {
   let sum = 0;
   for (let i = 0; i < samples.length; i++) {
-    const value = samples[i] * gain;
-    sum += value * value;
+    sum += samples[i] * samples[i];
   }
   return 20 * Math.log10(Math.sqrt(sum / samples.length) + 1e-9);
 }
@@ -640,7 +639,7 @@ export class AudioEngine extends EventTarget {
       return;
     }
     this.#noteCaptureStall();
-    const db = rmsDb(samples, this.settings.inputGain);
+    const db = rmsDb(samples);
     this.inputLevelDb = db;
     if (++this.#levelTick % LEVEL_EVENT_EVERY_FRAMES === 0) {
       this.#emit('level');
@@ -674,11 +673,6 @@ export class AudioEngine extends EventTarget {
   }
 
   #encodeFrame(samples) {
-    if (this.settings.inputGain !== 1) {
-      for (let i = 0; i < samples.length; i++) {
-        samples[i] *= this.settings.inputGain;
-      }
-    }
     this.#pendingTerminators.push(this.#closing);
     this.#closing = false;
     this.#encoder.encode(

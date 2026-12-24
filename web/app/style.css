@@ -513,11 +513,6 @@ input[type=range] {
   stroke-width: 2.6;
 }
 
-.avatar.xl .sdot svg {
-  width: 12px;
-  height: 12px;
-}
-
 .avatar.muted .sdot {
   background: var(--busy);
 }

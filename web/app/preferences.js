@@ -5,7 +5,6 @@ const AUDIO_DEFAULTS = Object.freeze({
   vadThresholdDb: -38,
   autoSensitivity: true,
   bitrate: 40_000,
-  inputGain: 1,
   inputDeviceId: '',
   outputDeviceId: '',
   noiseSuppression: 'neural',
