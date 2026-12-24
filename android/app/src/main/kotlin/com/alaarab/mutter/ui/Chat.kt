@@ -6,7 +6,10 @@ import androidx.core.graphics.scale
 import androidx.core.text.htmlEncode
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -34,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
@@ -50,6 +52,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -57,9 +60,9 @@ import kotlinx.coroutines.withContext
 fun ChatScreen(
     app: MutterApplication,
     state: SessionState,
-    direct: Int?,
+    direct: String?,
     onDirectClose: () -> Unit,
-    onDirect: (Int) -> Unit,
+    onDirect: (String) -> Unit,
     onUser: (Int) -> Unit,
 ) {
     val p = LocalPalette.current
@@ -82,29 +85,30 @@ fun ChatScreen(
         }
     }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val messages = state.messages
     var destinations by remember { mutableStateOf(false) }
     val list = rememberLazyListState(messages.lastIndex.coerceAtLeast(0))
     val photo =
         rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null)
-                scope.launch {
+                app.scope.launch {
                     processing = true
                     error = null
                     try {
                         val html =
                             withContext(Dispatchers.IO) {
-                                imageMessage(context, uri, photoLimit(state.maxImage))
+                                imageMessage(app, uri, photoLimit(state.maxImage))
                             }
                         if (app.client.state.value.hasLeft(direct)) error = "Recipient left"
                         else if (!app.client.sendText(html, direct = direct))
                             error = "Connect to send a photo."
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not attach the image"
-                    } finally {
-                        processing = false
                     }
+                    processing = false
+                    // The chat has been left, and its error line with it.
+                    if (!scope.isActive)
+                        error?.let { Toast.makeText(app, it, Toast.LENGTH_LONG).show() }
                 }
         }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -279,7 +283,7 @@ fun ChatScreen(
                 val scopeColor = if (direct != null) p.whisper else p.accent
                 val destination =
                     if (recipientLeft) "Recipient left"
-                    else if (direct != null) state.users[direct]?.name ?: "Direct message"
+                    else if (direct != null) direct
                     else state.channel?.name ?: "Channel"
                 Row(
                     Modifier.widthIn(max = if (compact) 84.dp else 112.dp)
@@ -324,7 +328,7 @@ fun ChatScreen(
                                 text = { Text(user.name) },
                                 leadingIcon = { Icon(Icons.Rounded.Person, null) },
                                 onClick = {
-                                    onDirect(user.session)
+                                    onDirect(user.name)
                                     destinations = false
                                 },
                             )
@@ -379,7 +383,8 @@ fun ChatScreen(
     }
 }
 
-private fun SessionState.hasLeft(user: Int?) = connected && user != null && user !in users
+private fun SessionState.hasLeft(name: String?) =
+    connected && name != null && someone(name) == null
 
 private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: Int): String {
     val bytes =
@@ -397,6 +402,11 @@ private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: In
                 (info.size.width * scale).toInt().coerceAtLeast(1),
                 (info.size.height * scale).toInt().coerceAtLeast(1),
             )
+            // JPEG has no transparency, and turns what was clear black.
+            decoder.setPostProcessor { canvas ->
+                canvas.drawColor(android.graphics.Color.WHITE, PorterDuff.Mode.DST_OVER)
+                PixelFormat.OPAQUE
+            }
         }
     try {
         repeat(8) { iteration ->

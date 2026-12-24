@@ -209,7 +209,7 @@ final class AppModel {
             audio.start()
             applyKeepScreenAwake()
             requestNotificationPermission()
-            if let target = whisperTarget { client.setVoiceTarget(VoiceTargetID(1), entries: target.entries) }
+            whisperTarget?.register(with: client)
             startPresence()
         case .disconnected:
             audio.stop()
@@ -333,9 +333,8 @@ final class AppModel {
 
     func setWhisperTarget(_ target: WhisperTarget?) {
         whisperTarget = target
-        if let target {
-            client.setVoiceTarget(VoiceTargetID(1), entries: target.entries)
-        } else {
+        target?.register(with: client)
+        if target == nil {
             isWhisperMode = false
             isWhisperHeld = false
         }
@@ -432,7 +431,6 @@ final class AppModel {
 
     func setLocalVolume(_ user: User, volume: Float) {
         client.setLocalVolume(session: user.session, volume: volume)
-        audio.setVolume(volume, for: user.session)
     }
 
     func join(_ channel: Channel) {

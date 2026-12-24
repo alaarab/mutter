@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { startEnvironment, openClient } from './harness.mjs';
+import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep, CANVAS_SHARE } from './harness.mjs';
+import { startFakeServer } from './fake-server.mjs';
 
 const RECORD_ENCODER = `
   window.encoderBitrates = [];
@@ -23,6 +27,32 @@ test('voice is encoded within the bandwidth the server allows', { timeout: 60_00
   assert.equal(await page.eval('window.encoderBitrates.at(-1)'), 30_400);
   await page.eval('mutter.audio.setBitrate(16000)');
   assert.equal(await page.eval('window.encoderBitrates.at(-1)'), 16_000);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('voice goes on when the encoder fails during a call', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha', {
+    initScript: `
+      const Encoder = AudioEncoder;
+      window.AudioEncoder = class extends Encoder {
+        constructor(init) {
+          super(init);
+          window.failEncoder = () => { this.close(); init.error(new DOMException('Encoding error', 'EncodingError')); };
+        }
+      };
+    `,
+  });
+  await page.waitFor('mutter.audio.isTransmitting', { label: 'the test tone is sent' });
+  await page.eval(`{
+    window.failEncoder();
+    window.packetsAfter = 0;
+    const { client } = mutter;
+    const send = client.sendAudio;
+    client.sendAudio = function (...args) { window.packetsAfter++; return send.apply(this, args); };
+  }`);
+  await page.waitFor('window.packetsAfter > 20', { timeout: 5000, label: 'voice after the failure' });
   assert.deepEqual(page.errors(), []);
 });
 
@@ -72,6 +102,17 @@ test('names, statuses and the server menu do what they show', { timeout: 60_000 
     }
   });
 
+  await t.test('copying a message or the conversation reports whether it worked', async () => {
+    for (const [selector, done] of [['#copyChatBtn', 'Conversation copied'], ['#messages .tools [data-tip="Copy message"]', 'Message copied']]) {
+      for (const [result, message] of [['resolve()', done], ['reject(new Error())', 'Could not copy']]) {
+        await alpha.eval(`document.getElementById('toasts').replaceChildren()`);
+        await alpha.eval(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.${result} } })`);
+        await alpha.click(selector);
+        await alpha.waitFor(`${LAST_TOAST}?.includes('${message}')`, { label: `${selector}: ${message}` });
+      }
+    }
+  });
+
   await t.test('a name whose person left says so', async () => {
     await bravo.eval(`mutter.client.disconnect()`);
     await alpha.waitFor('mutter.client.users.size === 1');
@@ -79,4 +120,321 @@ test('names, statuses and the server menu do what they show', { timeout: 60_000 
     await alpha.waitFor(`${LAST_TOAST}?.includes('Bravo is no longer connected')`);
   });
   assert.deepEqual(alpha.errors(), []);
+});
+
+test('a new channel is named in the app, without window.prompt', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  // Electron throws here, which left the desktop app's buttons doing nothing.
+  const page = await openClient(environment, 'Alpha', { initScript: `window.prompt = () => { throw new Error('prompt() is not supported.'); }` });
+  const channelNamed = (name) => `[...mutter.client.channels.values()].find((channel) => channel.name === '${name}')`;
+
+  await page.click('#newChannelBtn');
+  assert.equal(await page.eval(`document.getElementById('channelDialog').open && document.activeElement.id`), 'channelName');
+  await page.type('#channelName', 'Not this one');
+  await page.click('#channelCancelBtn');
+  assert.equal(await page.eval(`document.getElementById('channelDialog').open`), false);
+
+  await page.eval(`[...document.querySelectorAll('#tree [role=treeitem]')].find((row) => row.textContent.includes('Games')).click()`);
+  await page.waitFor(`[...document.querySelectorAll('#popover button')].some((item) => item.textContent.includes('New channel inside'))`);
+  await page.eval(`[...document.querySelectorAll('#popover button')].find((item) => item.textContent.includes('New channel inside')).click()`);
+  assert.equal(await page.eval(`document.getElementById('channelName').value`), '');
+  await page.type('#channelName', '  Chess ');
+  await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await page.waitFor(channelNamed('Chess'), { label: 'the new channel' });
+  assert.equal(await page.eval(`${channelNamed('Chess')}.parent`), 2, 'inside Games');
+  assert.equal(await page.eval(`document.getElementById('channelDialog').open`), false);
+  assert.equal(await page.eval(`!!${channelNamed('Not this one')}`), false);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a relay without its password or a mistyped server does not stop screen sharing', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment({ chromeArgs: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+  t.after(() => environment.close());
+  const alpha = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+  // The browser build forgets the relay's password on every reload.
+  await bravo.eval(`mutter.settings.turn = { url: 'turn:relay.example:3478', username: 'me', credential: '' }; 1`);
+  await alpha.eval(`mutter.settings.stun = 'relay.example:3478'; 1`);
+  await alpha.eval(CANVAS_SHARE);
+  await bravo.waitFor('mutter.share.available.size === 1');
+  await bravo.eval('mutter.share.watchAll(); 1');
+  await bravo.waitFor(`mutter.share.watching?.state === 'connected'`, { label: 'the screen connects', timeout: 20_000 });
+  for (const [page, url] of [[alpha, 'relay.example:3478'], [bravo, 'turn:relay.example:3478']]) {
+    assert.ok(await page.eval(`mutter.client.log.some((entry) => entry.message.startsWith('${url} is not used'))`), url);
+  }
+  await bravo.eval('iceTest.click(); 1');
+  await bravo.waitFor('!iceTest.disabled', { label: 'the connection test finishes', timeout: 20_000 });
+  assert.match(await bravo.eval('document.getElementById("iceResult").textContent'), /local address +yes[^]*error +turn:relay.example:3478 is not used/);
+  assert.deepEqual([...alpha.errors(), ...bravo.errors()], []);
+});
+
+test('push to talk lasts exactly as long as the key or the button is held', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.click('#railSettings');
+  await page.click('#transmitMode [data-value="ptt"]');
+  await page.click('#settingsClose');
+  await page.waitFor(`!mutter.audio.isTransmitting && document.getElementById('settings').hidden`, { label: 'quiet until pressed' });
+  await page.eval(`(() => {
+    const send = mutter.client.sendAudio;
+    window.packets = 0;
+    mutter.client.sendAudio = function (...packet) {
+      window.packets++;
+      return send.apply(this, packet);
+    };
+  })()`);
+  const moveTo = (x, y) => page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  const press = (type, at) => page.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+  const button = await page.eval(`(() => { const box = document.getElementById('pttBtn').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+
+  await t.test('a pointer passing over the button leaves the held key alone', async () => {
+    await page.key('Space', ' ', { up: false });
+    await page.waitFor('mutter.audio.isTransmitting');
+    await moveTo(button.x, button.y);
+    await moveTo(700, 300);
+    await sleep(600);
+    assert.equal(await page.eval('mutter.audio.isTransmitting'), true);
+  });
+
+  await t.test('letting go stops the voice at once', async () => {
+    await page.key('Space', ' ', { down: false });
+    await page.eval('window.packets = 0');
+    await sleep(600);
+    const packets = await page.eval('window.packets');
+    assert.ok(packets < 10, `${packets * 20} ms of voice followed the release`);
+    assert.equal(await page.eval('mutter.audio.isTransmitting'), false);
+  });
+
+  await t.test('the button works by itself', async () => {
+    await moveTo(button.x, button.y);
+    await press('mousePressed', button);
+    await page.waitFor('mutter.audio.isTransmitting');
+    await press('mouseReleased', button);
+    await page.waitFor('!mutter.audio.isTransmitting');
+  });
+  assert.deepEqual(page.errors(), []);
+});
+
+test('talking again before the last packet is out still counts as talking', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.waitFor('mutter.audio.isTransmitting');
+  for (const pause of [0, 20, 25, 30]) {
+    await page.eval(`(async () => {
+      mutter.audio.setMuted(true);
+      if (${pause}) await new Promise((resolve) => setTimeout(resolve, ${pause}));
+      mutter.audio.setMuted(false);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    })()`);
+    assert.equal(await page.eval('mutter.audio.isTransmitting'), true, `unmuted after ${pause} ms`);
+  }
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a press on a button counts even when its icon or label is redrawn meanwhile', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const pressDuringRedraw = async (selector) => {
+    const at = await page.eval(`(() => { const box = document.querySelector('${selector}').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    const mouse = (type) => page.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+    await mouse('mousePressed');
+    await page.eval(`mutter.audio.dispatchEvent(new CustomEvent('transmit'))`);
+    await mouse('mouseReleased');
+  };
+  await pressDuringRedraw('#muteBtn svg');
+  await page.waitFor('mutter.audio.muted', { label: 'muted' });
+  await page.eval('mutter.audio.setMuted(false)');
+  await page.waitFor(`!!document.querySelector('#talkers .names')`, { label: 'someone is talking' });
+  await pressDuringRedraw('#talkers .names');
+  await page.waitFor(`document.body.dataset.tab === 'voice'`, { label: 'the voice view' });
+  assert.deepEqual(page.errors(), []);
+});
+
+test('the voice view mutes and unmutes someone for you', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+  await page.waitFor(`mutter.client.users.size === 2`);
+  await page.click('#voiceBtn');
+  assert.deepEqual(await page.eval(`[...document.querySelectorAll('.room-name .text')].map((name) => name.textContent)`), ['Alpha (you)', 'Bravo']);
+  // Any change of state replaces the user record the tile was made from.
+  await bravo.click('#muteBtn');
+  await page.waitFor(`${findUser('Bravo')}.selfMute`);
+  for (const [action, muted] of [['Mute for me', true], ['Unmute for me', false]]) {
+    await page.click('.room-profile[aria-label="Bravo"]');
+    await page.waitFor(`[...document.querySelectorAll('#popover button')].some((item) => item.textContent === '${action}')`, { label: action });
+    await page.eval(`[...document.querySelectorAll('#popover button')].find((item) => item.textContent === '${action}').click()`);
+    assert.equal(await page.eval(`${findUser('Bravo')}.localMute`), muted);
+  }
+  assert.deepEqual(page.errors(), []);
+});
+
+test('the profile of someone who leaves closes', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+  await page.waitFor(`${findUser('Bravo')} && document.querySelectorAll('.member').length === 2`);
+  await page.eval(`[...document.querySelectorAll('.member')].find((member) => member.textContent.includes('Bravo')).click()`);
+  const isOpen = `!!document.querySelector('#popover.profile:not([inert])')`;
+  await page.waitFor(isOpen, { label: 'Bravo’s profile' });
+  await bravo.click('#muteBtn');
+  await page.waitFor(`${findUser('Bravo')}.selfMute`);
+  assert.equal(await page.eval(isOpen), true, 'a change of state leaves it open');
+  await bravo.eval('mutter.client.disconnect()');
+  await page.waitFor(`mutter.client.users.size === 1 && !(${isOpen})`, { timeout: 5000, label: 'the profile to close' });
+  assert.deepEqual(page.errors(), []);
+});
+
+test('volume and mute for one person change what you hear of them', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo', { beforeConnect: (client) => client.eval('mutter.audio.muted = true') });
+  await page.waitFor(`${findUser('Bravo')}?.selfMute`);
+  const set = (method, value) => page.eval(`mutter.audio.${method}(${findUser('Bravo')}.session, ${value})`);
+  const heard = (from, to, label) => page.waitFor(
+    `mutter.audio.captureOutput(100).then((samples) => { const peak = Math.max(...samples.map(Math.abs)); return peak >= ${from} && peak <= ${to}; })`,
+    { label }
+  );
+  await set('setUserVolume', 0.25);
+  await bravo.eval('mutter.audio.setMuted(false)');
+  await heard(0.03, 0.08, 'a quarter of the 0.2 tone, set before Bravo spoke');
+  await set('setUserVolume', 1);
+  await heard(0.15, 0.3, 'the whole tone');
+  await set('setUserLocalMute', true);
+  await heard(0, 0, 'silence');
+  await set('setUserLocalMute', false);
+  await heard(0.15, 0.3, 'the whole tone again');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a file dropped anywhere stays in Mutter, and an image dropped on the chat or composer is sent', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mutter-drop-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const image = path.join(directory, 'dot.png');
+  const text = path.join(directory, 'notes.txt');
+  fs.writeFileSync(text, 'notes');
+  const page = await openClient(environment, 'Alpha');
+  const pixels = await page.eval(`(async () => {
+    const canvas = new OffscreenCanvas(8, 8);
+    canvas.getContext('2d').fillRect(0, 0, 8, 8);
+    return [...new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer())];
+  })()`);
+  fs.writeFileSync(image, Buffer.from(pixels));
+  const drop = async (selector, file) => {
+    const at = await page.eval(`(() => { const box = document.querySelector('${selector}').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await page.send('Input.dispatchDragEvent', { type, ...at, data: { items: [], files: [file], dragOperationsMask: 1 } });
+    }
+  };
+  const images = `document.querySelectorAll('#messages .content img').length`;
+  await drop('#messages', image);
+  await page.waitFor(`${images} === 1`);
+  await drop('#chatInput', image);
+  await page.waitFor(`${images} === 2`);
+  await drop('#messages', text);
+  await page.waitFor(`${LAST_TOAST}?.includes('Only images can be sent')`);
+  await drop('#sidebar', image);
+  await sleep(500);
+  assert.equal(await page.eval(images), 2);
+  const { targetInfos } = await environment.browser.devtools.send('Target.getTargets');
+  assert.deepEqual(targetInfos.filter((target) => target.url.startsWith('file:')), [], 'no dropped file was opened');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('another server can be added and joined without leaving the first', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const second = await startFakeServer({ port: 0, quiet: true });
+  t.after(() => second.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.send('Page.bringToFront');
+  const connectOpen = `!document.getElementById('connect').hidden`;
+
+  await page.click('#railAdd');
+  assert.deepEqual(await page.eval(`(({ textContent, disabled }) => ({ textContent, disabled }))(document.getElementById('connectBtn'))`), { textContent: 'Connect', disabled: false });
+  const visited = new Set();
+  for (let step = 0; step < 15; step++) {
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    visited.add(await page.eval(`document.activeElement === document.body || !!document.activeElement.closest('#connect')`));
+  }
+  assert.deepEqual([...visited], [true], 'Tab stays in the form while it covers everything else');
+  await page.key('Escape', 'Escape');
+  assert.equal(await page.eval(connectOpen), false);
+  assert.equal(await page.eval('document.activeElement.id'), 'railAdd');
+
+  await page.click('#railAdd');
+  await fillConnectForm(page, { server: second }, 'Alpha');
+  await page.click('#connectBtn');
+  await trustIfAsked(page, { server: second });
+  await page.waitFor(`mutter.client.state === 'connected' && ${connectOpen} === false`, { label: 'joined the second server' });
+  assert.equal(second.users.size, 1);
+  while (environment.server.users.size) await sleep(50);
+  assert.equal(await page.eval(`document.getElementById('app').inert`), false);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('the server view stays where it was read while the server is busy', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.eval(`mutter.client.serverInfo.welcomeText = 'Hello <img src="http://127.0.0.1:1/banner.png">'`);
+  await page.eval(`for (let line = 0; line < 60; line++) mutter.client.diag('test', 'line ' + line)`);
+  await page.click('#serverBtn');
+  const log = `document.querySelector('#serverPane .diag')`;
+  const fromEnd = `${log}.scrollHeight - ${log}.scrollTop - ${log}.clientHeight`;
+  assert.ok((await page.eval(fromEnd)) < 2, 'opens at the newest line');
+  await page.eval(`mutter.client.diag('test', 'one more')`);
+  assert.ok((await page.eval(fromEnd)) < 2, 'follows new lines');
+
+  await page.click('#serverPane .image-load');
+  await page.eval(`${log}.scrollTop = 20`);
+  await page.eval(`mutter.client.diag('test', 'and another')`);
+  await page.waitFor(`${log}.textContent.includes('and another')`);
+  assert.equal(await page.eval(`${log}.scrollTop`), 20, 'reading further up is left alone');
+  assert.equal(await page.eval(`document.querySelectorAll('#serverPane .welcome img').length`), 1, 'the loaded image stays');
+  assert.match(await page.eval(`document.getElementById('serverPane').textContent`), /People1 of 100/);
+
+  await page.eval(`getSelection().selectAllChildren([...document.querySelectorAll('#serverPane dt')].find((key) => key.textContent === 'Server').nextElementSibling)`);
+  const selected = await page.eval('String(getSelection())');
+  await page.eval(`mutter.client.dispatchEvent(new CustomEvent('stats'))`);
+  assert.equal(await page.eval('String(getSelection())'), selected, 'text selected to copy stays selected through a ping');
+  assert.ok(selected);
+});
+
+test('an image in the chat opens and closes with the keyboard', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.send('Page.bringToFront');
+  await page.eval(`(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 200;
+    mutter.client.sendText('<img src="' + canvas.toDataURL('image/png') + '">');
+  })()`);
+  const image = `document.querySelector('#messages .content img')`;
+  await page.waitFor(`${image}?.complete`);
+  await page.eval(`document.getElementById('membersBtn').focus()`);
+  const press = async (key, windowsVirtualKeyCode) => {
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode });
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode });
+  };
+  for (let step = 0; step < 20 && !(await page.eval(`document.activeElement === ${image}`)); step++) await press('Tab', 9);
+  assert.equal(await page.eval(`document.activeElement === ${image}`), true, 'Tab reaches the image');
+  const viewerOpen = `!document.getElementById('viewer').hidden`;
+  await press('Enter', 13);
+  assert.equal(await page.eval(viewerOpen), true);
+  assert.equal(await page.eval(`document.querySelector('#viewer img').src === ${image}.src`), true);
+  await press('Escape', 27);
+  assert.equal(await page.eval(viewerOpen), false);
+  assert.equal(await page.eval(`document.activeElement === ${image}`), true, 'the place in the chat is kept');
+  assert.deepEqual(page.errors(), []);
 });

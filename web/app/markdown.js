@@ -1,10 +1,10 @@
 // Markdown typed in the composer becomes the HTML that Mumble carries, as
 // Mumble's own desktop client does, so every client shows the formatting.
 // Plain text comes out exactly as before: escaped, with <br /> for newlines.
-// Mutter/Design/ChatMarkdown.swift is the same converter for iOS; both are
+// MumbleProtocol/ChatMarkdown.swift is the same converter for iOS; both are
 // checked against web/test/fixtures/markdown.json.
 
-import { escapeHtml as escapeText } from './chat.js';
+import { escapeHtml as escapeText, withoutTrailingPunctuation } from './chat.js';
 
 const FENCE = /^\s{0,3}```/;
 const FENCE_LANGUAGE = /^[A-Za-z0-9+#-]{1,20}$/;
@@ -13,7 +13,6 @@ const NUMBERED = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
 const URL = /^https?:\/\/[^\s<>"']+/;
-const URL_TRAILING = /[.,;:!?)\]'"]+$/;
 
 // Markdown that renders to no visible text (a lone ```, > or "# ") is sent
 // as the plain text it was, so it never arrives as an empty bubble.
@@ -124,7 +123,7 @@ function inline(text) {
     if (char === 'h' && boundaryBefore(text, index)) {
       const match = rest.match(URL);
       if (match) {
-        const url = match[0].replace(URL_TRAILING, '');
+        const url = withoutTrailingPunctuation(match[0]);
         html += `<a href="${escapeText(url)}">${escapeText(url)}</a>`;
         index += url.length;
         continue;

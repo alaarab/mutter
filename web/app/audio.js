@@ -18,20 +18,27 @@ const LEVEL_EVENT_EVERY_FRAMES = 3;
 const CAPTURE_STALL_MS = 150;
 const STALL_LOG_INTERVAL_MS = 2000;
 const DEVICE_LIST_TIMEOUT_MS = 2000;
+const OUTPUT_RETRY_MS = 500;
+const ENCODER_RETRY_MS = 500;
+const BLOCKED_START_MS = 500;
+export const MICROPHONE_BLOCKED = 'Microphone blocked';
 const MAX_CONCEALED_PACKETS = 3;
 const MAX_GAP_PACKETS = 25;
 const CONCEAL_FLOOR = 0.4;
 const CONCEAL_FADE_SAMPLES = 96;
 const REORDER_WAIT_MS = 30;
 const MAX_REORDER_DEPTH = 1;
+// Desktop Mumble counts from zero again after five seconds of silence. An earlier
+// frame number this far back, or this long after the last packet, is a new count.
+const LATE_TOLERANCE_UNITS = 100;
+const RESTART_AFTER_MS = 1000;
 const OPUS_COMPLEXITY = 10;
 const EXPECTED_PACKET_LOSS_PERCENT = 10;
 
-function rmsDb(samples, gain) {
+function rmsDb(samples) {
   let sum = 0;
   for (let i = 0; i < samples.length; i++) {
-    const value = samples[i] * gain;
-    sum += value * value;
+    sum += samples[i] * samples[i];
   }
   return 20 * Math.log10(Math.sqrt(sum / samples.length) + 1e-9);
 }
@@ -66,7 +73,7 @@ function fadeIn(pcm) {
 
 function captureErrorText(error) {
   if (error.name === 'NotAllowedError') {
-    return 'Microphone blocked';
+    return MICROPHONE_BLOCKED;
   }
   if (error.name === 'NotFoundError') {
     return 'No microphone';
@@ -119,6 +126,7 @@ export class AudioEngine extends EventTarget {
     client.addEventListener('voice', (event) => this.#onVoice(event.detail));
     client.addEventListener('users', () => this.#pruneDecoders());
     client.addEventListener('server', () => this.#reconfigureEncoder());
+    navigator.mediaDevices?.addEventListener('devicechange', () => this.#onDeviceChange());
   }
 
   static get supported() {
@@ -170,6 +178,7 @@ export class AudioEngine extends EventTarget {
       return;
     }
     this.#context = context;
+    context.onerror = () => this.#recoverOutput(context);
     try {
       this.#createMixer();
       this.#createFramer();
@@ -179,7 +188,7 @@ export class AudioEngine extends EventTarget {
       if (isStale()) {
         return;
       }
-      await context.resume();
+      await this.#resume(context);
       if (isStale()) {
         return;
       }
@@ -187,6 +196,9 @@ export class AudioEngine extends EventTarget {
         this.#startTestTone();
       } else {
         await this.#openMicrophone();
+        if (!isStale() && this.#lacksChosenOutput()) {
+          await this.#applySink();
+        }
       }
     } catch (error) {
       if (!isStale()) {
@@ -196,6 +208,29 @@ export class AudioEngine extends EventTarget {
     }
     if (!isStale()) {
       this.#emit('state');
+    }
+  }
+
+  // A page that opened by itself, with #auto, stays silent until its first click or key.
+  async #resume(context) {
+    const waiting = new AbortController();
+    const retry = () => context.resume().catch(() => waiting.abort());
+    for (const eventName of ['pointerup', 'keydown']) {
+      window.addEventListener(eventName, retry, { capture: true, signal: waiting.signal });
+    }
+    const say = (text) => {
+      if (this.#context === context) {
+        this.captureError = text;
+        this.#emit('state');
+      }
+    };
+    const notice = setTimeout(() => say('Click to turn on voice'), BLOCKED_START_MS);
+    try {
+      await context.resume();
+    } finally {
+      waiting.abort();
+      clearTimeout(notice);
+      say(null);
     }
   }
 
@@ -334,19 +369,23 @@ export class AudioEngine extends EventTarget {
   }
 
   setUserVolume(session, gain) {
-    const user = this.client.users.get(session);
-    if (user) {
-      user.localVolume = gain;
-    }
-    this.#mixer?.port.postMessage({ type: 'gain', session, gain: user?.localMute ? 0 : gain });
+    this.client.setListening(session, { localVolume: gain });
+    this.#updateGain(session);
   }
 
   setUserLocalMute(session, on) {
-    const user = this.client.users.get(session);
-    if (user) {
-      user.localMute = on;
+    this.client.setListening(session, { localMute: on });
+    this.#updateGain(session);
+  }
+
+  // The mixer keeps a second of sound for everyone it hears of, so it only hears of those who spoke.
+  #updateGain(session) {
+    if (!this.#decoders.has(session)) {
+      return;
     }
-    this.#mixer?.port.postMessage({ type: 'gain', session, gain: on ? 0 : (user?.localVolume ?? 1) });
+    const user = this.client.users.get(session);
+    const gain = user?.localMute ? 0 : (user?.localVolume ?? 1);
+    this.#mixer?.port.postMessage({ type: 'gain', session, gain });
   }
 
   captureOutput(milliseconds) {
@@ -430,11 +469,23 @@ export class AudioEngine extends EventTarget {
   }
 
   #createEncoder() {
-    this.#encoder = new AudioEncoder({
+    const encoder = new AudioEncoder({
       output: (chunk) => this.#onEncodedChunk(chunk),
-      error: (error) => this.#diag(`encoder error: ${error.message}`),
+      error: (error) => {
+        this.#diag(`encoder error: ${error.message}`);
+        this.#pendingTerminators = [];
+        if (!this.#gateOpen) {
+          this.#setTransmitting(false);
+        }
+        setTimeout(() => {
+          if (this.#encoder === encoder) {
+            this.#createEncoder();
+          }
+        }, ENCODER_RETRY_MS);
+      },
     });
-    this.#encoder.configure(this.#encoderConfig());
+    encoder.configure(this.#encoderConfig());
+    this.#encoder = encoder;
   }
 
   #encoderConfig() {
@@ -459,7 +510,7 @@ export class AudioEngine extends EventTarget {
     chunk.copyTo(bytes);
     const isTerminator = this.#pendingTerminators.shift() ?? false;
     this.client.sendAudio(bytes, FRAMES_PER_PACKET, isTerminator);
-    if (isTerminator) {
+    if (isTerminator && !this.#gateOpen) {
       this.#setTransmitting(false);
     }
   }
@@ -474,9 +525,8 @@ export class AudioEngine extends EventTarget {
     this.#diag('voice started (test tone)');
   }
 
-  #microphoneConstraints() {
+  #microphoneConstraints(id) {
     const { processing } = this.settings;
-    const id = this.settings.inputDeviceId;
     return {
       echoCancellation: processing.echo !== false,
       noiseSuppression: !!processing.noise,
@@ -493,7 +543,7 @@ export class AudioEngine extends EventTarget {
     this.#stream = null;
   }
 
-  async #openMicrophone() {
+  async #openMicrophone(deviceId = this.settings.inputDeviceId) {
     const request = ++this.#microphoneRequest;
     this.#source?.disconnect();
     this.#stopStream();
@@ -501,16 +551,16 @@ export class AudioEngine extends EventTarget {
     this.captureError = null;
     let stream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: this.#microphoneConstraints() });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: this.#microphoneConstraints(deviceId) });
     } catch (error) {
       if (request !== this.#microphoneRequest || !this.running) {
         return;
       }
-      if (this.settings.inputDeviceId) {
-        this.settings.inputDeviceId = '';
-        return this.#openMicrophone();
+      if (deviceId && error.name !== 'NotAllowedError') {
+        return this.#openMicrophone('');
       }
       this.captureError = captureErrorText(error);
+      this.#endTransmission();
       this.#diag(`microphone unavailable: ${error.name} ${error.message} — playback only`);
       this.#emit('state');
       return;
@@ -525,24 +575,61 @@ export class AudioEngine extends EventTarget {
     this.#source.connect(this.#framer);
     track.onended = () => {
       this.#diag('microphone track ended');
-      this.captureError = 'Microphone lost';
-      this.#emit('state');
+      this.#openMicrophone();
     };
     this.#diag(`voice started (${track.label || 'microphone'})`);
     this.#emit('state');
   }
 
   async #applySink() {
+    const context = this.#context;
     const id = this.settings.outputDeviceId;
-    if (!this.#context?.setSinkId) {
+    if (!context?.setSinkId) {
       return;
     }
     try {
-      await this.#context.setSinkId(id || '');
+      await context.setSinkId(id);
       this.#diag(`output → ${id ? id.slice(0, 8) : 'system default'}`);
     } catch (error) {
-      this.#diag(`output device rejected: ${error.message}`);
-      this.settings.outputDeviceId = '';
+      this.#diag(`output device rejected, using the system default: ${error.message}`);
+      await context.setSinkId('').catch(() => {});
+    }
+  }
+
+  #lacksChosenOutput() {
+    const id = this.settings.outputDeviceId;
+    return !!id && this.#context.sinkId !== id;
+  }
+
+  // Losing the output device suspends the whole context, the microphone with it.
+  async #recoverOutput(context) {
+    this.#diag('the output device failed, using the system default');
+    await context.setSinkId?.('').catch(() => {});
+    setTimeout(() => {
+      if (this.#context === context) {
+        context.resume().catch(() => {});
+      }
+    }, OUTPUT_RETRY_MS);
+  }
+
+  // Goes back to the chosen devices when they are plugged in again.
+  async #onDeviceChange() {
+    if (!this.running) {
+      return;
+    }
+    const devices = await this.devices();
+    if (!this.running) {
+      return;
+    }
+    const isPresent = (id) => devices.some((device) => device.deviceId === id);
+    if (this.#lacksChosenOutput() && isPresent(this.settings.outputDeviceId)) {
+      this.#applySink();
+    }
+    const chosen = this.settings.inputDeviceId;
+    const current = this.#stream?.getAudioTracks()[0].getSettings().deviceId;
+    const chosenIsBack = current && chosen && current !== chosen && isPresent(chosen);
+    if (chosenIsBack || (this.captureError && this.captureError !== MICROPHONE_BLOCKED)) {
+      this.#openMicrophone();
     }
   }
 
@@ -575,7 +662,7 @@ export class AudioEngine extends EventTarget {
       return;
     }
     this.#noteCaptureStall();
-    const db = rmsDb(samples, this.settings.inputGain);
+    const db = rmsDb(samples);
     this.inputLevelDb = db;
     if (++this.#levelTick % LEVEL_EVENT_EVERY_FRAMES === 0) {
       this.#emit('level');
@@ -595,24 +682,21 @@ export class AudioEngine extends EventTarget {
     const now = performance.now();
     this.#openFrames = wants ? this.#openFrames + 1 : 0;
     const bypassesDebounce = this.settings.transmitMode !== 'vad' || this.pttPressed;
+    const hangover = this.settings.transmitMode === 'ptt' ? 0 : HANGOVER_MS;
     const shouldOpen = wants && (this.#gateOpen || this.#openFrames >= OPEN_FRAMES || bypassesDebounce);
     if (shouldOpen) {
       this.#lastVoiceAt = now;
       if (!this.#gateOpen) {
         this.#gateOpen = true;
+        this.#closing = false;
         this.#setTransmitting(true);
       }
-    } else if (this.#gateOpen && now - this.#lastVoiceAt > HANGOVER_MS) {
+    } else if (this.#gateOpen && now - this.#lastVoiceAt > hangover) {
       this.#closeGate();
     }
   }
 
   #encodeFrame(samples) {
-    if (this.settings.inputGain !== 1) {
-      for (let i = 0; i < samples.length; i++) {
-        samples[i] *= this.settings.inputGain;
-      }
-    }
     this.#pendingTerminators.push(this.#closing);
     this.#closing = false;
     this.#encoder.encode(
@@ -629,7 +713,8 @@ export class AudioEngine extends EventTarget {
   }
 
   #wantsToTransmit(db, vad) {
-    if (this.muted || !this.client.isConnected) {
+    // Its last frames can arrive after the microphone is gone, with no other to end what they start.
+    if (this.muted || this.captureError || !this.client.isConnected) {
       return false;
     }
     switch (this.settings.transmitMode) {
@@ -657,6 +742,14 @@ export class AudioEngine extends EventTarget {
     }
   }
 
+  // Without a microphone no frame comes to carry the terminator, so send one of silence.
+  #endTransmission() {
+    this.#closeGate();
+    if (this.#closing && this.#encoder?.state === 'configured') {
+      this.#encodeFrame(new Float32Array(FRAME_SAMPLES));
+    }
+  }
+
   #setTransmitting(on) {
     if (this.isTransmitting !== on) {
       this.isTransmitting = on;
@@ -677,11 +770,24 @@ export class AudioEngine extends EventTarget {
     }
     const receiver = this.#receiverFor(packet.session);
     const sequence = Number(packet.frameNumber);
+    const now = performance.now();
     if (receiver.nextSequence !== null && sequence < receiver.nextSequence) {
-      return;
+      const behind = receiver.nextSequence - sequence;
+      if (behind <= LATE_TOLERANCE_UNITS && now - receiver.lastPacketAt < RESTART_AFTER_MS) {
+        return;
+      }
+      this.#restartCount(receiver);
     }
+    receiver.lastPacketAt = now;
     receiver.pending.set(sequence, packet);
     this.#drainPending(receiver, false);
+  }
+
+  #restartCount(receiver) {
+    this.#drainPending(receiver, true);
+    receiver.nextSequence = null;
+    receiver.lastSequence = null;
+    receiver.queue.push({ broke: true });
   }
 
   #endWithoutAudio(session) {
@@ -702,6 +808,7 @@ export class AudioEngine extends EventTarget {
         session,
         nextSequence: null,
         lastSequence: null,
+        lastPacketAt: 0,
         lastPcm: null,
         unitsPerPacket: FRAMES_PER_PACKET,
         pending: new Map(),
@@ -779,9 +886,7 @@ export class AudioEngine extends EventTarget {
     });
     decoder.configure({ codec: 'opus', sampleRate: SAMPLE_RATE, numberOfChannels: 1 });
     this.#decoders.set(session, decoder);
-    const user = this.client.users.get(session);
-    const gain = user?.localMute ? 0 : (user?.localVolume ?? 1);
-    this.#mixer?.port.postMessage({ type: 'gain', session, gain });
+    this.#updateGain(session);
     return decoder;
   }
 

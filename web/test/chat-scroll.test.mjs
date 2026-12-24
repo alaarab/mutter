@@ -150,3 +150,62 @@ test('three movers abbreviate at phone width and expand on click', { timeout: 60
   assert.ok((await reader.eval(DISTANCE_FROM_BOTTOM)) < 2, 'expanding the latest notice keeps the bottom in view');
   assert.deepEqual(reader.errors(), []);
 });
+
+test('a long conversation keeps only its latest rows, still at the bottom', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Reader');
+  await page.eval(`(() => {
+    for (let line = 1; line <= 700; line++) {
+      const detail = { id: 'line-' + line, date: new Date(), senderSession: 99, senderName: 'Writer', html: 'Line ' + line, scope: { channelId: 0 }, own: false };
+      mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
+    }
+  })()`);
+  const rows = await page.eval(ROW_COUNT);
+  assert.ok(rows >= 550 && rows <= 650, `${rows} rows`);
+  assert.equal(await page.eval(`document.querySelector('#messages .row:last-child .content').textContent`), 'Line 700');
+  assert.ok((await page.eval(DISTANCE_FROM_BOTTOM)) < 2);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('someone who got another person’s session number is not grouped under their name', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Reader');
+  await page.eval(`(() => {
+    for (const senderName of ['Bravo', 'Bravo', 'Charlie']) {
+      const detail = { id: crypto.randomUUID(), date: new Date(), senderSession: 99, senderName, html: 'Hi', scope: { channelId: 0 }, own: false };
+      mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
+    }
+  })()`);
+  assert.deepEqual(
+    await page.eval(`[...document.querySelectorAll('#messages .row:not(.system)')].map((row) => row.querySelector('.author')?.textContent ?? '')`),
+    ['Bravo', '', 'Charlie']
+  );
+});
+
+test('the "New messages" line stands above the first unread message until the chat is left again', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const reader = await openClient(environment, 'Reader');
+  const writer = await openClient(environment, 'Writer');
+  const say = async (text) => {
+    await writer.eval(`mutter.client.sendText('${text}')`);
+    await reader.waitFor(`mutter.client.messages.some((message) => message.html === '${text}')`);
+  };
+  const afterLine = `[...document.querySelectorAll('#messages .newmsgs')].map((line) => line.nextElementSibling.querySelector('.content').textContent)`;
+  await reader.send('Page.bringToFront');
+  await say('read');
+  await reader.click('#serverBtn');
+  await say('first unread');
+  await say('second unread');
+  await reader.click('#serverBtn');
+  assert.equal(await reader.eval(`document.body.dataset.tab`), 'chat');
+  assert.deepEqual(await reader.eval(afterLine), ['first unread']);
+  await reader.click('#voiceBtn');
+  assert.deepEqual(await reader.eval(afterLine), []);
+  await say('third unread');
+  await reader.click('#voiceBtn');
+  assert.deepEqual(await reader.eval(afterLine), ['third unread']);
+  assert.deepEqual(reader.errors(), []);
+});

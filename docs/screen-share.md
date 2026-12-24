@@ -54,7 +54,7 @@ the sharer when it starts, so late or stale signals for an earlier share can be 
 | `offer` | sharer → viewer | `id`, `sdp`, `n`? | SDP offer with candidates gathered until complete or the platform deadline (2.5 s on web). Echoes the watch's `n` when it had one. |
 | `answer` | viewer → sharer | `id`, `sdp`, `n`? | SDP answer, same gathering rule. Echoes the offer's `n`. |
 | `leave` | viewer → sharer | `id` | Stopped watching; sharer closes that connection. |
-| `ice` | either | `id`, `c: [RTCIceCandidateInit…]` | Late ICE candidates; all clients send and accept them. Web batches them every 250 ms; iOS uses 100 ms. |
+| `ice` | either | `id`, `c: [RTCIceCandidateInit…]` | Late ICE candidates; all clients send and accept them. Web and Android batch them every 250 ms; iOS uses 100 ms. |
 
 Flow for one viewer:
 
@@ -93,11 +93,11 @@ Rules both sides follow:
   checks this.
 - A viewer sends `watch` only after it has an `announce` for that `id`; an `offer` for an
   unknown `id` is ignored. A viewer drops offers from anyone who is not in its channel.
-- Stopping and watching again quickly can leave the first watch's offer in flight. The web
-  viewer tags each watch with `n` and ignores an offer whose `n` differs, or any second offer
-  for the same watch; the sharer ignores an answer whose `n` differs from the watch it is
-  answering, and drops an offer still queued for a connection it has closed. A message
-  without `n` (older clients, the phones today) is accepted as before.
+- Stopping and watching again quickly can leave the first watch's offer in flight. Viewers
+  tag each watch with `n` and ignore an offer whose `n` differs (the web also
+  ignores any second offer for the same watch); the sharer ignores an answer whose `n` differs
+  from the watch it is answering, and drops an offer still queued for a connection it has closed.
+  A message without `n` (older clients) is accepted as before.
 - The send queue is capped. When it is full, the oldest offer, answer or `ice` goes first;
   `announce` and `stop` are never dropped, because they are sent only once.
 - Web compression/decompression preserves message order, and pending work is discarded on

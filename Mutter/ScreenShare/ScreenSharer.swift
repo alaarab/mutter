@@ -53,13 +53,15 @@ final class ScreenSharer: NSObject {
 
     @MainActor final class ViewerConnection {
         let connection: RTCPeerConnection
+        let watchTag: Int64?
         var answered = false
         var connected = false
         var waitingCandidates: [ICECandidateInit] = []
         let localCandidates = ICECandidateBatcher()
 
-        init(connection: RTCPeerConnection) {
+        init(connection: RTCPeerConnection, watchTag: Int64?) {
             self.connection = connection
+            self.watchTag = watchTag
         }
     }
 
@@ -115,9 +117,10 @@ final class ScreenSharer: NSObject {
         guard let current = sharing, message.id == current.id else { return }
         switch message.kind {
         case .watch:
-            Task { await offer(to: session, shareId: current.id) }
+            Task { await offer(to: session, shareId: current.id, tag: message.watchTag) }
         case .answer:
-            if let sdp = message.sdp { answer(from: session, sdp: sdp) }
+            guard let sdp = message.sdp, !message.isForAnotherWatch(than: viewers[session]?.watchTag) else { return }
+            answer(from: session, sdp: sdp)
         case .leave:
             closeViewer(session)
             publishViewerCount()
@@ -227,13 +230,13 @@ final class ScreenSharer: NSObject {
         publishViewerCount()
     }
 
-    private func offer(to session: UInt32, shareId: String) async {
+    private func offer(to session: UInt32, shareId: String, tag: Int64?) async {
         guard sharing?.id == shareId, let track = videoTrack, isChannelMember(session), watchLimiter.allow(session) else { return }
         announced.insert(session)
         closeViewer(session)
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let connection = Self.factory.peerConnection(with: configuration(), constraints: constraints, delegate: self) else { return }
-        let viewer = ViewerConnection(connection: connection)
+        let viewer = ViewerConnection(connection: connection, watchTag: tag)
         viewers[session] = viewer
         let sendOnly = RTCRtpTransceiverInit()
         sendOnly.direction = .sendOnly
@@ -254,6 +257,7 @@ final class ScreenSharer: NSObject {
             guard isCurrent(), let local = connection.localDescription else { return }
             var message = SignalMessage(kind: .offer, id: shareId)
             message.sdp = local.sdp
+            message.watchTag = tag
             sender.send(message, to: [session], replacing: "offer:\(session):\(shareId)", scope: viewer.localCandidates.scope)
             viewer.localCandidates.activate(localSDP: local.sdp) { [weak self, weak viewer] candidates in
                 guard let self, let viewer, self.sharing?.id == shareId, self.viewers[session] === viewer else { return }

@@ -5,7 +5,10 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -103,6 +106,8 @@ class AppStore(private val context: Context) {
     @Synchronized
     fun saveServer(value: Server) {
         require(value.host.isNotBlank() && value.port in 1..65535 && value.username.isNotBlank())
+        // Joining a saved server changes nothing, and must work when storage is full.
+        if (value in servers.value) return
         persist(nextServers = servers.value.filterNot { it.id == value.id } + value)
     }
 
@@ -164,16 +169,28 @@ class AppStore(private val context: Context) {
         if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
         val bytes = file.readFully()
         require(bytes.size >= 29) { "Stored data is incomplete" }
-        return Cipher.getInstance("AES/GCM/NoPadding").run {
-            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
-            doFinal(bytes.copyOfRange(12, bytes.size))
+        return retryingKeystore {
+            Cipher.getInstance("AES/GCM/NoPadding").run {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+                doFinal(bytes.copyOfRange(12, bytes.size))
+            }
         }
     }
 
+    private fun encrypted(bytes: ByteArray): ByteArray =
+        try {
+            retryingKeystore {
+                val cipher =
+                    Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
+                cipher.iv + cipher.doFinal(bytes)
+            }
+        } catch (error: Exception) {
+            // To whoever is saving, this is the same as a full disk.
+            throw IOException("This device could not encrypt the change.", error)
+        }
+
     private fun write(name: String, bytes: ByteArray) {
-        val cipher =
-            Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
-        val encrypted = cipher.iv + cipher.doFinal(bytes)
+        val encrypted = encrypted(bytes)
         val file = AtomicFile(File(context.filesDir, "$name.enc"))
         val output = file.startWrite()
         try {
@@ -256,6 +273,24 @@ class AppStore(private val context: Context) {
             .put("defaultUsername", v.defaultUsername)
             .put("selfMute", v.selfMute)
             .put("selfDeaf", v.selfDeaf)
+}
+
+private const val KEYSTORE_RETRIES = 3
+
+/**
+ * The Android Keystore fails for a moment now and then, and giving up would set aside intact
+ * servers and settings. A bad tag is final: the data or its key has changed.
+ */
+internal fun <T> retryingKeystore(pauseMillis: Long = 150, action: () -> T): T {
+    repeat(KEYSTORE_RETRIES) {
+        try {
+            return action()
+        } catch (error: AEADBadTagException) {
+            throw error
+        } catch (_: GeneralSecurityException) {} catch (_: ProviderException) {}
+        Thread.sleep(pauseMillis)
+    }
+    return action()
 }
 
 private fun JSONArray?.objects() =

@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="/app/style.css">
 <script type="module" src="/app/themes.js" blocking="render"></script>
 <body data-tab="chat" data-layout="desktop">
-<dialog id="certificateDialog" class="certificate-dialog" aria-labelledby="certificateTitle" aria-describedby="certificateMessage">
+<dialog id="certificateDialog" class="dialog" aria-labelledby="certificateTitle" aria-describedby="certificateMessage">
   <form method="dialog">
     <h2 id="certificateTitle">Trust this server?</h2>
     <p id="certificateMessage"></p>
@@ -21,9 +21,19 @@
       <p>Previously trusted fingerprint</p>
       <code id="certificatePreviousFingerprint"></code>
     </div>
-    <div class="certificate-actions">
+    <div class="dialog-actions">
       <button value="cancel" autofocus>Cancel</button>
       <button id="certificateTrustBtn" value="trust">Trust certificate</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="channelDialog" class="dialog" aria-labelledby="channelDialogTitle">
+  <form id="channelForm" method="dialog">
+    <h2 id="channelDialogTitle">New channel</h2>
+    <label>Name<input id="channelName" autocomplete="off" required autofocus></label>
+    <div class="dialog-actions">
+      <button id="channelCancelBtn" type="button">Cancel</button>
+      <button type="submit">Create channel</button>
     </div>
   </form>
 </dialog>
@@ -113,7 +123,7 @@
     </header>
 
     <section id="paneChat" class="pane">
-      <div id="messages" class="messages"></div>
+      <div id="messages" class="messages" role="log" aria-label="Messages"></div>
       <div id="voiceStrip" class="voice-strip" hidden>
         <button id="vsGo" class="vs-go" type="button">
           <span class="dot on"></span>
@@ -175,7 +185,7 @@
           <label class="check"><input id="remember" type="checkbox"> <span id="rememberLabel">Keep password for this session</span></label>
           <button id="connectBtn" type="submit">Connect</button>
         </div>
-        <p id="error" class="error" hidden></p>
+        <p id="error" class="error" role="alert" hidden></p>
         <p id="credentialStatus" class="hint" hidden></p>
       </form>
     </div>

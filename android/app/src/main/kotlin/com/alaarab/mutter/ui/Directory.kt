@@ -95,9 +95,8 @@ fun DirectoryScreen(select: (Server) -> Unit) {
         if (tab != "local" || !localAccess) return@LaunchedEffect
         try {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                Discovery.local(context).collect { server ->
-                    local = local.filterNot { it.id == server.id } + server
-                }
+                local = emptyList()
+                Discovery.local(context).collect { local = it }
             }
         } catch (_: SecurityException) {
             localAccess = false

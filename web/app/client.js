@@ -27,7 +27,6 @@ const HANDSHAKE_TIMEOUT_MS = 20_000;
 const MAX_CACHED_BLOBS = 256;
 const TALK_SWEEP_MS = 100;
 const TALK_HOLD_MS = 250;
-const MAX_RECONNECTS = 6;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const MAX_MESSAGES = 2000;
 const MAX_LOG_ENTRIES = 400;
@@ -107,6 +106,7 @@ export class MumbleClient extends EventTarget {
   #intentional = false;
   #reconnectAttempt = 0;
   #rosterIsStale = false;
+  #lostChannel = null;
   #usernameInUseRetries = 0;
   #usernameOverride = null;
   #frameNumber = 0;
@@ -117,6 +117,7 @@ export class MumbleClient extends EventTarget {
   #lastPingStamp = 0;
   #timers = {};
   #blobs = new Map();
+  #listening = new Map();
   #awaitedBlobs = { comment: new Set(), description: new Set() };
   #unsentBlobs = { comment: [], description: [] };
   #blobFlushQueued = false;
@@ -129,9 +130,18 @@ export class MumbleClient extends EventTarget {
     this.#usernameInUseRetries = 0;
     this.#usernameOverride = null;
     this.messages = [];
+    this.#listening.clear();
     this.#rosterIsStale = false;
+    this.#lostChannel = null;
     this.#resetRoster();
     this.#open();
+  }
+
+  /** The computer is on a network again: try now, and soon after that, whatever the delay was. */
+  networkReturned() {
+    if (this.#reconnectAttempt === 0) return;
+    this.#reconnectAttempt = 1;
+    if (this.#timers.reconnect) this.#reconnect();
   }
 
   disconnect() {
@@ -223,10 +233,38 @@ export class MumbleClient extends EventTarget {
     };
   }
 
+  // Session numbers are handed to other people once someone leaves, and everyone
+  // gets a new one when the server restarts, so a direct message goes by name.
+  #recipient({ sessions: [session], name }) {
+    const user = this.users.get(session);
+    if (user && (name === undefined || user.name === name)) {
+      return user;
+    }
+    return [...this.users.values()].find((other) => other.name === name);
+  }
+
+  // Why nobody would get a message sent to this scope, or null.
+  unreachable(scope) {
+    if (scope.sessions) {
+      return this.#recipient(scope) ? null : `${scope.name ?? 'This person'} is no longer connected`;
+    }
+    return this.channels.has(scope.treeId ?? scope.channelId) ? null : 'This channel no longer exists';
+  }
+
+  #canSend(scope) {
+    const problem = this.isConnected ? this.unreachable(scope) : 'Not connected';
+    if (problem) {
+      this.#note(`${problem} — message not sent.`);
+    }
+    return !problem;
+  }
+
   sendText(html, scope = { channelId: this.myUser?.channelId ?? 0 }) {
-    if (!this.isConnected) {
-      this.#note('Not connected — message not sent.');
+    if (!this.#canSend(scope)) {
       return false;
+    }
+    if (scope.sessions) {
+      scope = { ...scope, sessions: [this.#recipient(scope).session] };
     }
     this.#send(
       textMessage({
@@ -298,7 +336,7 @@ export class MumbleClient extends EventTarget {
   // a second click sends nothing.
   retryText(message) {
     const index = this.messages.indexOf(message);
-    if (!this.isConnected || !message.retryable || index === -1) {
+    if (!this.isConnected || !message.retryable || index === -1 || !this.#canSend(message.scope)) {
       return false;
     }
     this.messages.splice(index, 1);
@@ -308,6 +346,15 @@ export class MumbleClient extends EventTarget {
 
   joinChannel(channelId) {
     this.#send(userStateMessage({ session: this.me, channelId }));
+  }
+
+  // How loud someone is for you alone, kept by name for when they or you reconnect.
+  setListening(session, change) {
+    const user = this.users.get(session);
+    if (user) {
+      const { localMute, localVolume } = Object.assign(user, change);
+      this.#listening.set(user.name, { localMute, localVolume });
+    }
   }
 
   setSelfMute(on) {
@@ -491,7 +538,9 @@ export class MumbleClient extends EventTarget {
     try {
       socket?.close();
     } catch {}
-    this.#talkers.clear();
+    for (const session of [...this.#talkers.keys()]) {
+      this.#setTalking(session, false);
+    }
     this.#lastPacket.clear();
     this.#frameNumber = 0;
     this.stats.udp = null;
@@ -500,16 +549,20 @@ export class MumbleClient extends EventTarget {
   #fail(message) {
     const wasSynced = this.state === 'connected';
     const wasReconnecting = this.#reconnectAttempt > 0;
+    if (wasSynced) {
+      this.#lostChannel = this.myChannel;
+    }
     this.#teardown();
     if (this.#intentional) {
       this.#setState('disconnected');
       return;
     }
-    if (message) {
+    if (message && wasReconnecting) {
+      this.diag('connection', message);
+    } else if (message) {
       this.#note(message);
     }
-    const canRetry = (wasSynced || wasReconnecting) && this.#reconnectAttempt < MAX_RECONNECTS;
-    if (!canRetry) {
+    if (!wasSynced && !wasReconnecting) {
       this.#setState('disconnected');
       this.#emit('error', message ?? 'Disconnected');
       return;
@@ -519,11 +572,15 @@ export class MumbleClient extends EventTarget {
     this.#rosterIsStale = true;
     this.#setState('reconnecting');
     this.diag('connection', `reconnecting in ${delay / 1000}s (attempt ${this.#reconnectAttempt})`);
-    this.#timers.reconnect = setTimeout(() => {
-      if (!this.#intentional && !this.#socket) {
-        this.#open();
-      }
-    }, delay);
+    this.#timers.reconnect = setTimeout(() => this.#reconnect(), delay);
+  }
+
+  #reconnect() {
+    clearTimeout(this.#timers.reconnect);
+    delete this.#timers.reconnect;
+    if (!this.#intentional && !this.#socket) {
+      this.#open();
+    }
   }
 
   #resetRoster() {
@@ -532,6 +589,25 @@ export class MumbleClient extends EventTarget {
     this.me = null;
     this.#emit('channels');
     this.#emit('users');
+  }
+
+  // The server hands out its session numbers again, so nothing may be kept for them.
+  #forgetStaleRoster() {
+    if (this.#rosterIsStale) {
+      this.#rosterIsStale = false;
+      this.#resetRoster();
+    }
+  }
+
+  // After a dropout the server puts anyone it has not registered in its default channel, where
+  // they would go on talking to other people. It reuses the numbers of channels that are gone.
+  #returnToLostChannel() {
+    const lost = this.#lostChannel;
+    this.#lostChannel = null;
+    if (lost && lost.channelId !== this.myChannel?.channelId &&
+        this.channels.get(lost.channelId)?.name === lost.name) {
+      this.joinChannel(lost.channelId);
+    }
   }
 
   #startTimers() {
@@ -554,11 +630,8 @@ export class MumbleClient extends EventTarget {
   }
 
   #onMessage(type, message) {
-    if (this.#rosterIsStale && ROSTER_MESSAGE_TYPES.has(type)) {
-      this.#rosterIsStale = false;
-      this.channels.clear();
-      this.users.clear();
-      this.me = null;
+    if (ROSTER_MESSAGE_TYPES.has(type)) {
+      this.#forgetStaleRoster();
     }
     switch (type) {
       case MessageType.version:
@@ -647,7 +720,8 @@ export class MumbleClient extends EventTarget {
 
   #onUserState(message) {
     const previous = this.users.get(message.session);
-    const user = { ...previous, ...message, channelId: message.channelId ?? previous?.channelId ?? 0 };
+    const known = previous ?? this.#listening.get(message.name);
+    const user = { ...known, ...message, channelId: message.channelId ?? previous?.channelId ?? 0 };
     this.#resolveBlob(user, previous, message, { kind: 'comment', id: message.session, text: 'comment', hash: 'commentHash' });
     this.users.set(message.session, user);
     if (this.isConnected) {
@@ -675,11 +749,7 @@ export class MumbleClient extends EventTarget {
   }
 
   #onServerSync(message) {
-    if (this.#rosterIsStale) {
-      this.#rosterIsStale = false;
-      this.channels.clear();
-      this.users.clear();
-    }
+    this.#forgetStaleRoster();
     clearTimeout(this.#timers.handshake);
     delete this.#timers.handshake;
     this.me = message.session;
@@ -690,6 +760,7 @@ export class MumbleClient extends EventTarget {
     this.serverInfo.maxBandwidth = message.maxBandwidth;
     this.#emit('server');
     this.#setState('connected');
+    this.#returnToLostChannel();
     this.#startTimers();
     if (message.welcomeText) {
       this.#pushMessage({ senderName: 'Server', html: message.welcomeText, scope: { system: true } });

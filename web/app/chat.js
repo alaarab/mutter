@@ -12,7 +12,7 @@ const ALLOWED_TAGS = {
   span: [],
   div: [],
   ul: [],
-  ol: [],
+  ol: ['start'],
   li: [],
   pre: [],
   code: ['class'],
@@ -32,8 +32,10 @@ const ALLOWED_TAGS = {
 };
 // The fence language Mutter's Markdown puts on code blocks; any other class is dropped.
 const CODE_LANGUAGE_CLASS = /^language-[a-z0-9+#-]{1,20}$/;
+const LIST_START = /^\d{1,9}$/;
 const DROPPED_TAGS = new Set(['script', 'style', 'head', 'template']);
 const URL_PATTERN = /https?:\/\/[^\s<>"']+/g;
+const URL_TRAILING = '.,;:!?]';
 export const DEFAULT_IMAGE_LIMIT = 131_072;
 const MAX_IMAGE_EDGE = 1280;
 const SHRINK_ATTEMPTS = 10;
@@ -111,6 +113,8 @@ function copyElement(node, into, insideLink) {
     const value = node.getAttribute(attribute);
     if (attribute === 'class') {
       if (value && CODE_LANGUAGE_CLASS.test(value)) element.className = value;
+    } else if (attribute === 'start') {
+      if (value && LIST_START.test(value)) element.setAttribute('start', value);
     } else if (value && (attribute === 'alt' || isSafeUrl(attribute, value))) {
       element.setAttribute(attribute, value);
     }
@@ -146,19 +150,35 @@ function normaliseDataUri(source) {
   }
 }
 
+// The punctuation after a link belongs to the sentence, except for a bracket the link opened itself.
+// One pass, because a message can hold a hundred thousand brackets.
+export function withoutTrailingPunctuation(url) {
+  let unopened = url.split(')').length - url.split('(').length;
+  let end = url.length;
+  for (; ; end--) {
+    const last = url[end - 1];
+    if (last === ')' && unopened > 0) {
+      unopened--;
+    } else if (!URL_TRAILING.includes(last)) {
+      return url.slice(0, end);
+    }
+  }
+}
+
 export function linkify(text, into) {
   let last = 0;
   for (const match of text.matchAll(URL_PATTERN)) {
     if (match.index > last) {
       into.append(text.slice(last, match.index));
     }
+    const url = withoutTrailingPunctuation(match[0]);
     const link = document.createElement('a');
-    link.href = match[0];
-    link.textContent = match[0];
+    link.href = url;
+    link.textContent = url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     into.append(link);
-    last = match.index + match[0].length;
+    last = match.index + url.length;
   }
   if (last < text.length) {
     into.append(text.slice(last));
@@ -226,7 +246,11 @@ async function renderJpeg(bitmap, longestEdge, quality) {
   const width = Math.max(1, Math.round(bitmap.width * scale));
   const height = Math.max(1, Math.round(bitmap.height * scale));
   const canvas = new OffscreenCanvas(width, height);
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, width, height);
+  // JPEG has no transparency, and turns it black without a background of its own.
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, width, height);
+  context.drawImage(bitmap, 0, 0, width, height);
   const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality });
   return new Uint8Array(await blob.arrayBuffer());
 }

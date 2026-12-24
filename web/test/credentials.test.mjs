@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startEnvironment } from './harness.mjs';
+import { startEnvironment, openClient, sleep } from './harness.mjs';
 
 test('browser migrates legacy passwords into memory and never persists replacements', { timeout: 60_000 }, async t => {
   const environment = await startEnvironment();
@@ -48,7 +48,7 @@ test('browser recovers malformed saved data and treats server hostnames consiste
   assert.deepEqual(await page.eval(`(async () => {
     const store = await import('/app/store.js');
     return {servers: store.servers, mode: store.settings.transmitMode,
-      collapsed: [...store.collapsedFor('example.invalid').set]};
+      collapsed: [...store.collapsedFor('example.invalid', 64738).set]};
   })()`), {servers: [], mode: 'vad', collapsed: []});
   await page.eval(`localStorage.setItem('mutter.servers', JSON.stringify([
     null, [], {}, {host: 'bad.invalid', port: -1, username: 'Test'},
@@ -66,4 +66,35 @@ test('browser recovers malformed saved data and treats server hostnames consiste
     return {restored, updated, remaining: store.servers.length};
   })()`), {restored: ['First'], updated: ['Updated'], remaining: 0});
   assert.deepEqual(page.errors(), []);
+});
+
+test('a browser that stores nothing still opens Mutter and connects', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  for (const initScript of [
+    `Storage.prototype.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };`,
+    `Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Access is denied for this document.', 'SecurityError'); } });`,
+  ]) {
+    const page = await openClient(environment, 'Guest', { initScript });
+    assert.match(await page.eval(`document.getElementById('credentialStatus').textContent`), /only for this session/);
+    await page.click('#muteBtn');
+    await page.waitFor('mutter.client.myUser.selfMute');
+    assert.deepEqual(page.errors(), []);
+    await page.close();
+    while (environment.server.users.size) await sleep(50);
+  }
+});
+
+test('collapsed channels are remembered for each server, not each host', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  assert.deepEqual(await page.eval(`(async () => {
+    localStorage.setItem('mutter.collapsed', JSON.stringify({'example.invalid': [1]}));
+    const { collapsedFor } = await import('/app/store.js');
+    const other = collapsedFor('example.invalid', 50000);
+    other.set.add(2);
+    other.save();
+    return [64738, 50000].map(port => [...collapsedFor('example.invalid', port).set]);
+  })()`), [[1], [2]]);
 });

@@ -15,6 +15,7 @@ const SMOKE = process.argv.includes('--smoke');
 const MAIN_WINDOW = { width: 1180, height: 760, minWidth: 380, minHeight: 560 };
 const PICKER_WINDOW = { width: 760, height: 560 };
 const THUMBNAIL_SIZE = { width: 320, height: 180 };
+const CRASH_LOOP_MS = 10_000;
 const { THEMES, DEFAULT_THEME } = await import(pathToFileURL(path.join(webRoot, 'app', 'theme-data.js')).href);
 const HOOK_MOUSE_BUTTON_FROM_DOM = { 3: 4, 4: 5 };
 const HOOK_KEY_NAME_FROM_DOM = {
@@ -27,6 +28,8 @@ const HOOK_KEY_NAME_FROM_DOM = {
   MetaLeft: 'Meta',
   MetaRight: 'MetaRight',
 };
+// The same keys as TYPING_PATTERN in web/app/app.js.
+const TYPING_KEY = /^(Key|Digit|Numpad|Space|Backquote|Minus|Equal|Bracket|Semicolon|Quote|Comma|Period|Slash|Backslash|Enter|Backspace)/;
 
 let mainWindow = null;
 
@@ -151,6 +154,15 @@ function createMainWindow(url) {
     const items = contextMenuItems(params);
     if (items.length) Menu.buildFromTemplate(items).popup({ window });
   });
+  // A crashed page leaves an empty window that nothing but a restart fixes.
+  // Load it again, unless it crashed right after the last time.
+  let crashedAt = -Infinity;
+  window.webContents.on('render-process-gone', (_event, { reason }) => {
+    console.warn(`The page stopped: ${reason}`);
+    const isLooping = Date.now() - crashedAt < CRASH_LOOP_MS;
+    crashedAt = Date.now();
+    if (!isLooping) window.reload();
+  });
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => {
     callback(contents === window.webContents && allowsPermission(permission, details.requestingUrl, contents.getURL(), url, details.isMainFrame));
   });
@@ -208,8 +220,13 @@ async function installGlobalPushToTalk(window) {
   const { uIOhook, UiohookKey } = hook;
   const bound = { key: null, mouseButton: null, pressed: false };
   const readBinding = async () => {
-    const code = await window.webContents.executeJavaScript('window.mutter?.settings.pttKey ?? null').catch(() => null);
-    bound.key = hookKeyFor(code, UiohookKey);
+    const [code, mode] = await window.webContents
+      .executeJavaScript('window.mutter ? [mutter.settings.pttKey, mutter.settings.transmitMode] : []')
+      .catch(() => []);
+    // With voice activity the default key is still Space, and it must not open
+    // the mic for every space typed in another program.
+    const isTyping = mode !== 'ptt' && TYPING_KEY.test(code);
+    bound.key = isTyping ? null : hookKeyFor(code, UiohookKey);
     bound.mouseButton = hookMouseButtonFor(code);
   };
   const press = (pressed) => {
@@ -239,9 +256,11 @@ async function installGlobalPushToTalk(window) {
       press(false);
     }
   });
-  window.on('blur', readBinding);
-  window.on('focus', () => {
+  // The page lets go by itself on blur. Forgetting the press on focus instead
+  // would lose a mouse button released outside the window: the page never sees it.
+  window.on('blur', () => {
     bound.pressed = false;
+    readBinding();
   });
   window.webContents.on('did-finish-load', readBinding);
   try {

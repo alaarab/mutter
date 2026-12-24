@@ -30,6 +30,7 @@ public struct ConnectionOptions {
 
 public protocol VoiceSink: AnyObject {
     func receiveAudio(_ packet: AudioPacket)
+    func setVolume(_ volume: Float, for session: UInt32)
     func voiceStreamsDidReset()
 }
 
@@ -75,12 +76,20 @@ public final class MumbleClient {
     private var lastControlReceiveAt = Date()
     private var lastUDPReply: Date?
     private var udpAvailable = false
+    private var hasAskedForTunnel = false
     private var tcpPingSamples: [Double] = []
     private var udpPingSamples: [Double] = []
     private var tcpPacketsSent: UInt32 = 0
     private var frameNumber: UInt64 = 0
     private var talkers: [UInt32: Date] = [:]
     private var users: [UInt32: User] = [:]
+    /// How loud people are for you alone, by name, for when they or you reconnect.
+    private var listening: [String: (isMuted: Bool, volume: Float)] = [:]
+    /// Who hears a whisper, by name too: a restarted server gives their numbers to other people.
+    private var targetedPeople: [VoiceTargetID: Set<String>] = [:]
+    private var registeredSessions: [VoiceTargetID: [UInt32]] = [:]
+    /// Where you were when the connection dropped.
+    private var lostChannel: Channel?
     private var connectionNumber = 0
     private var serverNumber = 0
     private var nextUserArrivalNumber = 0
@@ -101,6 +110,9 @@ public final class MumbleClient {
             self.intentionalDisconnect = false
             self.reconnectAttempt = 0
             self.isRestoringRoster = false
+            self.listening = [:]
+            self.targetedPeople = [:]
+            self.lostChannel = nil
             self.usernameOverride = nil
             self.usernameInUseRetries = 0
             self.ui { session in
@@ -216,14 +228,17 @@ public final class MumbleClient {
         voice?.cancel()
         voice = nil
         udpAvailable = false
+        hasAskedForTunnel = false
         lastUDPReply = nil
         isSynced = false
         while !undeliveredTexts.isEmpty {
             failOldestUndeliveredText("connection lost before the server confirmed it", canRetry: true)
         }
+        if let me = mySession.flatMap({ users[$0] }) { lostChannel = channels[me.channelID] }
         mySession = nil
         talkers = [:]
         users = [:]
+        registeredSessions = [:]
         channels = [:]
         frameNumber = 0
         tcpPingSamples = []
@@ -450,6 +465,7 @@ public final class MumbleClient {
         let name = users[removal.session]?.name ?? "Someone"
         let actorName = removal.actor.flatMap { users[$0]?.name }
         users[removal.session] = nil
+        registerTargetedPeople()
         talkers[removal.session] = nil
         let wasKicked = removal.actor != nil && actorName != nil
         if !isRestoringRoster {
@@ -501,6 +517,8 @@ public final class MumbleClient {
         }
         if let certificate, let endpoint { didAcceptCertificate?(endpoint, certificate) }
         if let session = sync.session { restoreRememberedSelfState(session: session) }
+        registerTargetedPeople()
+        returnToLostChannel()
         startTimers()
         requestMissingBlobs()
     }
@@ -567,13 +585,18 @@ public final class MumbleClient {
         }
     }
 
-    private func applyUserState(_ state: UserStateMessage) {
+    func applyUserState(_ state: UserStateMessage) {
         guard let sessionID = state.session else { return }
         let isNew = users[sessionID] == nil
         var user = users[sessionID] ?? User(session: sessionID, name: state.name ?? "")
         if isNew {
             nextUserArrivalNumber += 1
             user.arrivalNumber = nextUserArrivalNumber
+            if let kept = listening[user.name] {
+                user.isLocallyMuted = kept.isMuted
+                user.localVolume = kept.volume
+            }
+            voiceSink?.setVolume(user.localVolume, for: sessionID)
         }
         let previousChannel = user.channelID
         if let name = state.name { user.name = name }
@@ -600,6 +623,7 @@ public final class MumbleClient {
         for channelID in state.listeningChannelAdd { user.listeningChannels.insert(channelID) }
         for channelID in state.listeningChannelRemove { user.listeningChannels.remove(channelID) }
         users[sessionID] = user
+        if isNew || state.name != nil { registerTargetedPeople() }
 
         let synced = isSynced
         let me = mySession
@@ -705,6 +729,7 @@ public final class MumbleClient {
         case .ping(let ping):
             if !viaTunnel {
                 lastUDPReply = Date()
+                hasAskedForTunnel = false
                 let roundTrip = Double(nowMicros() &- ping.timestamp) / 1000.0
                 if roundTrip >= 0 && roundTrip < 60_000 {
                     udpPingSamples.append(roundTrip)
@@ -844,12 +869,23 @@ public final class MumbleClient {
             }
         }
 
+        if !udpAvailable { askForTunnel() }
+
         if crypt.isValid, udpAvailable,
            Date().timeIntervalSince(crypt.lastGood) > 5, Date().timeIntervalSince(crypt.lastRequest) > 5 {
             crypt.markResyncRequested()
             send(CryptSetupMessage())
         }
         publishStats()
+    }
+
+    /// The server keeps sending a client its voice over UDP until that client
+    /// tunnels a packet itself. Someone who only listens would hear nothing, so
+    /// tunnel a ping, which the server does not pass on to anyone.
+    private func askForTunnel() {
+        guard isSynced, !hasAskedForTunnel else { return }
+        hasAskedForTunnel = true
+        send(UDPTunnelMessage(packet: VoiceCodec.encodePing(UDPPing(timestamp: nowMicros()), format: wireFormat)))
     }
 
     private func publishStats() {
@@ -937,6 +973,15 @@ public final class MumbleClient {
             state.selfMute = options.selfMute || options.selfDeaf
             state.selfDeaf = options.selfDeaf
         }
+    }
+
+    /// After a dropout the server puts anyone it has not registered in its default channel, where they
+    /// would go on talking to other people. It reuses the numbers of channels that are gone.
+    private func returnToLostChannel() {
+        defer { lostChannel = nil }
+        guard let lostChannel, let mySession, users[mySession]?.channelID != lostChannel.id,
+              channels[lostChannel.id]?.name == lostChannel.name else { return }
+        sendUserState(session: mySession) { $0.channelId = lostChannel.id }
     }
 
     public func setComment(_ comment: String) {
@@ -1116,20 +1161,56 @@ public final class MumbleClient {
     }
 
     public func setVoiceTarget(_ id: VoiceTargetID, entries: [VoiceTargetEntry]) {
-        queue.async { self.send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: entries)) }
-    }
-
-    public func setLocalMute(session: UInt32, muted: Bool) {
         queue.async {
-            self.users[session]?.isLocallyMuted = muted
-            self.ui { $0.users[session]?.isLocallyMuted = muted }
+            self.targetedPeople[id] = nil
+            self.registeredSessions[id] = nil
+            self.send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: entries))
         }
     }
 
-    public func setLocalVolume(session: UInt32, volume: Float) {
+    /// Follows these people as they leave and come back, until the target is set again.
+    public func setVoiceTarget(_ id: VoiceTargetID, people: Set<String>) {
         queue.async {
-            self.users[session]?.localVolume = volume
-            self.ui { $0.users[session]?.localVolume = volume }
+            self.targetedPeople[id] = people
+            self.registerTargetedPeople()
+        }
+    }
+
+    func sessions(of people: Set<String>) -> [UInt32] {
+        users.values.filter { $0.session != mySession && people.contains($0.name) }.map(\.session).sorted()
+    }
+
+    private func registerTargetedPeople() {
+        guard isSynced else { return }
+        for (id, people) in targetedPeople {
+            let present = sessions(of: people)
+            guard registeredSessions[id] != present else { continue }
+            registeredSessions[id] = present
+            send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: [VoiceTargetEntry(sessions: present)]))
+        }
+    }
+
+    public func setLocalMute(session: UInt32, muted: Bool) {
+        setListening(session: session, muted: muted)
+    }
+
+    public func setLocalVolume(session: UInt32, volume: Float) {
+        setListening(session: session, volume: volume)
+    }
+
+    private func setListening(session: UInt32, muted: Bool? = nil, volume: Float? = nil) {
+        queue.async {
+            guard let user = self.users[session] else { return }
+            let isMuted = muted ?? user.isLocallyMuted
+            let level = volume ?? user.localVolume
+            self.users[session]?.isLocallyMuted = isMuted
+            self.users[session]?.localVolume = level
+            self.listening[user.name] = (isMuted, level)
+            self.voiceSink?.setVolume(level, for: session)
+            self.ui {
+                $0.users[session]?.isLocallyMuted = isMuted
+                $0.users[session]?.localVolume = level
+            }
         }
     }
 

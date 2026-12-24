@@ -526,6 +526,7 @@ final class AudioEngine: VoiceSink {
         let retired = withStreams { () -> [[UserStream]] in
             let removed = Array(streams.values)
             streams = [:]
+            localVolumes = [:]
             return [removed, publishRenderedStreams()]
         }
         releaseAwayFromRenderThread(retired)

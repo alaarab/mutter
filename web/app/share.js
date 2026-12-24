@@ -7,6 +7,7 @@ const VIEWER_CONNECT_TIMEOUT_MS = 25_000;
 const STATS_INTERVAL_MS = 1000;
 const MAX_BITRATE = 6_000_000;
 const CAMERA_MAX_BITRATE = 900_000;
+const SCREEN_SIZE = { width: { max: 1920 }, height: { max: 1080 } };
 const CAMERA_VIDEO = { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 } };
 const CODEC_ORDER = ['video/H264', 'video/VP9', 'video/AV1', 'video/VP8'];
 const BUCKET = { burst: 12, rate: 3 };
@@ -25,29 +26,37 @@ function refillWatchBucket(buckets, session, now) {
   return bucket;
 }
 
-function iceConfig(settings) {
-  const iceServers = [];
-  const stun = splitList(settings.stun);
-  if (stun.length) {
-    iceServers.push({ urls: stun });
+// The browser refuses the whole connection when it cannot use one server: a
+// mistyped address, or a relay whose password was not kept over a restart.
+// Leave that server out instead.
+function openConnection(settings, onRefused) {
+  const { url, username, credential } = settings.turn ?? {};
+  const iceServers = [
+    ...splitList(settings.stun).map((urls) => ({ urls })),
+    ...splitList(url).map((urls) => ({ urls, username: username || undefined, credential: credential || undefined })),
+  ];
+  const connect = (servers) => new RTCPeerConnection({ iceServers: servers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
+  try {
+    return connect(iceServers);
+  } catch {
+    return connect(iceServers.filter((server) => {
+      try {
+        connect([server]).close();
+        return true;
+      } catch (error) {
+        onRefused(`${server.urls} is not used: ${error.message}`);
+        return false;
+      }
+    }));
   }
-  const turn = settings.turn;
-  if (turn?.url) {
-    iceServers.push({
-      urls: splitList(turn.url),
-      username: turn.username || undefined,
-      credential: turn.credential || undefined,
-    });
-  }
-  return { iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' };
 }
 
 export async function probeIce(settings) {
-  const connection = new RTCPeerConnection(iceConfig(settings));
+  let error = null;
+  const connection = openConnection(settings, (reason) => { error ??= reason; });
   const found = new Map();
   const startedAt = performance.now();
   const hasTurn = !!settings.turn?.url;
-  let error = null;
   let timer;
   try {
     connection.createDataChannel('probe');
@@ -78,6 +87,12 @@ export async function probeIce(settings) {
     clearTimeout(timer);
     connection.close();
   }
+}
+
+// Constraints replace the earlier ones, so the size limit goes in every time.
+// Motion is worth 60 fps where the source has it.
+function screenConstraints(contentHint) {
+  return { ...SCREEN_SIZE, frameRate: { ideal: contentHint === 'motion' ? 60 : 30, max: 60 } };
 }
 
 function prettyTitle(label) {
@@ -245,7 +260,7 @@ export class ScreenShare extends EventTarget {
     const generation = this.#screenGeneration;
     if (!stream) {
       stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30, max: 60 }, width: { max: 1920 }, height: { max: 1080 } },
+        video: screenConstraints('detail'),
         audio: {
           echoCancellation: false, noiseSuppression: false, autoGainControl: false,
           // Electron uses process-excluding loopback for this constraint on Windows.
@@ -264,7 +279,7 @@ export class ScreenShare extends EventTarget {
     }
     track.contentHint = contentHint;
     if (contentHint === 'motion') {
-      track.applyConstraints?.({ frameRate: { ideal: 60, max: 60 } }).catch(() => {});
+      track.applyConstraints?.(screenConstraints(contentHint)).catch(() => {});
     }
     const trackSettings = track.getSettings();
     this.sharing = {
@@ -422,11 +437,27 @@ export class ScreenShare extends EventTarget {
       }
       feed.state = connection.connectionState;
       if (feed.state === 'failed') {
-        this.#explainPath(connection, `camera ${sender}`);
+        this.#failFeed(feed);
+        return;
       }
+      feed.hasConnected ||= feed.state === 'connected';
       this.#emit('feed', { sender });
     };
     this.#send([sender], { t: 'watch', id: offer.id }, null, feed);
+  }
+
+  // A camera has no Retry button. Show the person instead of a frozen picture,
+  // and ask again only if this connection had worked.
+  async #failFeed(feed) {
+    const { sender } = feed;
+    feed.state = 'failed';
+    feed.stream = new MediaStream();
+    this.#emit('feed', { sender });
+    await this.#explainPath(feed.pc, `camera ${sender}`);
+    if (feed.hasConnected && this.feeds.get(sender) === feed) {
+      this.unwatchCamera(sender);
+      this.watchCamera(sender);
+    }
   }
 
   unwatchCamera(sender, notify = true) {
@@ -503,8 +534,7 @@ export class ScreenShare extends EventTarget {
     share.contentHint = hint;
     const track = share.stream.getVideoTracks()[0];
     track.contentHint = hint;
-    // Capture asks for 30 fps; motion is worth 60 where the source has it.
-    track.applyConstraints?.({ frameRate: { ideal: hint === 'motion' ? 60 : 30, max: 60 } }).catch(() => {});
+    track.applyConstraints?.(screenConstraints(hint)).catch(() => {});
     for (const peer of share.peers.values()) {
       for (const transceiver of peer.getTransceivers()) {
         if (transceiver.sender.track?.kind === 'video') {
@@ -637,7 +667,7 @@ export class ScreenShare extends EventTarget {
   }
 
   #newPeer() {
-    const connection = new RTCPeerConnection(iceConfig(this.settings));
+    const connection = openConnection(this.settings, (reason) => this.#diag(reason));
     this.#peerState.set(connection, { sdpSent: false, pendingIce: [] });
     return connection;
   }
@@ -862,8 +892,7 @@ export class ScreenShare extends EventTarget {
       if (this.#isCurrentWatch(viewer)) {
         this.#failViewer(viewer);
       } else {
-        viewer.state = 'failed';
-        this.#emit('feed', { sender });
+        this.#failFeed(viewer);
       }
     }
   }
@@ -985,8 +1014,8 @@ export class ScreenShare extends EventTarget {
     this.available.set(sender, {
       id: message.id,
       title: typeof message.title === 'string' ? message.title.slice(0, 512) : 'Screen',
-      w: message.w,
-      h: message.h,
+      w: Number.isFinite(message.w) ? message.w : 0,
+      h: Number.isFinite(message.h) ? message.h : 0,
       audio: !!message.audio,
     });
     this.#emit('available', { sender, fresh });
@@ -1138,6 +1167,9 @@ export class ScreenShare extends EventTarget {
         this.#emit('stats');
       }
       return;
+    }
+    if (this.#ownSample.connection !== connection) {
+      this.#ownSample = { ...this.#ownSample, connection, bytes: 0, at: 0 };
     }
     try {
       const report = await connection.getStats();

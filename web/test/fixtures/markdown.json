@@ -22,6 +22,7 @@
   { "name": "markdown link", "markdown": "see [the *docs*](https://example.com/a?b=1&c=2)", "html": "see <a href=\"https://example.com/a?b=1&amp;c=2\">the <i>docs</i></a>" },
   { "name": "unsafe link scheme stays text", "markdown": "[x](javascript:alert(1))", "html": "[x](javascript:alert(1))" },
   { "name": "bare link drops trailing punctuation", "markdown": "go to https://example.com/path_name.", "html": "go to <a href=\"https://example.com/path_name\">https://example.com/path_name</a>." },
+  { "name": "bare link keeps a bracket it opened", "markdown": "(see https://en.wikipedia.org/wiki/Mercury_(planet)).", "html": "(see <a href=\"https://en.wikipedia.org/wiki/Mercury_(planet)\">https://en.wikipedia.org/wiki/Mercury_(planet)</a>)." },
   { "name": "underscores in links stay literal", "markdown": "https://x.dev/_a_b_", "html": "<a href=\"https://x.dev/_a_b_\">https://x.dev/_a_b_</a>" },
   { "name": "windows newlines", "markdown": "a\r\nb", "html": "a<br />b" },
   { "name": "unicode", "markdown": "héllo **wörld** 👋", "html": "héllo <b>wörld</b> 👋" },

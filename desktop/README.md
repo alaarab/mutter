@@ -123,6 +123,8 @@ The browser only hears your push-to-talk key while its tab is focused. The deskt
 hearing it: while the Mutter window is in the background it watches for the one key or mouse
 button you bound under Settings, and holds the mic open for exactly as long as you hold it.
 The key still reaches whatever you are doing, so a game bound to the same key keeps working.
+With voice activity a bound key also talks, but only if it is one you don't type with: otherwise
+the default, Space, would open the mic for every space you type in another program.
 
 This uses a system-wide input hook ([uiohook-napi](https://github.com/SnosMe/uiohook-napi)),
 which is the same mechanism Discord uses. It compares every key event against your one binding

@@ -5,7 +5,6 @@ const AUDIO_DEFAULTS = Object.freeze({
   vadThresholdDb: -38,
   autoSensitivity: true,
   bitrate: 40_000,
-  inputGain: 1,
   inputDeviceId: '',
   outputDeviceId: '',
   noiseSuppression: 'neural',
@@ -44,6 +43,7 @@ export function normalizeSettings(value) {
   if (settings.textSize === 13) settings.textSize = 14;
   if (settings.textSize === 16) settings.textSize = 17;
   if (![14, 15, 17].includes(settings.textSize)) settings.textSize = DEFAULTS.textSize;
+  if (![16_000, 24_000, 40_000, 64_000, 96_000].includes(settings.bitrate)) settings.bitrate = DEFAULTS.bitrate;
   settings.processing = Object.fromEntries(Object.entries(AUDIO_DEFAULTS.processing)
     .map(([key, fallback]) => [key, typeof saved.processing?.[key] === 'boolean' ? saved.processing[key] : fallback]));
   settings.turn = Object.fromEntries(['url', 'username', 'credential']

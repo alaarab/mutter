@@ -7,6 +7,8 @@ const GROUP_WINDOW_MS = 7 * 60_000;
 const PRESENCE_WINDOW_MS = 30_000;
 const presenceGroups = new WeakMap();
 const MAX_ROWS = 600;
+// Removing the first row restyles all the others, so the old ones go together.
+const TRIM_ROWS = 50;
 const BOTTOM_THRESHOLD_PX = 40;
 const FRESH_MS = 3000;
 // Code longer than this starts folded to its first few lines.
@@ -108,10 +110,11 @@ export class MessageList {
       else this.sizeWatcher.observe(row);
     }
     this.previous = message;
-    while (this.box.children.length > MAX_ROWS) {
-      const oldest = this.box.firstChild;
-      this.sizeWatcher.unobserve(oldest);
-      oldest.remove();
+    if (this.box.children.length > MAX_ROWS + TRIM_ROWS) {
+      for (const oldest of Array.from(this.box.children).slice(0, TRIM_ROWS)) {
+        this.sizeWatcher.unobserve(oldest);
+        oldest.remove();
+      }
     }
     if (stick) {
       this.box.scrollTop = this.box.scrollHeight;
@@ -134,9 +137,7 @@ export class MessageList {
     const content = el('div', { className: 'content' });
     content.append(sanitize(message.html));
     addCodeBlocks(content, frame => this.expanding(frame));
-    content.addEventListener('click', event => {
-      if (event.target instanceof HTMLImageElement) this.ctx.onImage?.(event.target.src);
-    });
+    this.openImages(content);
     body.append(content);
     if (message.failed) {
       body.append(this.failedNote(message));
@@ -157,6 +158,21 @@ export class MessageList {
     }
     row.append(this.tools(message));
     return row;
+  }
+
+  openImages(content) {
+    const open = ({ target }) => {
+      if (target instanceof HTMLImageElement) this.ctx.onImage(target.src);
+    };
+    content.addEventListener('click', open);
+    content.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') open(event);
+    });
+    // Load events do not bubble, and an image from the web is only added when asked for.
+    content.addEventListener('load', ({ target }) => {
+      target.tabIndex = 0;
+      target.setAttribute('role', 'button');
+    }, true);
   }
 
   meta(message) {
@@ -187,11 +203,11 @@ export class MessageList {
       bar.append(this.retryTool(message));
     }
     bar.append(tool('quote', 'Quote', () => this.ctx.onQuote?.(message)));
-    bar.append(tool('copy', 'Copy message', () => copyText(messageText(message.html))));
+    bar.append(tool('copy', 'Copy message', () => this.ctx.onCopy?.(message)));
     const senderOnline = message.senderSession !== undefined && this.ctx.client.users.has(message.senderSession);
     if (!message.own && senderOnline) {
-      bar.append(tool('message', 'Message them', () => this.ctx.onMessageUser?.(message.senderSession)));
-      bar.append(tool('volumeOff', 'Mute for me', () => this.ctx.onMuteFor?.(message.senderSession)));
+      bar.append(tool('message', 'Message them', () => this.ctx.onMessageUser?.(message)));
+      bar.append(tool('volumeOff', 'Mute for me', () => this.ctx.onMuteFor?.(message)));
     }
     return bar;
   }
@@ -337,7 +353,6 @@ function addCodeBlocks(content, onExpand) {
     if (lines <= 3) frame.classList.add('short');
     const body = el('div', { className: 'code-body' });
     const label = el('span', { className: 'code-lang', textContent: language ?? 'code' });
-    if (detected) label.title = 'Language guessed from the code';
     const toggle = el(
       'button',
       { type: 'button', className: 'code-toggle' },
@@ -345,6 +360,7 @@ function addCodeBlocks(content, onExpand) {
       label,
       el('span', { className: 'code-lines', textContent: `${lines} ${lines === 1 ? 'line' : 'lines'}` })
     );
+    if (detected) toggle.title = 'Language guessed from the code';
     const copy = el('button', { type: 'button', className: 'code-copy', innerHTML: ICON.copy });
     copy.dataset.tip = 'Copy code';
     copy.setAttribute('aria-label', 'Copy code');
@@ -396,6 +412,7 @@ function continuesGroup(message, previous) {
   }
   return (
     previous.senderSession === message.senderSession &&
+    previous.senderName === message.senderName &&
     scopeKey(previous.scope) === scopeKey(message.scope) &&
     message.date - previous.date < GROUP_WINDOW_MS &&
     dayKey(previous.date) === dayKey(message.date)

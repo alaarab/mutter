@@ -136,3 +136,83 @@ test('a delayed ended event from an old capture cannot stop its replacement', as
   assert.equal(share.sharing.stream, current);
   assert.equal(current.track.readyState, 'live');
 });
+
+test('an announced size that is not a number is dropped', async t => {
+  const { client, share } = setup(t);
+  // Turning this into text throws, which left everyone in the channel without a list of screens.
+  const unprintable = { toString: 1, valueOf: 1 };
+  for (const data of await encodeSignal({ t: 'announce', id: 'screen', title: 'Screen', w: unprintable, h: 1080 }, 1)) {
+    client.dispatchEvent(new CustomEvent('plugin', { detail: { sender: 2, dataId: DATA_ID, data } }));
+  }
+  await sleep(100);
+  const { w, h } = share.available.get(2);
+  assert.deepEqual([w, h], [0, 1080]);
+});
+
+test('the bitrate shown while sharing never compares two viewers', async t => {
+  const { share } = setup(t);
+  const poll = setInterval.mock.calls.at(-1).arguments[0];
+  await share.start({ stream: capture() });
+  const viewer = bytesSent => ({
+    connectionState: 'connected', bytesSent,
+    async getStats() { return new Map([['rtp', { type: 'outbound-rtp', kind: 'video', bytesSent: this.bytesSent }]]); },
+    close() {},
+  });
+  const [first, second] = [viewer(50_000_000), viewer(1_000_000)];
+  share.sharing.peers.set(2, first).set(3, second);
+  const bitrates = [];
+  for (const change of [() => {}, () => { first.bytesSent += 100_000; }, () => share.sharing.peers.delete(2), () => { second.bytesSent += 100_000; }]) {
+    change();
+    await sleep(50);
+    poll();
+    await sleep(10);
+    bitrates.push(share.sharing.stats.kbps);
+  }
+  assert.ok(bitrates[1] > 0 && bitrates[3] > 0, bitrates.join());
+  assert.equal(bitrates[2], 0, 'the first sample of another viewer has nothing to compare with');
+});
+
+test('changing between text and motion keeps the 1080p limit', async t => {
+  const stream = capture();
+  const applied = [];
+  stream.track.applyConstraints = async constraints => { applied.push(constraints); };
+  let requested;
+  const { share } = setup(t, async ({ video }) => { requested = video; return stream; });
+  await share.start();
+  share.setContentHint('motion');
+  share.setContentHint('detail');
+  assert.deepEqual([requested, ...applied].map(({ width, height, frameRate }) => [width?.max, height?.max, frameRate.ideal]),
+    [[1920, 1080, 30], [1920, 1080, 60], [1920, 1080, 30]]);
+});
+
+test('a camera whose connection breaks shows the person again and is asked for once more', async t => {
+  const { client, share } = setup(t);
+  const connections = [];
+  t.after(() => { delete globalThis.RTCPeerConnection; delete globalThis.MediaStream; });
+  globalThis.MediaStream = class { tracks = []; addTrack(track) { this.tracks.push(track); } };
+  globalThis.RTCPeerConnection = class {
+    constructor() { connections.push(this); }
+    change(state) { this.connectionState = state; this.onconnectionstatechange(); }
+    async getStats() { return new Map(); }
+    close() { this.closed = true; }
+  };
+  for (const data of await encodeSignal({ t: 'announce', id: 'camera', kind: 'camera' }, 1)) {
+    client.dispatchEvent(new CustomEvent('plugin', { detail: { sender: 2, dataId: DATA_ID, data } }));
+  }
+  await sleep(50);
+  share.watchCamera(2);
+  const [first] = connections;
+  first.ontrack({ track: 'picture' });
+  first.change('connected');
+  assert.deepEqual(share.feeds.get(2).stream.tracks, ['picture']);
+  first.change('failed');
+  assert.deepEqual(share.feeds.get(2).stream.tracks, [], 'no frozen picture');
+  await sleep(50);
+  assert.equal(first.closed, true);
+  assert.equal(connections.length, 2, 'asked again');
+  connections[1].ontrack({ track: 'picture' });
+  connections[1].change('failed');
+  await sleep(50);
+  assert.equal(connections.length, 2, 'a path that never worked is not tried for ever');
+  assert.deepEqual([share.feeds.get(2).state, share.feeds.get(2).stream.tracks], ['failed', []]);
+});

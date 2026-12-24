@@ -1,4 +1,5 @@
 import { normalizeSettings } from './preferences.js';
+import { DEFAULT_PORT } from '../src/mumble.js';
 
 const SETTINGS_KEY = 'mutter.settings';
 const SERVERS_KEY = 'mutter.servers';
@@ -31,7 +32,12 @@ function loadJson(key, fallback) {
 }
 
 function saveJson(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    credentialStorage.notice = 'This browser does not let Mutter save anything, so servers and settings last only for this session.';
+    window.dispatchEvent(new Event('mutter-credential-storage'));
+  }
 }
 
 export const settings = normalizeSettings(loadJson(SETTINGS_KEY, {}));
@@ -105,7 +111,7 @@ export function certificateFor(host, port) {
 export function rememberCertificate({ host, port, fingerprint }) {
   const certificates = loadJson(CERTIFICATES_KEY, {});
   certificates[certificateKey(host, port)] = fingerprint;
-  saveJson(CERTIFICATES_KEY, certificates);
+  localStorage.setItem(CERTIFICATES_KEY, JSON.stringify(certificates));
 }
 
 function serverKey(server) {
@@ -142,13 +148,14 @@ export function forgetServer(host, port) {
   }
 }
 
-export function collapsedFor(host) {
+export function collapsedFor(host, port) {
   const all = loadJson(COLLAPSED_KEY, {});
-  const set = new Set(Array.isArray(all[host]) ? all[host] : []);
+  const key = port === DEFAULT_PORT ? host : `${host}:${port}`;
+  const set = new Set(Array.isArray(all[key]) ? all[key] : []);
   return {
     set,
     save() {
-      all[host] = [...set];
+      all[key] = [...set];
       saveJson(COLLAPSED_KEY, all);
     },
   };

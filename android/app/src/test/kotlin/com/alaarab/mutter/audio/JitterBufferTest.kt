@@ -280,6 +280,38 @@ class JitterBufferTest {
     }
 
     @Test
+    fun aPacketInsideTheOneBeforeItIsDropped() {
+        val player = Player()
+        val talk =
+            listOf(
+                Arrival(0, 10, 6),
+                Arrival(0, 12, 2),
+                Arrival(0, 16, 6),
+                Arrival(0, 22, 6),
+                Arrival(0, 27, 0, terminator = true),
+            )
+        val run = player.run(talk, 48 * 1000, label = "overlap")
+        assertTrue("${run.steps}", run.steps.all { it.samples > 0 })
+        assertEquals(listOf(10L, 16L, 22L), run.plays.map { it.frame })
+        assertEquals(2, run.statistics.late)
+        assertEquals("ended by the terminator", 0, run.statistics.underruns)
+        assertTrue(player.buffer.isIdle)
+    }
+
+    @Test
+    fun aSentenceThatFollowsAtOnceIsHeardFromItsStart() {
+        val player = Player()
+        player.run(bursty, 48 * 10_000, label = "grow")
+        assertTrue(player.buffer.targetSamples > JitterBuffer.FLOOR_SAMPLES)
+        player.run(emptyList(), 48 * 12_000, label = "quiet")
+        val talk = stream(1200..1240 step 2, 2) + stream(1246..1300 step 2, 2)
+        val run = player.run(talk, 48 * 15_000, label = "quick restart")
+        assertEquals(talk.map { it.frame }, run.plays.map { it.frame })
+        assertEquals(2, run.steps.count { it.resetsDecoder })
+        assertEquals(0, run.statistics.underruns)
+    }
+
+    @Test
     fun aSecondWithNothingBufferedResets() {
         val player = Player()
         val talk = stream(0 until 40 step 2, 2, terminateLast = false)

@@ -10,3 +10,8 @@ for (const { name, markdown, html } of cases) {
     assert.equal(markdownToHtml(markdown), html);
   });
 }
+
+test('a flood of closing brackets after a link is trimmed at once', { timeout: 5000 }, () => {
+  const brackets = ')'.repeat(131_000);
+  assert.equal(markdownToHtml(`https://a.b${brackets}`), `<a href="https://a.b">https://a.b</a>${brackets}`);
+});

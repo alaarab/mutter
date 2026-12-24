@@ -250,51 +250,190 @@ test('auto connect keeps the saved password in secure storage', { timeout: 60_00
   assert.deepEqual(page.errors(), []);
 });
 
+// Plays packets from a made-up speaker (session 2) and records what reaches the mixer.
+const LISTENER = `async () => {
+  const { AudioEngine } = await import('/app/audio.js');
+  const { normalizeSettings } = await import('/app/preferences.js');
+  const packets = [];
+  const encoder = new AudioEncoder({ output: (chunk) => { const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); packets.push(bytes); }, error() {} });
+  encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: 20000 } });
+  for (let index = 0; index < 3; index++) {
+    encoder.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: 960, numberOfChannels: 1, timestamp: index * 20000, data: new Float32Array(960).fill(0.01) }));
+  }
+  await encoder.flush();
+  const posted = [];
+  const originalPost = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function (message, ...rest) {
+    if (message?.session === 2) {
+      posted.push(message.type);
+    }
+    return originalPost.call(this, message, ...rest);
+  };
+  const client = Object.assign(new EventTarget(), {
+    users: new Map([[2, { session: 2, name: 'Talker' }]]),
+    serverInfo: {},
+    isConnected: false,
+    diag() {},
+    setSelfMute() {},
+    setSelfDeaf() {},
+  });
+  const engine = new AudioEngine(client, normalizeSettings({}));
+  await engine.start({ source: 'tone' });
+  return {
+    engine,
+    packets,
+    count: (type) => posted.filter((sent) => sent === type).length,
+    wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    voice: (frameNumber, opus = packets[1], isTerminator = false) =>
+      client.dispatchEvent(new CustomEvent('voice', { detail: { session: 2, frameNumber: BigInt(frameNumber), opus, isTerminator } })),
+    async stop() {
+      await engine.stop();
+      MessagePort.prototype.postMessage = originalPost;
+    },
+  };
+}`;
+
 test('an empty terminator packet still ends the speaker’s stream', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
   const page = await environment.browser.newPage(environment.bridge.url);
   const ended = await page.eval(`(async () => {
-    const { AudioEngine } = await import('/app/audio.js');
-    const { normalizeSettings } = await import('/app/preferences.js');
-    const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-    const packets = [];
-    const encoder = new AudioEncoder({ output: (chunk) => { const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); packets.push(bytes); }, error() {} });
-    encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: 20000 } });
-    for (let index = 0; index < 3; index++) {
-      encoder.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: 960, numberOfChannels: 1, timestamp: index * 20000, data: new Float32Array(960).fill(0.01) }));
-    }
-    await encoder.flush();
-    const ends = [];
-    const originalPost = MessagePort.prototype.postMessage;
-    MessagePort.prototype.postMessage = function (message, ...rest) {
-      if (message?.type === 'end') {
-        ends.push(message.session);
-      }
-      return originalPost.call(this, message, ...rest);
-    };
-    const client = Object.assign(new EventTarget(), {
-      users: new Map([[2, { session: 2, name: 'Talker' }]]),
-      serverInfo: {},
-      isConnected: false,
-      diag() {},
-      setSelfMute() {},
-      setSelfDeaf() {},
-    });
-    const engine = new AudioEngine(client, normalizeSettings({}));
-    await engine.start({ source: 'tone' });
-    const voice = (frameNumber, opus, isTerminator = false) =>
-      client.dispatchEvent(new CustomEvent('voice', { detail: { session: 2, frameNumber: BigInt(frameNumber), opus, isTerminator } }));
+    const { voice, packets, count, wait, stop } = await (${LISTENER})();
     voice(0, packets[0]);
     voice(2, packets[1]);
     await wait(100);
     voice(4, new Uint8Array(0), true);
     await wait(100);
-    await engine.stop();
-    MessagePort.prototype.postMessage = originalPost;
-    return ends;
+    await stop();
+    return count('end');
   })()`);
-  assert.deepEqual(ended, [2]);
+  assert.equal(ended, 1);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a speaker whose frame count starts over is heard, a late packet is not', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  const played = await page.eval(`(async () => {
+    const { voice, count, wait, stop } = await (${LISTENER})();
+    const heard = {};
+    const say = async (label, frames, expected) => {
+      const before = count('push');
+      frames.forEach((frame) => voice(frame));
+      for (const end = performance.now() + 5000; count('push') < before + expected && performance.now() < end; ) await wait(20);
+      await wait(100);
+      heard[label] = count('push') - before;
+    };
+    await say('first', [3000, 3002, 3004], 3);
+    await say('late', [3002], 0);
+    await say('restarted', [0, 2, 4], 3);
+    await wait(1100);
+    await say('restartedAfterAShortWord', [0, 2, 4], 3);
+    await stop();
+    return heard;
+  })()`);
+  assert.deepEqual(played, { first: 3, late: 0, restarted: 3, restartedAfterAShortWord: 3 });
+  assert.deepEqual(page.errors(), []);
+});
+
+// `unplugged` holds the ids of devices that are gone. Chromium ends the tracks of a
+// lost microphone, and suspends an audio context whose output is lost.
+const UNPLUGGABLE = `
+  window.unplugged = new Set();
+  const mediaDevices = navigator.mediaDevices;
+  const capture = mediaDevices.getUserMedia.bind(mediaDevices);
+  mediaDevices.getUserMedia = async (constraints) => {
+    if (window.unplugged.has(constraints.audio.deviceId?.exact) || window.unplugged.has('every microphone')) {
+      throw new DOMException('Requested device not found', 'NotFoundError');
+    }
+    return capture(constraints);
+  };
+  const setSinkId = AudioContext.prototype.setSinkId;
+  AudioContext.prototype.setSinkId = async function (id) {
+    if (window.unplugged.has(id)) {
+      throw new DOMException('Requested device not found', 'NotFoundError');
+    }
+    return setSinkId.call(this, id);
+  };
+  window.unplugMicrophone = (...ids) => {
+    ids.forEach((id) => window.unplugged.add(id));
+    const track = window.capturedTracks.at(-1);
+    track.stop();
+    track.dispatchEvent(new Event('ended'));
+  };
+  window.unplugOutput = async (id) => {
+    window.unplugged.add(id);
+    const context = window.audioContexts.at(-1);
+    await context.suspend();
+    context.dispatchEvent(new Event('error'));
+  };
+  window.plugIn = () => {
+    window.unplugged.clear();
+    mediaDevices.dispatchEvent(new Event('devicechange'));
+  };
+`;
+
+async function openWithDevices(environment, name) {
+  const page = await environment.browser.newPage();
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: UNPLUGGABLE + INSTRUMENT });
+  await page.goto(environment.bridge.url);
+  await page.waitFor('!!globalThis.mutter', { label: 'app initialized' });
+  await fillConnectForm(page, environment, name);
+  await page.click('#connectBtn');
+  await trustIfAsked(page, environment);
+  await page.waitFor(`mutter.client.state === 'connected' && window.capturedTracks.length === 1`, { label: 'microphone open' });
+  return page;
+}
+
+const MICROPHONE_IN_USE = `window.capturedTracks.at(-1).getSettings().deviceId`;
+const OUTPUT_IN_USE = `window.audioContexts.at(-1).sinkId`;
+
+test('unplugging the chosen headset falls back to the defaults and plugging it in returns to it', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openWithDevices(environment, 'Headset');
+  const ids = await page.eval(`(async () => {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const idOf = (kind) => devices.filter((device) => device.kind === kind).at(-1).deviceId;
+    return { microphone: idOf('audioinput'), output: idOf('audiooutput') };
+  })()`);
+  await page.eval(`mutter.audio.setInputDevice('${ids.microphone}').then(() => mutter.audio.setOutputDevice('${ids.output}'))`);
+  await page.waitFor(`${MICROPHONE_IN_USE} === '${ids.microphone}' && ${OUTPUT_IN_USE} === '${ids.output}'`);
+
+  await page.eval(`window.unplugMicrophone('${ids.microphone}'); window.unplugOutput('${ids.output}')`);
+  await page.waitFor(`${MICROPHONE_IN_USE} === 'default'`, { label: 'the default microphone took over' });
+  await page.waitFor(`${OUTPUT_IN_USE} === '' && window.audioContexts.at(-1).state === 'running'`, { label: 'the default output took over' });
+  await page.eval(`mutter.audio.addEventListener('level', () => { window.heardMicrophone = true; })`);
+  await page.waitFor('window.heardMicrophone', { label: 'the microphone is heard' });
+  assert.equal(await page.eval('mutter.audio.captureError'), null);
+  assert.deepEqual(await page.eval('({ microphone: mutter.settings.inputDeviceId, output: mutter.settings.outputDeviceId })'), ids, 'the choice is kept');
+
+  await page.eval('window.plugIn()');
+  await page.waitFor(`${MICROPHONE_IN_USE} === '${ids.microphone}' && ${OUTPUT_IN_USE} === '${ids.output}'`, { label: 'back on the headset' });
+  assert.equal(await page.eval(LIVE_TRACKS), 1);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('losing the only microphone stops transmitting until one is plugged in', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const listener = await openClient(environment, 'Listener');
+  const page = await openWithDevices(environment, 'Speaker');
+  await page.eval(`mutter.settings.transmitMode = 'continuous'`);
+  const speaking = `${findUser('Speaker')}?.talking === true`;
+  await listener.waitFor(speaking);
+  await listener.eval(`mutter.client.addEventListener('voice', ({ detail }) => { window.sawEnd ||= detail.isTerminator; })`);
+
+  // The page is busy at that moment, so the last sounds are still waiting when the microphone is gone.
+  await page.eval(`for (const end = performance.now() + 300; performance.now() < end; ); window.unplugMicrophone('every microphone');`);
+  await page.waitFor(`document.getElementById('meStatus').textContent === 'No microphone'`);
+  await page.waitFor('!mutter.audio.isTransmitting', { label: 'no longer shown as transmitting' });
+  await listener.waitFor('window.sawEnd', { label: 'the listener was told the speech ended' });
+
+  await page.eval('window.plugIn()');
+  await listener.waitFor(speaking, { label: 'heard again' });
+  assert.equal(await page.eval('mutter.audio.captureError'), null);
   assert.deepEqual(page.errors(), []);
 });
 
@@ -340,5 +479,82 @@ test('self mute and deafen survive a dropped connection and a relaunch', { timeo
   await page.waitFor(`mutter.client.state === 'connected'`);
   await waitForServer('selfDeaf', 'the deafen after relaunching');
   assert.ok(serverSees('selfMute'), 'deafened implies muted on the server');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a dropped connection returns you to the channel you were in, unless it is another one now', { timeout: 90_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const channel = () => [...environment.server.users.values()].find((user) => user.name === 'Alpha')?.channelId;
+  const reconnect = async () => {
+    environment.server.drop('Alpha');
+    await page.waitFor(`mutter.client.state === 'reconnecting'`);
+    await page.waitFor(`mutter.client.state === 'connected'`, { timeout: 15_000 });
+  };
+  await page.eval(`mutter.client.joinChannel(3)`);
+  await page.waitFor(`mutter.client.myUser?.channelId === 3`);
+  await reconnect();
+  await page.waitFor(`mutter.client.myUser?.channelId === 3`);
+  assert.equal(channel(), 3);
+
+  environment.server.channels.get(3).name = 'Staff only';
+  await reconnect();
+  await sleep(500);
+  assert.equal(channel(), 0);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a dropped connection leaves nobody shown as talking and keeps who is muted or turned down for you', { timeout: 90_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  let bravo = await openClient(environment, 'Bravo');
+  const charlie = await openClient(environment, 'Charlie');
+  for (const speaker of [bravo, charlie]) {
+    await speaker.eval(`mutter.settings.transmitMode = 'continuous'`);
+  }
+  await page.click('#muteBtn');
+  await page.waitFor(`${findUser('Bravo')}?.talking && ${findUser('Charlie')}?.talking`);
+  await page.eval(`mutter.audio.setUserLocalMute(${findUser('Bravo')}.session, true)`);
+  await page.eval(`mutter.audio.setUserVolume(${findUser('Charlie')}.session, 0.3)`);
+  const chosen = `({ bravo: ${findUser('Bravo')}?.localMute, charlie: ${findUser('Charlie')}?.localVolume })`;
+  const asChosen = `(({ bravo, charlie }) => bravo === true && charlie === 0.3)(${chosen})`;
+  await page.waitFor(asChosen);
+
+  environment.server.drop('Alpha');
+  await page.waitFor(`mutter.client.state === 'reconnecting'`);
+  assert.equal(await page.eval(`document.querySelectorAll('.talking, .speaking').length`), 0);
+  assert.equal(await page.eval(`document.getElementById('talkers').textContent`), '');
+  await page.waitFor(`mutter.client.state === 'connected'`, { timeout: 15_000 });
+  assert.deepEqual(await page.eval(chosen), { bravo: true, charlie: 0.3 });
+
+  await bravo.close();
+  await page.waitFor(`!${findUser('Bravo')}`);
+  bravo = await openClient(environment, 'Bravo');
+  await page.waitFor(`!!${findUser('Bravo')}`);
+  assert.deepEqual(await page.eval(chosen), { bravo: true, charlie: 0.3 });
+  for (const client of [page, bravo, charlie]) {
+    assert.deepEqual(client.errors(), []);
+  }
+});
+
+test('voice that the browser holds back after auto connect starts with the first click', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment({ chromeArgs: ['--autoplay-policy=document-user-activation-required'] });
+  t.after(() => environment.close());
+  const { server, bridge } = environment;
+  const page = await environment.browser.newPage();
+  await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    localStorage.setItem('mutter.servers', JSON.stringify([{ host: '127.0.0.1', port: ${server.port}, username: 'Auto', lastUsed: 1 }]));
+    localStorage.setItem('mutter.certificates', JSON.stringify({ [JSON.stringify(['127.0.0.1', ${server.port}])]: '${server.fingerprint}' }));
+  ` });
+  await page.goto(`${bridge.url}/?source=tone#auto`);
+  const status = `document.getElementById('meStatus').textContent`;
+  await page.waitFor(`mutter.client.state === 'connected' && ${status} === 'Click to turn on voice'`);
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.send('Input.dispatchMouseEvent', { type, x: 640, y: 300, button: 'left', clickCount: 1 });
+  }
+  await page.waitFor('mutter.audio.isTransmitting', { label: 'voice started' });
+  assert.equal(await page.eval(status), 'Voice activity');
   assert.deepEqual(page.errors(), []);
 });

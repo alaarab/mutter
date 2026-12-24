@@ -3,10 +3,14 @@ package com.alaarab.mutter.ui
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.core.net.toUri
+import android.graphics.Typeface
 import android.text.Html
+import android.text.style.CharacterStyle
+import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
 import android.text.style.URLSpan
+import android.util.LruCache
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -17,46 +21,69 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.alaarab.mutter.bestEffort
+import java.util.BitSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val INLINE_PARSE_CHARACTERS = 4000
 private const val LONGEST_IMAGE_SIDE = 1280
+private const val DECODED_IMAGE_BYTES = 24 * 1024 * 1024
 
-private fun annotatedMessage(html: String, color: Color): AnnotatedString {
-    val text = Html.fromHtml(withoutImages(html), Html.FROM_HTML_MODE_COMPACT)
+/** Without this, scrolling back to a picture decodes it again and moves the chat as it appears. */
+private val decodedImages =
+    object : LruCache<String, Bitmap>(DECODED_IMAGE_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap) = key.length + value.allocationByteCount
+    }
+
+internal fun annotatedMessage(html: String, color: Color): AnnotatedString {
+    val source =
+        Html.fromHtml(withCodeAndListsKept(withoutImages(html)), Html.FROM_HTML_MODE_COMPACT)
+    val text = source.toString().replace('\u00A0', ' ').trimEnd()
+    val linkStyle =
+        TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline))
     return buildAnnotatedString {
-        append(text.toString().trimEnd())
-        text.getSpans(0, text.length, StyleSpan::class.java).forEach { span ->
-            if (span.style and android.graphics.Typeface.BOLD != 0)
-                addStyle(
-                    SpanStyle(fontWeight = FontWeight.Bold),
-                    text.getSpanStart(span).coerceAtMost(length),
-                    text.getSpanEnd(span).coerceAtMost(length),
-                )
-        }
-        text.getSpans(0, text.length, URLSpan::class.java).forEach { span ->
-            // Android matches schemes by case, and "HTTPS://" opens nothing.
-            val uri = span.url.toUri().normalizeScheme()
-            if (uri.scheme in listOf("https", "http", "mumble")) {
-                addLink(
-                    LinkAnnotation.Url(
-                        uri.toString(),
-                        TextLinkStyles(
-                            style = SpanStyle(color = color, textDecoration = TextDecoration.Underline)
-                        ),
-                    ),
-                    text.getSpanStart(span).coerceAtMost(length),
-                    text.getSpanEnd(span).coerceAtMost(length),
-                )
+        append(text)
+        val linked = BitSet(text.length)
+        source.getSpans(0, source.length, CharacterStyle::class.java).forEach { span ->
+            val start = source.getSpanStart(span).coerceAtMost(text.length)
+            val end = source.getSpanEnd(span).coerceAtMost(text.length)
+            if (span is URLSpan) {
+                linked.set(start, end)
+                // Android matches schemes by case, and "HTTPS://" opens nothing.
+                val uri = span.url.toUri().normalizeScheme()
+                if (uri.scheme in listOf("https", "http", "mumble"))
+                    addLink(LinkAnnotation.Url(uri.toString(), linkStyle), start, end)
+            } else {
+                styleOf(span)?.let { addStyle(it, start, end) }
             }
         }
+        webAddresses(text)
+            .filter { linked.nextSetBit(it.first) !in it }
+            .forEach {
+                addLink(LinkAnnotation.Url(text.substring(it), linkStyle), it.first, it.last + 1)
+            }
     }
 }
+
+private fun styleOf(span: CharacterStyle): SpanStyle? =
+    when (span) {
+        is StyleSpan ->
+            SpanStyle(
+                fontWeight = FontWeight.Bold.takeIf { span.style and Typeface.BOLD != 0 },
+                fontStyle = FontStyle.Italic.takeIf { span.style and Typeface.ITALIC != 0 },
+            )
+        is StrikethroughSpan -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+        is TypefaceSpan ->
+            SpanStyle(fontFamily = FontFamily.Monospace).takeIf { span.family == "monospace" }
+        else -> null
+    }
 
 private fun decodeSharedImage(source: String): Bitmap? =
     runCatching {
@@ -72,12 +99,10 @@ private fun decodeSharedImage(source: String): Bitmap? =
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         }
         .getOrNull()
+        ?.also { decodedImages.put(source, it) }
 
 @Composable
-fun RichMessage(
-    html: String,
-    color: Color = LocalPalette.current.body,
-) {
+fun RichMessage(html: String, color: Color = LocalPalette.current.body) {
     val context = LocalContext.current
     val parsedInline =
         remember(html, color) {
@@ -96,8 +121,9 @@ fun RichMessage(
     images.forEach { src ->
         if (src.startsWith("data:image/") && src.length < 3 * 1024 * 1024) {
             val bitmap by
-                produceState<Bitmap?>(null, src) {
-                    value = withContext(Dispatchers.IO) { decodeSharedImage(src) }
+                produceState<Bitmap?>(decodedImages[src], src) {
+                    value =
+                        decodedImages[src] ?: withContext(Dispatchers.IO) { decodeSharedImage(src) }
                 }
             bitmap?.let {
                 Image(
@@ -109,9 +135,7 @@ fun RichMessage(
         } else if (src.toUri().scheme in listOf("http", "https")) {
             TextButton(
                 onClick = {
-                    bestEffort {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, src.toUri()))
-                    }
+                    bestEffort { context.startActivity(Intent(Intent.ACTION_VIEW, src.toUri())) }
                 }
             ) {
                 Text("Open shared image")

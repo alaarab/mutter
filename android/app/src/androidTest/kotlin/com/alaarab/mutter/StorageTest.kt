@@ -123,6 +123,7 @@ class StorageTest {
         assertEquals(listOf(identity), store.identities.value)
         assertArrayEquals(identityBytes, store.identity(identity.id))
         assertArrayEquals(original, file.readBytes())
+        store.saveServer(server)
         assertTrue(obstruction.delete())
         val reopened = AppStore(context)
         assertEquals(settings, reopened.settings.value)

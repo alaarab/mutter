@@ -64,7 +64,7 @@ final class ScreenShareModel: NSObject {
 
     init(client: MumbleClient) {
         self.client = client
-        self.sender = SignalSender(client: client)
+        self.sender = SignalSender { client.sendPluginData(to: $0, dataId: RTCSignal.dataId, data: $1) }
         super.init()
         pruneTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pruneDepartedSharers() }
@@ -98,8 +98,8 @@ final class ScreenShareModel: NSObject {
                 if isWatching { showNotice("\(title) stopped sharing") }
             }
         case .offer:
-            guard let watch = watch(for: message.id), watch.share.sender == from, let sdp = message.sdp else { return }
-            watch.receiveOffer(sdp)
+            guard let watch = watch(for: message.id), watch.share.sender == from else { return }
+            watch.receiveOffer(message)
         case .ice:
             guard let watch = watch(for: message.id), watch.share.sender == from else {
                 onSharerMessage?(message, from)

@@ -1,0 +1,89 @@
+package com.alaarab.mutter.protocol
+
+import com.alaarab.mutter.data.Channel
+import com.alaarab.mutter.data.LocalChoice
+import com.alaarab.mutter.data.SessionState
+import com.alaarab.mutter.data.User
+import com.alaarab.mutter.data.WhisperTarget
+import org.junit.Assert.*
+import org.junit.Test
+
+class RosterTest {
+    private fun Proto.fields() = Proto.parse(build())
+
+    @Test
+    fun aPartialStateChangesOnlyWhatItCarries() {
+        val user =
+            User(7, name = "Sam", channel = 3, selfMute = true, comment = "a", listening = setOf(1))
+        assertEquals(user, user.updatedBy(Proto().number(1, 7).fields()))
+        val moved = user.updatedBy(Proto().number(5, 4).bool(9, false).number(21, 2).fields())
+        assertEquals(user.copy(channel = 4, selfMute = false, listening = setOf(1, 2)), moved)
+        val channel = Channel(2, parent = 0, name = "Lounge", description = "Hello", maxUsers = 5)
+        assertEquals(channel, channel.updatedBy(Proto().number(1, 2).fields()))
+    }
+
+    @Test
+    fun aHashWithoutTextDropsTheOldTextAndIsReportedMissing() {
+        val userState = Proto().number(1, 7).bytes(16, ByteArray(20)).fields()
+        assertTrue(commentIsMissing(userState))
+        assertEquals("", User(7, comment = "old").updatedBy(userState).comment)
+        val channelState = Proto().number(1, 2).bytes(10, ByteArray(20)).fields()
+        assertTrue(descriptionIsMissing(channelState))
+        assertEquals("", Channel(2, description = "old").updatedBy(channelState).description)
+
+        val answered = Proto().number(1, 7).text(14, "new").fields()
+        assertFalse(commentIsMissing(answered))
+        assertEquals("new", User(7).updatedBy(answered).comment)
+        assertFalse(descriptionIsMissing(Proto().number(1, 2).fields()))
+    }
+
+    @Test
+    fun localMuteAndVolumeFollowTheNameToANewSession() {
+        val choices = mapOf("Muted" to LocalChoice(true, 1f), "Quiet" to LocalChoice(false, 0.4f))
+        // The server restarted: everyone has another number.
+        val fresh =
+            listOf(
+                    User(1, name = "Plain", channel = 5),
+                    User(2, name = "Muted", channel = 6),
+                    User(3, name = "Quiet"),
+                )
+                .associateBy { it.session }
+        val restored = fresh.withChoices(choices)
+        assertEquals(fresh.getValue(1), restored.getValue(1))
+        assertEquals(User(2, name = "Muted", channel = 6, localMute = true), restored[2])
+        assertEquals(User(3, name = "Quiet", volume = 0.4f), restored[3])
+    }
+
+    @Test
+    fun aWhisperOrMessageFollowsTheNameAndNeverTheNumber() {
+        fun session(vararg names: String) =
+            SessionState(
+                me = 1,
+                users = names.withIndex().associate { (i, name) -> i + 1 to User(i + 1, name = name) },
+            )
+        fun receivers(state: SessionState, target: WhisperTarget) =
+            state.registrationOf(target).fields().messages(2).map { it.numbers(1) }
+        val toBravo = WhisperTarget(people = setOf("Bravo"))
+        assertEquals(listOf(listOf(2)), receivers(session("Me", "Bravo", "Charlie"), toBravo))
+        // The server restarted, and Charlie was back before Bravo.
+        assertEquals(listOf(listOf(3)), receivers(session("Me", "Charlie", "Bravo"), toBravo))
+        assertEquals(emptyList<Any>(), receivers(session("Me", "Charlie"), toBravo))
+        assertNull(session("Me", "Charlie").someone("Bravo"))
+        assertNull("You are not someone else", session("Me").someone("Me"))
+    }
+
+    @Test
+    fun aDropoutReturnsYouToTheChannelYouWereIn() {
+        fun session(inChannel: Int, gaming: String = "Gaming") =
+            SessionState(
+                me = 1,
+                users = mapOf(1 to User(1, name = "Me", channel = inChannel)),
+                channels = mapOf(0 to Channel(0, name = "Root"), 1 to Channel(1, name = gaming)),
+            )
+        val lost = session(inChannel = 1).channel
+        assertEquals(1, session(inChannel = 0).returnTo(lost))
+        assertNull("The server put you back already", session(inChannel = 1).returnTo(lost))
+        assertNull("Its number is another channel's", session(0, gaming = "Staff").returnTo(lost))
+        assertNull("The first connection", session(inChannel = 0).returnTo(SessionState().channel))
+    }
+}

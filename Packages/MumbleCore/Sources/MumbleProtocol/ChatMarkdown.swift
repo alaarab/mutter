@@ -12,9 +12,9 @@ public enum ChatMarkdown {
     private static let numbered = #/^\s{0,3}(\d{1,9})[.)]\s+(.*)$/#
     private static let quote = #/^\s{0,3}>\s?(.*)$/#
     private static let heading = #/^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/#
-    private static let link = #/^\[([^\]\n]+)\]\((https?:\/\/[^\s()<>"]+)\)/#
-    private static let bareURL = #/^https?:\/\/[^\s<>"']+/#
-    private static let marks: [(mark: String, tag: String)] = [("**", "b"), ("__", "b"), ("~~", "s"), ("*", "i"), ("_", "i")]
+    private static let marks: [(mark: [Character], tag: String)] = [
+        (["*", "*"], "b"), (["_", "_"], "b"), (["~", "~"], "s"), (["*"], "i"), (["_"], "i"),
+    ]
 
     /// Markdown that renders to no visible text (a lone ```, > or "# ") is
     /// sent as the plain text it was, so it never arrives as an empty bubble.
@@ -125,21 +125,19 @@ public enum ChatMarkdown {
         var html = ""
         var index = 0
         while index < text.count {
-            let rest = String(text[index...])
             let character = text[index]
             if character == "`", let end = firstIndex(of: "`", in: text, from: index + 1), end > index + 1 {
                 html += "<code>\(escape(String(text[(index + 1)..<end])))</code>"
                 index = end + 1
                 continue
             }
-            if character == "[", let match = rest.prefixMatch(of: link) {
-                html += "<a href=\"\(escape(String(match.2)))\">\(inline(String(match.1)))</a>"
-                index += match.0.count
+            if character == "[", let link = link(in: text, at: index) {
+                html += "<a href=\"\(escape(link.url))\">\(inline(link.label))</a>"
+                index = link.end
                 continue
             }
-            if character == "h", boundaryBefore(text, index), let match = rest.prefixMatch(of: bareURL) {
-                var url = String(match.0)
-                while let last = url.last, ".,;:!?)]'\"".contains(last) { url.removeLast() }
+            if character == "h", boundaryBefore(text, index), let address = webAddress(in: text, at: index, endingAt: "<>\"'") {
+                let url = withoutTrailingPunctuation(address)
                 html += "<a href=\"\(escape(url))\">\(escape(url))</a>"
                 index += url.count
                 continue
@@ -155,23 +153,54 @@ public enum ChatMarkdown {
         return html
     }
 
+    private static func link(in text: [Character], at index: Int) -> (label: String, url: String, end: Int)? {
+        guard let close = text[index...].firstIndex(of: "]"), close > index + 1, starts(text, with: ["]", "("], at: close),
+              let url = webAddress(in: text, at: close + 2, endingAt: "()<>\"") else { return nil }
+        let end = close + 2 + url.count
+        guard starts(text, with: [")"], at: end) else { return nil }
+        return (String(text[(index + 1)..<close]), url, end + 1)
+    }
+
+    /// The http(s) address that starts here, up to a space or one of `delimiters`.
+    private static func webAddress(in text: [Character], at index: Int, endingAt delimiters: String) -> String? {
+        for scheme in ["https://", "http://"] where starts(text, with: Array(scheme), at: index) {
+            let address = text[index...].prefix { !$0.isWhitespace && !delimiters.contains($0) }
+            return address.count > scheme.count ? String(address) : nil
+        }
+        return nil
+    }
+
+    /// The punctuation after a link belongs to the sentence, except for a bracket the link opened itself.
+    private static func withoutTrailingPunctuation(_ url: String) -> String {
+        var trimmed = url
+        var unopened = url.filter { $0 == ")" }.count - url.filter { $0 == "(" }.count
+        while let last = trimmed.last {
+            if last == ")", unopened > 0 {
+                unopened -= 1
+            } else if !".,;:!?]".contains(last) {
+                break
+            }
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+
     private static func emphasis(_ text: [Character], _ index: Int) -> (tag: String, inner: String, end: Int)? {
         for (mark, tag) in marks {
-            let markCharacters = Array(mark)
-            guard starts(text, with: markCharacters, at: index) else { continue }
+            guard starts(text, with: mark, at: index) else { continue }
             // Underscores inside words (snake_case) are not emphasis.
-            if mark.first == "_" && !boundaryBefore(text, index) { continue }
-            let open = index + markCharacters.count
-            guard open < text.count, !text[open].isWhitespace, text[open] != markCharacters[0] else { continue }
-            var close = find(markCharacters, in: text, from: open + 1)
+            if mark[0] == "_" && !boundaryBefore(text, index) { continue }
+            let open = index + mark.count
+            guard open < text.count, !text[open].isWhitespace, text[open] != mark[0] else { continue }
+            var close = find(mark, in: text, from: open + 1)
             while let found = close {
-                let after = found + markCharacters.count
-                let closesWord = !text[found - 1].isWhitespace && !(markCharacters.count == 1 && after < text.count && text[after] == markCharacters[0])
-                let underscoreBoundary = mark.first != "_" || after >= text.count || !(text[after].isLetter || text[after].isNumber)
+                let after = found + mark.count
+                let closesWord = !text[found - 1].isWhitespace && !(mark.count == 1 && after < text.count && text[after] == mark[0])
+                let underscoreBoundary = mark[0] != "_" || after >= text.count || !(text[after].isLetter || text[after].isNumber)
                 if closesWord && underscoreBoundary && !text[open..<found].contains("`") {
                     return (tag, String(text[open..<found]), after)
                 }
-                close = find(markCharacters, in: text, from: found + 1)
+                close = find(mark, in: text, from: found + 1)
             }
         }
         return nil
@@ -184,7 +213,7 @@ public enum ChatMarkdown {
     }
 
     private static func starts(_ text: [Character], with mark: [Character], at index: Int) -> Bool {
-        index + mark.count <= text.count && Array(text[index..<(index + mark.count)]) == mark
+        text[min(index, text.count)...].starts(with: mark)
     }
 
     private static func find(_ mark: [Character], in text: [Character], from start: Int) -> Int? {

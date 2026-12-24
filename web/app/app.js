@@ -1,5 +1,5 @@
 import { MumbleClient } from './client.js';
-import { AudioEngine } from './audio.js';
+import { AudioEngine, MICROPHONE_BLOCKED } from './audio.js';
 import { ScreenShare, probeIce } from './share.js';
 import { mountStage } from './stage.js';
 import { mountRoom } from './room.js';
@@ -8,14 +8,14 @@ import { isVisible, setVisible } from './motion.js';
 import { mountAppearance } from './appearance.js';
 import { settings, saveSettings, servers, rememberServer, forgetServer, collapsedFor, certificateFor, rememberCertificate, credentialStorage, sameServer } from './store.js';
 import { confirmCertificate } from './certificate.js';
-import { DEFAULT_IMAGE_LIMIT, sanitize, imageToHtml, plainText, openViewer } from './chat.js';
+import { DEFAULT_IMAGE_LIMIT, sanitize, imageToHtml, messageText, plainText, openViewer } from './chat.js';
 import { DEFAULT_PORT } from '../src/mumble.js';
 import { renderTree, refreshUser, presence, bindTreeKeyboard } from './tree.js';
 import { MessageList, transcriptText, copyText } from './messages.js';
 import { markdownToHtml } from './markdown.js';
 import { renderMembers } from './members.js';
 import { openPopover, closePopover, menuItem, profileCard, channelMenu, serverMenu } from './popovers.js';
-import { $, el, avatar, colorFor, initials } from './ui.js';
+import { $, el, avatar, colorFor, holdToTalk, initials } from './ui.js';
 import { ICON, MARK } from './icons.js';
 
 const DEFAULT_MESSAGE_LIMIT = 5000;
@@ -45,7 +45,7 @@ const ui = {
   scope: null,
   collapsed: null,
   target: null,
-  statsFor: null,
+  profile: null,
   renderQueued: false,
   inSession: false,
   filter: '',
@@ -128,35 +128,31 @@ if (!AudioEngine.supported) {
 const messages = new MessageList($('messages'), {
   client,
   onImage: openViewer,
+  onCopy: (message) => copy(messageText(message.html), 'Message copied'),
   onQuote: (message) => {
     const input = $('chatInput');
     input.value = `> ${plainText(message.html).slice(0, QUOTE_MAX_CHARS)}\n${input.value}`;
     input.focus();
     autoGrowComposer();
   },
-  onAuthor: (anchor, { senderSession, senderName }) => {
-    // Sessions are reused, so the name has to match as well.
-    const user = client.users.get(senderSession);
-    if (user?.name === senderName) {
-      openProfile(anchor, user);
-    } else {
-      toast(`${senderName} is no longer connected`);
-    }
-  },
-  onMessageUser: (session) => {
-    setScope({ sessions: [session] });
-    $('chatInput').focus();
-  },
-  onMuteFor: (session) => {
-    const user = client.users.get(session);
-    if (!user) {
-      return;
-    }
-    audio.setUserLocalMute(session, !user.localMute);
+  onAuthor: (anchor, message) => withSender(message, (user) => openProfile(anchor, user)),
+  onMessageUser: (message) => withSender(message, messageUser),
+  onMuteFor: (message) => withSender(message, (user) => {
+    audio.setUserLocalMute(user.session, !user.localMute);
     toast(user.localMute ? `${user.name} muted for you` : `${user.name} unmuted`);
     scheduleRender();
-  },
+  }),
 });
+
+function withSender({ senderSession, senderName }, action) {
+  // Sessions are reused, so the name has to match as well.
+  const user = client.users.get(senderSession);
+  if (user?.name === senderName) {
+    action(user);
+  } else {
+    toast(`${senderName} is no longer connected`);
+  }
+}
 
 function applyLayout() {
   const desktop = wide.matches;
@@ -210,14 +206,16 @@ function showTab(name) {
   if (name === 'voice') {
     room.render();
   }
+  // The "New messages" line is there to be read, so it goes when the chat is left again.
+  if (name !== 'chat') messages.clearUnread();
   if (chatVisible()) {
     clearUnread();
-    messages.clearUnread();
     $('messages').scrollTop = $('messages').scrollHeight;
   }
   renderChannelHead();
   if (name === 'server') {
     renderServerPane();
+    serverLog.scrollTop = serverLog.scrollHeight;
   }
 }
 
@@ -228,12 +226,20 @@ function toggleTab(name) {
 wide.addEventListener('change', applyLayout);
 $('backBtn').onclick = () => showTab('channels');
 $('serverBtn').onclick = () => toggleTab('server');
-$('copyChatBtn').onclick = async () => {
+async function copy(text, done) {
+  if (await copyText(text)) {
+    toast(done);
+  } else {
+    toast('Could not copy', 'warn');
+  }
+}
+
+$('copyChatBtn').onclick = () => {
   const text = transcriptText(client.messages);
-  if (!text) {
+  if (text) {
+    copy(text, 'Conversation copied');
+  } else {
     toast('Nothing to copy yet');
-  } else if (await copyText(text)) {
-    toast('Conversation copied');
   }
 };
 $('voiceBtn').onclick = () => toggleTab('voice');
@@ -329,6 +335,7 @@ function readForm() {
 
 function showConnect(open) {
   $('connect').hidden = !open;
+  $('app').inert = open;
   $('connectClose').hidden = !ui.inSession;
   if (open) {
     $('host').focus();
@@ -356,7 +363,7 @@ async function connect(target) {
   }
   showError(null);
   ui.target = target;
-  ui.collapsed = collapsedFor(target.host);
+  ui.collapsed = collapsedFor(target.host, target.port);
   rememberServer(target);
   renderSavedServers();
   renderRail();
@@ -384,7 +391,12 @@ $('railAdd').onclick = () => {
   fillForm({ host: '', port: DEFAULT_PORT, username: servers[0]?.username ?? '' });
   showConnect(true);
 };
-$('connectClose').onclick = () => showConnect(false);
+function cancelAddServer() {
+  showConnect(false);
+  $('railAdd').focus({ preventScroll: true });
+}
+
+$('connectClose').onclick = cancelAddServer;
 $('connectForm').addEventListener('submit', (event) => {
   event.preventDefault();
   connect(readForm());
@@ -407,8 +419,8 @@ function renderConnectionState() {
   const waiting = !connected && state !== 'disconnected';
   const dotClass = connected ? 'on' : waiting ? 'wait' : '';
   $('dot').className = `dot ${dotClass}`;
-  $('connectBtn').disabled = state !== 'disconnected';
-  $('connectBtn').textContent = state === 'disconnected' ? 'Connect' : CONNECT_BUTTON_TEXT[state];
+  $('connectBtn').disabled = waiting;
+  $('connectBtn').textContent = CONNECT_BUTTON_TEXT[state] ?? 'Connect';
   const voiceState = document.querySelector('.vp-state');
   voiceState.className = `vp-state${connected ? '' : waiting ? ' wait' : ' off'}`;
   voiceState.querySelector('.dot').className = `dot${dotClass ? ` ${dotClass}` : ''}`;
@@ -418,6 +430,7 @@ function renderConnectionState() {
 function enterSession() {
   if (!ui.inSession) {
     ui.inSession = true;
+    ui.scope = null;
     showConnect(false);
     messages.reset();
     for (const message of client.messages) {
@@ -426,7 +439,6 @@ function enterSession() {
     showTab('chat');
   }
   $('overlay').hidden = true;
-  ui.scope = null;
   audio.resync();
   scheduleRender();
 }
@@ -460,11 +472,13 @@ client.addEventListener('state', () => {
   renderPanels();
 });
 client.addEventListener('error', (event) => showError(event.detail));
+window.addEventListener('online', () => client.networkReturned());
 client.addEventListener('stats', () => {
   const ms = client.stats.tcpPingMs;
   $('pingPill').hidden = false;
   $('pingPill').textContent = `${ms} ms`;
   $('pingPill').classList.toggle('slow', ms > 150);
+  renderServerPane();
 });
 
 function scheduleRender() {
@@ -490,6 +504,7 @@ function renderAll() {
   if (document.body.dataset.tab === 'voice') {
     room.render();
   }
+  closeProfileOfTheGone();
   $('subtitle').textContent = `${client.users.size} online · in #${client.myChannel?.name ?? '—'}`;
 }
 
@@ -511,6 +526,11 @@ const isCurrentChannel = (channel) => channel.channelId === client.myChannel?.ch
 function messageChannel(scope) {
   setScope(scope);
   showTab('chat');
+}
+
+function messageUser(user) {
+  messageChannel({ sessions: [user.session], name: user.name });
+  $('chatInput').focus();
 }
 
 function treeContext() {
@@ -576,17 +596,25 @@ function openProfile(anchor, user) {
     audio,
     share,
     presence: (someone) => presence(someone, treeContext()),
-    statsFor: (session, node) => {
-      ui.statsFor = { session, el: node };
-      client.requestStats(session);
+    showStats: (node) => {
+      ui.profile = { session: user.session, name: user.name, stats: node };
+      client.requestStats(user.session);
     },
-    onMessage: (someone) => {
-      messageChannel({ sessions: [someone.session] });
-      $('chatInput').focus();
-    },
+    onMessage: messageUser,
     onWatch: watchUser,
     rerender: scheduleRender,
   });
+}
+
+// Their number goes to someone else, whose volume the card would then change.
+function closeProfileOfTheGone() {
+  const { profile } = ui;
+  if (profile && client.users.get(profile.session)?.name !== profile.name) {
+    ui.profile = null;
+    if (profile.stats.isConnected) {
+      closePopover();
+    }
+  }
 }
 
 function formatDuration(seconds) {
@@ -601,7 +629,7 @@ function formatDuration(seconds) {
 
 client.addEventListener('user-stats', (event) => {
   const stats = event.detail;
-  if (ui.statsFor?.session !== stats.session) {
+  if (ui.profile?.session !== stats.session) {
     return;
   }
   const parts = [];
@@ -617,7 +645,7 @@ client.addEventListener('user-stats', (event) => {
   if (stats.tcpPackets !== undefined && !stats.udpPackets) {
     parts.push('TCP only');
   }
-  ui.statsFor.el.textContent = parts.join(' · ') || 'No stats';
+  ui.profile.stats.textContent = parts.join(' · ') || 'No stats';
 });
 
 client.addEventListener('talking', (event) => {
@@ -632,17 +660,24 @@ client.addEventListener('talking', (event) => {
   }
 });
 
+// Electron has no window.prompt, so the desktop app needs a dialog of our own.
 function newChannel(parent = client.myChannel?.channelId ?? 0) {
-  const name = prompt('Channel name');
-  if (name?.trim()) {
-    client.createChannel(parent, name.trim(), true);
-  }
+  $('channelName').value = '';
+  $('channelForm').onsubmit = () => {
+    const name = $('channelName').value.trim();
+    if (name) {
+      client.createChannel(parent, name, true);
+    }
+  };
+  $('channelDialog').showModal();
 }
+
+$('channelCancelBtn').onclick = () => $('channelDialog').close();
 
 $('newChannelBtn').onclick = () => newChannel();
 $('serverHead').onclick = () => {
   if (ui.inSession) {
-    serverMenu($('serverHead'), { showTab, newChannel, leave, toast, address: () => serverLabel(ui.target) });
+    serverMenu($('serverHead'), { showTab, newChannel, leave, copy, address: () => serverLabel(ui.target) });
   }
 };
 
@@ -738,13 +773,7 @@ function renderScope() {
   let title = client.channels.get(scope.channelId)?.name ?? 'Chat';
   let kind = '';
   if (scope.sessions) {
-    const user = client.users.get(scope.sessions[0]);
-    if (!user) {
-      ui.scope = null;
-      renderScope();
-      return;
-    }
-    title = user.name;
+    title = scope.name;
     kind = 'dm';
   } else if (scope.treeId !== undefined) {
     title = `${client.channels.get(scope.treeId)?.name ?? 'Chat'} +`;
@@ -753,7 +782,7 @@ function renderScope() {
   $('scopeName').textContent = title;
   pill.className = `scope ${kind}`;
   pill.hidden = !kind && scope.channelId === client.myChannel?.channelId;
-  $('chatInput').placeholder = kind === 'dm' ? `Message ${title}` : `Message #${title}`;
+  $('chatInput').placeholder = client.unreachable(scope) ?? (kind === 'dm' ? `Message ${title}` : `Message #${title}`);
 }
 
 $('scopePill').onclick = () =>
@@ -770,8 +799,7 @@ $('scopePill').onclick = () =>
       })
     );
     if (scope.sessions) {
-      const name = client.users.get(scope.sessions[0])?.name ?? '';
-      actions.append(menuItem('close', `Stop messaging ${name}`, () => setScope(null)));
+      actions.append(menuItem('close', `Stop messaging ${scope.name}`, () => setScope(null)));
     }
     popover.append(actions, el('p', { className: 'hint', textContent: 'To message one person, click their name.' }));
   });
@@ -782,7 +810,7 @@ client.addEventListener('text', (event) => {
   }
   const message = event.detail;
   if (!message.own && !message.scope?.system && !chatVisible()) {
-    messages.markUnreadFromHere();
+    if (!ui.unread) messages.markUnreadFromHere();
     ui.unread++;
     $('backBadge').hidden = false;
     $('backBadge').textContent = ui.unread > 99 ? '99+' : String(ui.unread);
@@ -814,9 +842,11 @@ function sendComposer() {
 }
 
 async function sendImage(file) {
+  // Preparing the image takes a moment, and it belongs to whoever was chosen when it began.
+  const scope = sendScope();
   try {
     const html = await imageToHtml(file, client.serverInfo.imageMessageLength || DEFAULT_IMAGE_LIMIT);
-    client.sendText(html, sendScope());
+    client.sendText(html, scope);
   } catch (error) {
     toast(error.message, 'warn');
   }
@@ -850,12 +880,26 @@ $('imageInput').onchange = () => {
   }
   $('imageInput').value = '';
 };
-$('messages').addEventListener('dragover', (event) => event.preventDefault());
-$('messages').addEventListener('drop', (event) => {
+// Without these the browser opens a file dropped beside the chat, away from Mutter.
+const carriesFiles = (event) => event.dataTransfer.types.includes('Files');
+window.addEventListener('dragover', (event) => {
+  if (carriesFiles(event)) {
+    event.preventDefault();
+  }
+});
+window.addEventListener('drop', (event) => {
+  if (!carriesFiles(event)) {
+    return;
+  }
   event.preventDefault();
+  if (!event.target.closest('#paneChat')) {
+    return;
+  }
   const file = firstImageFile(event.dataTransfer.files);
   if (file) {
     sendImage(file);
+  } else {
+    toast('Only images can be sent', 'warn');
   }
 });
 $('viewer').onclick = () => {
@@ -900,43 +944,63 @@ function logText() {
   return client.log.map((entry) => `${entry.date.toISOString()} [${entry.tag}] ${entry.message}`).join('\n');
 }
 
-async function copyLog() {
-  if (await copyText(logText())) {
-    toast('Log copied');
-  } else {
-    toast('Could not copy', 'warn');
+const copyLog = () => copy(logText(), 'Log copied');
+
+const isAtEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+
+// Writing the same text again would still undo a selection made to copy it.
+function setText(node, text) {
+  if (node.textContent !== text) {
+    node.textContent = text;
   }
 }
+
+// Follows the newest line, unless someone has scrolled up to read.
+function showLog(box, text) {
+  const follow = isAtEnd(box);
+  setText(box, text || 'Nothing yet.');
+  if (follow) {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+let shownWelcome = null;
+const serverWelcome = el('div', { className: 'card' });
+const serverFactList = el('dl', { className: 'kv' });
+const serverFactValues = new Map();
+const serverLog = el('pre', { className: 'diag' });
+const serverLogCopy = el('button', { type: 'button', className: 'ghost', textContent: 'Copy log', onclick: copyLog });
+$('serverPane').append(
+  serverWelcome,
+  card('Connection', serverFactList),
+  card('Log', serverLog, el('div', { className: 'row', style: 'margin-top:8px' }, serverLogCopy))
+);
 
 function renderServerPane() {
   if (document.body.dataset.tab !== 'server') {
     return;
   }
-  const pane = $('serverPane');
-  pane.replaceChildren();
-
-  const welcome = card(ui.target ? serverLabel(ui.target) : '');
-  if (client.serverInfo.welcomeText) {
+  const title = ui.target ? serverLabel(ui.target) : '';
+  const { welcomeText = '' } = client.serverInfo;
+  // Kept while it stays the same, since an image in it may have been loaded.
+  if (shownWelcome?.title !== title || shownWelcome.welcomeText !== welcomeText) {
+    shownWelcome = { title, welcomeText };
     const text = el('div', { className: 'welcome' });
-    text.append(sanitize(client.serverInfo.welcomeText));
-    welcome.append(text);
+    text.append(sanitize(welcomeText));
+    serverWelcome.replaceChildren(el('h3', { textContent: title }), ...(welcomeText ? [text] : []));
   }
-  pane.append(welcome);
-
-  const facts = el('dl', { className: 'kv' });
   for (const [key, value] of serverFacts()) {
-    facts.append(el('dt', { textContent: key }), el('dd', { textContent: value }));
+    if (!serverFactValues.has(key)) {
+      serverFactValues.set(key, el('dd'));
+      serverFactList.append(el('dt', { textContent: key }), serverFactValues.get(key));
+    }
+    setText(serverFactValues.get(key), value);
   }
-  pane.append(card('Connection', facts));
-
   const recent = client.log
     .slice(-LOG_TAIL)
     .map((entry) => `${entry.date.toLocaleTimeString([], { hour12: false })} [${entry.tag}] ${entry.message}`)
     .join('\n');
-  const log = el('pre', { className: 'diag', textContent: recent || 'Nothing yet.' });
-  const copy = el('button', { type: 'button', className: 'ghost', textContent: 'Copy log', onclick: copyLog });
-  pane.append(card('Log', log, el('div', { className: 'row', style: 'margin-top:8px' }, copy)));
-  log.scrollTop = log.scrollHeight;
+  showLog(serverLog, recent);
 }
 
 client.addEventListener('log', () => {
@@ -978,6 +1042,14 @@ function renderMePanel() {
   }
 }
 
+function microphoneStatus() {
+  if (!audio.captureError) {
+    return '';
+  }
+  const advice = audio.captureError === MICROPHONE_BLOCKED ? ' Check the site permissions in the address bar.' : '';
+  return `${audio.captureError}.${advice}`;
+}
+
 function renderPanels() {
   $('meChannel').textContent = client.myChannel?.name ?? '—';
   renderMePanel();
@@ -1000,7 +1072,7 @@ function renderPanels() {
   $('pttBtn').classList.toggle('active', audio.pttPressed);
   $('meter').hidden = settings.transmitMode === 'ptt';
   $('meter').classList.toggle('muted', audio.muted);
-  $('micStatus').textContent = audio.captureError ? `${audio.captureError}. Check the site permissions in the address bar.` : '';
+  $('micStatus').textContent = microphoneStatus();
   $('shareBtn').classList.toggle('active', !!share.sharing);
   $('shareBtn').innerHTML = `${ICON[share.sharing ? 'screenOff' : 'screen']}<span>${share.sharing ? 'Stop sharing' : 'Share screen'}</span>`;
   const screenLive = !!(share.watches.size || share.available.size || share.sharing);
@@ -1073,13 +1145,7 @@ $('deafBtn').onclick = () => audio.setDeafened(!audio.deafened);
 $('vsLeave').onclick = leave;
 $('vsGo').onclick = () => showTab('voice');
 $('vpGo').onclick = () => showTab('voice');
-$('pttBtn').addEventListener('pointerdown', (event) => {
-  event.preventDefault();
-  audio.setPTT(true);
-});
-for (const eventName of ['pointerup', 'pointercancel', 'pointerleave']) {
-  $('pttBtn').addEventListener(eventName, () => audio.setPTT(false));
-}
+holdToTalk($('pttBtn'), audio);
 
 const TYPING_PATTERN = /^(Key|Digit|Numpad|Space|Backquote|Minus|Equal|Bracket|Semicolon|Quote|Comma|Period|Slash|Backslash|Enter|Backspace)/;
 
@@ -1135,6 +1201,8 @@ window.addEventListener('keydown', (event) => {
     $('viewer').hidden = true;
     if (!$('settings').hidden) {
       toggleSettings(false);
+    } else if (ui.inSession && !$('connect').hidden) {
+      cancelAddServer();
     }
     return;
   }
@@ -1399,6 +1467,7 @@ $('iceTest').onclick = async () => {
   output.textContent = 'Gathering…';
   $('iceTest').disabled = true;
   const result = await probeIce(settings);
+  $('iceTest').disabled = false;
   const has = (type) => type in result.types;
   const relayLine = has('relay') ? 'yes' : result.turn ? 'no — the relay did not answer' : 'not configured';
   const lines = [
@@ -1413,7 +1482,6 @@ $('iceTest').onclick = async () => {
   lines.push('', iceVerdict(result));
   output.textContent = lines.join('\n');
   client.diag('share', `connection test — ${Object.keys(result.types).join(', ') || 'nothing gathered'}`);
-  $('iceTest').disabled = false;
 };
 
 function renderDiagnostics() {
@@ -1421,8 +1489,7 @@ function renderDiagnostics() {
   if (log.hidden) {
     return;
   }
-  log.textContent = logText() || 'Nothing yet.';
-  log.scrollTop = log.scrollHeight;
+  showLog(log, logText());
 }
 
 $('diagBtn').onclick = () => {
@@ -1430,6 +1497,7 @@ $('diagBtn').onclick = () => {
   log.hidden = !log.hidden;
   $('diagBtn').textContent = log.hidden ? 'Show log' : 'Hide log';
   renderDiagnostics();
+  log.scrollTop = log.scrollHeight;
 };
 $('diagCopy').onclick = copyLog;
 
