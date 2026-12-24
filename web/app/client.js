@@ -687,6 +687,8 @@ export class MumbleClient extends EventTarget {
     this.#usernameInUseRetries = 0;
     this.#usernameOverride = null;
     this.serverInfo.welcomeText = message.welcomeText;
+    this.serverInfo.maxBandwidth = message.maxBandwidth;
+    this.#emit('server');
     this.#setState('connected');
     this.#startTimers();
     if (message.welcomeText) {

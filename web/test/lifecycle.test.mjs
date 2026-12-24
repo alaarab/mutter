@@ -275,6 +275,7 @@ test('an empty terminator packet still ends the speaker’s stream', { timeout: 
     };
     const client = Object.assign(new EventTarget(), {
       users: new Map([[2, { session: 2, name: 'Talker' }]]),
+      serverInfo: {},
       isConnected: false,
       diag() {},
       setSelfMute() {},

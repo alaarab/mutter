@@ -1,4 +1,4 @@
-import { missingPackets, SAMPLES_PER_SEQUENCE_UNIT } from '../src/voice.js';
+import { bitrateWithin, missingPackets, SAMPLES_PER_SEQUENCE_UNIT } from '../src/voice.js';
 
 const SAMPLE_RATE = 48_000;
 const FRAME_MS = 20;
@@ -118,6 +118,7 @@ export class AudioEngine extends EventTarget {
     this.muted = settings.selfMute === true || this.deafened;
     client.addEventListener('voice', (event) => this.#onVoice(event.detail));
     client.addEventListener('users', () => this.#pruneDecoders());
+    client.addEventListener('server', () => this.#reconfigureEncoder());
   }
 
   static get supported() {
@@ -277,6 +278,10 @@ export class AudioEngine extends EventTarget {
 
   setBitrate(bitsPerSecond) {
     this.settings.bitrate = bitsPerSecond;
+    this.#reconfigureEncoder();
+  }
+
+  #reconfigureEncoder() {
     if (this.#encoder?.state === 'configured') {
       this.#encoder.configure(this.#encoderConfig());
     }
@@ -437,7 +442,7 @@ export class AudioEngine extends EventTarget {
       codec: 'opus',
       sampleRate: SAMPLE_RATE,
       numberOfChannels: 1,
-      bitrate: this.settings.bitrate,
+      bitrate: bitrateWithin(this.client.serverInfo.maxBandwidth, this.settings.bitrate, 1000 / FRAME_MS),
       opus: {
         frameDuration: FRAME_MS * 1000,
         application: 'voip',

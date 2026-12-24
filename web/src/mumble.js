@@ -189,6 +189,7 @@ const FIELDS = {
     3: repeated(uint('channelDescriptions')),
   },
   [MessageType.serverConfig]: {
+    1: uint('maxBandwidth'),
     2: string('welcomeText'),
     3: bool('allowHtml'),
     4: uint('messageLength'),

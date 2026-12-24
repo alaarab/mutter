@@ -78,7 +78,7 @@ class FakeMumbleServer extends EventEmitter {
     this.connections = new Set();
     this.channels = new Map(DEFAULT_CHANNELS.map((channel) => [channel.channelId, { ...channel }]));
     this.nextChannel = 5;
-    this.config = { allowHtml: true, messageLength: 5000, imageMessageLength: 131072, maxUsers: 100 };
+    this.config = { allowHtml: true, messageLength: 5000, imageMessageLength: 131072, maxUsers: 100, maxBandwidth: MAX_BANDWIDTH };
     this.holdSync = false;
     this.blobRequests = [];
   }
@@ -316,7 +316,7 @@ class FakeMumbleServer extends EventEmitter {
       user,
       frame(
         MessageType.serverSync,
-        new Writer().uint(1, user.session).uint(2, MAX_BANDWIDTH).string(3, WELCOME_HTML).uint(4, ALL_PERMISSIONS).finish()
+        new Writer().uint(1, user.session).uint(2, this.config.maxBandwidth).string(3, WELCOME_HTML).uint(4, ALL_PERMISSIONS).finish()
       )
     );
     const { allowHtml, messageLength, imageMessageLength, maxUsers } = this.config;
