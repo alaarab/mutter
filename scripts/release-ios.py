@@ -78,7 +78,7 @@ def remove_opus_stub(archive):
 def main():
     parser = argparse.ArgumentParser(description="Archive Mutter for iOS and export it or upload it to TestFlight.")
     parser.add_argument("--build-number", required=True, type=int, help="Higher than every build already uploaded")
-    parser.add_argument("--team", help="Apple team ID; defaults to DEVELOPMENT_TEAM in Local.xcconfig")
+    parser.add_argument("--team", help="Apple team ID; defaults to team in ~/.config/ios-release.json, then DEVELOPMENT_TEAM in Local.xcconfig")
     parser.add_argument("--output", type=Path, default=DEFAULT_ARCHIVES)
     parser.add_argument("--upload", action="store_true", help="Upload to App Store Connect for TestFlight")
     parser.add_argument("--deploy-config", type=Path, default=ROOT / "Local.deploy.json", help="Signing keychain settings; defaults to Local.deploy.json")
