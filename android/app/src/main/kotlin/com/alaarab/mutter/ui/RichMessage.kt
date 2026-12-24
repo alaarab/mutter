@@ -40,11 +40,12 @@ private fun annotatedMessage(html: String, color: Color): AnnotatedString {
                 )
         }
         text.getSpans(0, text.length, URLSpan::class.java).forEach { span ->
-            val uri = span.url.toUri()
+            // Android matches schemes by case, and "HTTPS://" opens nothing.
+            val uri = span.url.toUri().normalizeScheme()
             if (uri.scheme in listOf("https", "http", "mumble")) {
                 addLink(
                     LinkAnnotation.Url(
-                        span.url,
+                        uri.toString(),
                         TextLinkStyles(
                             style = SpanStyle(color = color, textDecoration = TextDecoration.Underline)
                         ),
