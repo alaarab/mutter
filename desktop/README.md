@@ -108,12 +108,14 @@ BrowserWindow ──http/ws──▶ bridge (in the main process) ──TLS + UD
   their addresses can't connect on a LAN that blocks multicast DNS; phones never hide theirs,
   which is why a phone could watch when a second computer couldn't. The addresses only go to
   the people you share with or watch, through the Mumble server's plugin messages.
-- The renderer runs sandboxed with context isolation. Its preload exposes only credential
-  reads and writes; the main process checks the requesting window, frame, and URL. The picker
-  has a separate preload exposing its selection controls. The picker loads the shared
-  web assets and receives the main window’s selected theme and appearance before it is shown. The main process talks to
-  the page only through `executeJavaScript` against `window.mutter`, to read the push-to-talk
-  binding and to press or release it.
+- The renderer runs sandboxed with context isolation. Its preload exposes credential reads and
+  writes, the Screen Recording permission error on macOS, and a flag on Windows that keeps
+  Mutter's own audio out of a share; the main process checks the requesting window, frame, and
+  URL. The picker has a separate preload exposing its selection controls. The picker loads the
+  shared web assets and receives the main window’s selected theme and appearance before it is
+  shown. The main process talks to the page only through `executeJavaScript`: to read the
+  push-to-talk binding and press or release it, to read the theme for the picker, and on Windows
+  to check for an audio output before sharing system audio.
 
 ## Push to talk from any window
 

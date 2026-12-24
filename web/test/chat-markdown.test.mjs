@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startEnvironment, openClient } from './harness.mjs';
+import { startEnvironment, openClient, sendFromComposer } from './harness.mjs';
 
 const PYTHON = [
   'import sys',
@@ -12,14 +12,6 @@ const PYTHON = [
   ...Array.from({ length: 14 }, (_, line) => `    greet(${line})`),
 ].join('\n');
 const MARKDOWN = 'Plan for **tonight**:\n- bring `snacks`\n- _maybe_ games\n```\nnpm run raid\n  --loud\n```';
-
-async function sendFromComposer(page, text) {
-  await page.eval(`(() => {
-    const input = document.getElementById('chatInput');
-    input.value = ${JSON.stringify(text)};
-    document.getElementById('sendBtn').click();
-  })()`);
-}
 
 test('Markdown is sent as HTML, shown formatted, copied as text, and own messages show delivery', { timeout: 90_000 }, async (t) => {
   const environment = await startEnvironment();

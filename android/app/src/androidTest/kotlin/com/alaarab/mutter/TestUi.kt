@@ -25,6 +25,22 @@ fun grantLocalNetworkPermission() {
     }
 }
 
+fun grantCallPermissions() {
+    grantLocalNetworkPermission()
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    automation.grantRuntimePermission("com.alaarab.mutter", "android.permission.RECORD_AUDIO")
+    if (android.os.Build.VERSION.SDK_INT >= 33)
+        automation.grantRuntimePermission(
+            "com.alaarab.mutter",
+            "android.permission.POST_NOTIFICATIONS",
+        )
+    if (android.os.Build.VERSION.SDK_INT >= 31)
+        automation.grantRuntimePermission(
+            "com.alaarab.mutter",
+            "android.permission.BLUETOOTH_CONNECT",
+        )
+}
+
 fun MutterApplication.forgetTestServers(host: String) {
     store.servers.value
         .filter { it.host == host && it.port in 64740..64746 }

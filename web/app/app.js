@@ -75,7 +75,6 @@ function mountIcons() {
     shareBtn: 'screen',
     muteBtn: 'mic',
     deafBtn: 'headphones',
-    settingsBtn: 'settings',
     settingsClose: 'close',
     connectClose: 'close',
     vsLeave: 'leave',
@@ -657,7 +656,6 @@ function renderChannelHead() {
   } else if (tab === 'screen' && phoneViewer) {
     setChannelHead(`${phoneViewer.name}’s screen`, '', phoneViewer.status);
   } else if (tab === 'screen') {
-    let who = '';
     const available = [...share.available.keys()].filter((sender) => !share.watches.has(sender)).length;
     const parts = [];
     const watches = [...share.watches.values()];
@@ -688,8 +686,7 @@ function renderChannelHead() {
     if (share.sharing) {
       parts.push('You’re sharing');
     }
-    who = parts.join(' · ');
-    setChannelHead('Screen', who, compactParts.join(' · '));
+    setChannelHead('Screen', parts.join(' · '), compactParts.join(' · '));
   } else {
     const channel = client.myChannel;
     setChannelHead(
@@ -895,10 +892,9 @@ function logText() {
 }
 
 async function copyLog() {
-  try {
-    await navigator.clipboard.writeText(logText());
+  if (await copyText(logText())) {
     toast('Log copied');
-  } catch {
+  } else {
     toast('Could not copy', 'warn');
   }
 }
@@ -1219,7 +1215,6 @@ function toggleSettings(open = !isVisible($('settings'))) {
   }
 }
 
-$('settingsBtn').onclick = () => toggleSettings();
 $('railSettings').onclick = () => toggleSettings();
 $('settingsClose').onclick = () => toggleSettings(false);
 

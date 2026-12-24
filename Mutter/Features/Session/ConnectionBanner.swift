@@ -13,7 +13,7 @@ enum ConnectionBannerState: Equatable {
             return .hidden
         case .reconnecting(let attempt):
             return .reconnecting(attempt: attempt)
-        case .resolving, .connecting, .authenticating, .synchronizing:
+        case .connecting, .authenticating:
             return .reconnecting(attempt: 0)
         case .disconnected:
             return .lost(reason: lastError?.errorDescription ?? "The connection was lost.")

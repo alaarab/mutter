@@ -1,7 +1,7 @@
 const EXTERNAL_PROTOCOLS = new Set(['https:', 'http:', 'mailto:']);
 const APP_PATHS = new Set(['/', '/app/index.html']);
 const APP_PERMISSIONS = new Set(['media', 'display-capture', 'notifications', 'fullscreen', 'clipboard-sanitized-write', 'speaker-selection']);
-export const CHROMIUM_FEATURES_TO_DISABLE = ['WebRtcHideLocalIpsWithMdns'];
+const CHROMIUM_FEATURES_TO_DISABLE = ['WebRtcHideLocalIpsWithMdns'];
 
 export function isExternalURL(value) {
   try {
@@ -32,9 +32,8 @@ export function screenRecordingPermissionError(status) {
     : null;
 }
 
-export function disableChromiumFeatures(commandLine, features = CHROMIUM_FEATURES_TO_DISABLE) {
+export function disableChromiumFeatures(commandLine) {
   const alreadyDisabled = (commandLine.getSwitchValue('disable-features') ?? '').split(',').filter(Boolean);
-  const combined = [...new Set([...alreadyDisabled, ...features])];
+  const combined = [...new Set([...alreadyDisabled, ...CHROMIUM_FEATURES_TO_DISABLE])];
   commandLine.appendSwitch('disable-features', combined.join(','));
-  return combined;
 }

@@ -265,7 +265,7 @@ function describeSource(source) {
 }
 
 async function pickSource(sources) {
-  const selected = await mainWindow?.webContents.executeJavaScript(`({
+  const selected = await mainWindow.webContents.executeJavaScript(`({
     theme: document.documentElement.dataset.theme,
     appearance: document.documentElement.dataset.appearance
   })`);
@@ -275,8 +275,8 @@ async function pickSource(sources) {
   return new Promise((resolve) => {
     const picker = new BrowserWindow({
       ...PICKER_WINDOW,
-      parent: mainWindow ?? undefined,
-      modal: !!mainWindow,
+      parent: mainWindow,
+      modal: true,
       show: false,
       resizable: false,
       title: 'Share your screen',

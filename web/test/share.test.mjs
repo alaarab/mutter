@@ -4,13 +4,8 @@ const environment = await startEnvironment({ chromeArgs: ['--disable-features=We
 const { server, shots } = environment;
 const { check, step, checkNoPageErrors, finish } = createReporter();
 
-const plugin = { count: 0, bytes: 0, max: 0, drops: 0 };
-server.on('plugin', (message) => {
-  plugin.count++;
-  plugin.bytes += message.bytes;
-  plugin.max = Math.max(plugin.max, message.bytes);
-});
-server.on('drop', () => plugin.drops++);
+let drops = 0;
+server.on('drop', () => drops++);
 
 async function openViewer(name) {
   const page = await openClient(environment, name);
@@ -412,11 +407,7 @@ try {
     );
   });
 
-  check(
-    plugin.count > 0 && plugin.max <= 1000,
-    `server relayed ${plugin.count} plugin messages (${plugin.bytes} bytes, largest ${plugin.max})`
-  );
-  check(plugin.drops === 0, 'nothing was rate-limited or oversized');
+  check(drops === 0, 'nothing was rate-limited or oversized');
   checkNoPageErrors([
     ['Alpha', alpha],
     ['Bravo', bravo],

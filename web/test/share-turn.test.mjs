@@ -10,16 +10,13 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { launch, startBridge } from './browser.mjs';
 import { startFakeServer } from './fake-server.mjs';
-import { openClient, sleep } from './harness.mjs';
+import { CANVAS_SHARE, openClient, sleep, unusedPort } from './harness.mjs';
 
 const turnserver = process.env.TURN_SERVER || process.env.PATH.split(path.delimiter)
   .map(directory => path.join(directory, 'turnserver')).find(file => fs.existsSync(file));
 
 async function startRelay(t) {
-  const reservation = net.createServer().listen(0, '127.0.0.1');
-  await once(reservation, 'listening');
-  const port = reservation.address().port;
-  await new Promise(resolve => reservation.close(resolve));
+  const port = await unusedPort();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mutter-turn-'));
   const credential = crypto.randomBytes(16).toString('hex');
   const relay = spawn(turnserver, ['-n', '--listening-ip=127.0.0.1', '--relay-ip=127.0.0.1',
@@ -91,30 +88,19 @@ test('independent clients receive video through TURN when relay candidates arriv
     const browser = await launch({ fakeMedia: false });
     t.after(() => browser.close());
     // Force relay selection so a successful host connection cannot mask a bug.
-    const originalNewPage = browser.newPage.bind(browser);
-    browser.newPage = async url => {
-      const page = await originalNewPage();
-      await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    pages.push(await openClient({ server, bridge, browser }, name, {
+      initScript: `
         const Peer = RTCPeerConnection;
         globalThis.RTCPeerConnection = class extends Peer {
           constructor(config) { super({ ...config, iceTransportPolicy: 'relay' }); }
         };
-      ` });
-      await page.goto(url);
-      return page;
-    };
-    pages.push(await openClient({ server, bridge, browser }, name, {
+      `,
       beforeConnect: page => page.eval(`mutter.settings.stun = ''; mutter.settings.turn = ${JSON.stringify(turn)}`),
     }));
   }
   const [sharer, viewer] = pages;
   await sharer.waitFor('mutter.client.users.size === 2');
-  await sharer.eval(`(() => {
-    const canvas = document.createElement('canvas'); canvas.width = 640; canvas.height = 360;
-    const context = canvas.getContext('2d'); let frame = 0;
-    setInterval(() => { context.fillStyle = 'hsl(' + frame++ + ' 80% 50%)'; context.fillRect(0, 0, 640, 360); }, 33);
-    return mutter.share.start({ stream: canvas.captureStream(30) });
-  })()`);
+  await sharer.eval(CANVAS_SHARE);
   await viewer.waitFor('mutter.share.available.size === 1');
   await viewer.click('.offer .watch');
   await viewer.waitFor('!!mutter.share.watching?.pc.remoteDescription', { timeout: 15_000 });

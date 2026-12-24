@@ -85,7 +85,6 @@ public struct User: Identifiable, Hashable, Sendable {
     public var talkingContext: AudioContext = .normal
     public var isLocallyMuted = false
     public var localVolume: Float = 1.0
-    public var lastTalkedAt: Date?
     public var stats: UserStatsMessage?
 
     public init(session: UInt32, name: String) {
@@ -174,9 +173,6 @@ public struct ConnectionStats: Hashable, Sendable {
     public var udpGood: UInt32 = 0
     public var udpLate: UInt32 = 0
     public var udpLost: UInt32 = 0
-    public var udpResync: UInt32 = 0
-    public var udpPacketsSent: UInt32 = 0
-    public var tcpPacketsSent: UInt32 = 0
     public var isUsingUDP = false
     public var bytesOut: UInt64 = 0
     public var bytesIn: UInt64 = 0
@@ -186,10 +182,8 @@ public struct ConnectionStats: Hashable, Sendable {
 
 public enum ConnectionState: Hashable, Sendable {
     case disconnected
-    case resolving
     case connecting
     case authenticating
-    case synchronizing
     case connected
     case reconnecting(attempt: Int)
 
@@ -216,7 +210,6 @@ public enum ConnectionError: Error, LocalizedError, Sendable {
     case network(String)
     case closedByServer
     case timeout
-    case invalidResponse(String)
 
     public var errorDescription: String? {
         switch self {
@@ -228,7 +221,6 @@ public enum ConnectionError: Error, LocalizedError, Sendable {
         case .network(let message): return message
         case .closedByServer: return "The server closed the connection."
         case .timeout: return "The server stopped responding."
-        case .invalidResponse(let detail): return "Unexpected data from server: \(detail)"
         }
     }
 }

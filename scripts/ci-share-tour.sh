@@ -106,11 +106,6 @@ xcrun simctl status_bar "$simulator_udid" override --time 9:41 --batteryState ch
 xcrun simctl io "$simulator_udid" recordVideo --codec h264 --force "$results/share-tour.mp4" &
 recorder_pid=$!
 
-share_test_classes=(-only-testing:MutterUITests/ShareFitTests)
-if [ -f MutterUITests/ShareTourTests.swift ]; then
-  share_test_classes+=(-only-testing:MutterUITests/ShareTourTests)
-fi
-
 test_status=0
 /usr/bin/caffeinate -ims xcodebuild test-without-building \
   -project Mutter.xcodeproj \
@@ -118,7 +113,8 @@ test_status=0
   -destination "id=$simulator_udid" \
   -derivedDataPath ShareTourBuild \
   -parallel-testing-enabled NO \
-  "${share_test_classes[@]}" \
+  -only-testing:MutterUITests/ShareFitTests \
+  -only-testing:MutterUITests/ShareTourTests \
   -resultBundlePath ShareTour.xcresult \
   CODE_SIGNING_ALLOWED=NO || test_status=$?
 

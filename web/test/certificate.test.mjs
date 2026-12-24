@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startEnvironment } from './harness.mjs';
+import { startEnvironment, fillConnectForm } from './harness.mjs';
 
 test('certificate approval, cancellation, pin reuse, and changed-certificate warnings', { timeout: 60_000 }, async t => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
   const { server, browser, bridge } = environment;
   const page = await browser.newPage(`${bridge.url}/?source=tone`);
-  await page.type('#host', '127.0.0.1');
-  await page.type('#port', String(server.port));
-  await page.type('#username', 'TrustTest');
+  await fillConnectForm(page, environment, 'TrustTest');
   const pinKey = JSON.stringify(['127.0.0.1', server.port]);
   const pin = () => page.eval(`JSON.parse(localStorage.getItem('mutter.certificates') ?? '{}')[${JSON.stringify(pinKey)}] ?? null`);
   const prompt = () => page.waitFor(`document.getElementById('certificateDialog').open`);

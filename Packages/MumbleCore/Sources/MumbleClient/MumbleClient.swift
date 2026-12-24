@@ -611,7 +611,6 @@ public final class MumbleClient {
                     merged.talkingContext = existing.talkingContext
                     merged.isLocallyMuted = existing.isLocallyMuted
                     merged.localVolume = existing.localVolume
-                    merged.lastTalkedAt = existing.lastTalkedAt
                     merged.stats = existing.stats
                 }
                 session.users[sessionID] = merged
@@ -726,7 +725,6 @@ public final class MumbleClient {
             if wasTalking {
                 ui { session in
                     session.users[sender]?.isTalking = false
-                    session.users[sender]?.lastTalkedAt = Date()
                 }
             }
             return
@@ -748,7 +746,6 @@ public final class MumbleClient {
         ui { session in
             for id in stale {
                 session.users[id]?.isTalking = false
-                session.users[id]?.lastTalkedAt = Date()
             }
         }
     }
@@ -857,9 +854,6 @@ public final class MumbleClient {
         stats.udpGood = crypt.good
         stats.udpLate = crypt.late
         stats.udpLost = crypt.lost
-        stats.udpResync = crypt.resync
-        stats.udpPacketsSent = voice?.packetsSent ?? 0
-        stats.tcpPacketsSent = tcpPacketsSent
         stats.isUsingUDP = udpAvailable
         stats.bytesIn = (control?.bytesIn ?? 0) &+ (voice?.bytesIn ?? 0)
         stats.bytesOut = (control?.bytesOut ?? 0) &+ (voice?.bytesOut ?? 0)
@@ -1068,12 +1062,11 @@ public final class MumbleClient {
         return .posted
     }
 
-    public func createChannel(name: String, parent: UInt32, temporary: Bool, description: String? = nil) {
+    public func createChannel(name: String, parent: UInt32, temporary: Bool) {
         sendChannelState { change in
             change.parent = parent
             change.name = name
             change.temporary = temporary
-            change.description = description
         }
     }
 
@@ -1088,20 +1081,12 @@ public final class MumbleClient {
         }
     }
 
-    public func linkChannels(_ id: UInt32, add: [UInt32] = [], remove: [UInt32] = []) {
-        sendChannelState { change in
-            change.channelId = id
-            change.linksAdd = add
-            change.linksRemove = remove
-        }
-    }
-
     public func requestPermissions(channel id: UInt32) {
         queue.async { self.send(PermissionQueryMessage(channelId: id)) }
     }
 
-    public func requestStats(session: UInt32, statsOnly: Bool = false) {
-        queue.async { self.send(UserStatsMessage(session: session, statsOnly: statsOnly)) }
+    public func requestStats(session: UInt32) {
+        queue.async { self.send(UserStatsMessage(session: session)) }
     }
 
     public func requestRegisteredUsers() {

@@ -24,18 +24,7 @@ class AppIntegrationTest {
 
     @Before
     fun setup() {
-        grantLocalNetworkPermission()
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        for (permission in
-            buildList {
-                add("android.permission.RECORD_AUDIO")
-                if (android.os.Build.VERSION.SDK_INT >= 33)
-                    add("android.permission.POST_NOTIFICATIONS")
-                if (android.os.Build.VERSION.SDK_INT >= 31)
-                    add("android.permission.BLUETOOTH_CONNECT")
-            }) {
-            automation.grantRuntimePermission("com.alaarab.mutter", permission)
-        }
+        grantCallPermissions()
         ui.runOnIdle { app.disconnect() }
     }
 

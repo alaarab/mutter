@@ -46,26 +46,18 @@ fun AppCard(
 }
 
 @Composable
-fun Heading(
-    title: String,
-    subtitle: String? = null,
-    actions: @Composable RowScope.() -> Unit = {},
-) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.semantics { heading() },
-            )
-            if (subtitle != null)
-                Text(
-                    subtitle,
-                    color = LocalPalette.current.muted,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-        }
-        actions()
+fun Heading(title: String, subtitle: String) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.headlineMedium,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            subtitle,
+            color = LocalPalette.current.muted,
+            style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
@@ -82,12 +74,12 @@ fun ActionIcon(
 }
 
 @Composable
-fun IconWell(icon: ImageVector, tint: Color = LocalPalette.current.accent, size: Int = 40) {
+fun IconWell(icon: ImageVector, tint: Color = LocalPalette.current.accent) {
     Box(
-        Modifier.size(size.dp).background(tint.copy(alpha = .1f), MaterialTheme.shapes.small),
+        Modifier.size(40.dp).background(tint.copy(alpha = .1f), MaterialTheme.shapes.small),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size((size * .5f).dp))
+        Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
 

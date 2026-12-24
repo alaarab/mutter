@@ -1,9 +1,19 @@
 import fs from 'node:fs';
+import net from 'node:net';
+import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startFakeServer } from './fake-server.mjs';
 import { launch, startBridge } from './browser.mjs';
 
 export { sleep };
+
+export async function unusedPort() {
+  const reservation = net.createServer().listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const { port } = reservation.address();
+  await new Promise((resolve) => reservation.close(resolve));
+  return port;
+}
 
 export async function startEnvironment({ chromeArgs = [] } = {}) {
   const server = await startFakeServer({ port: 0, quiet: !process.env.VERBOSE });
@@ -67,23 +77,53 @@ export function createReporter() {
   return { check, step, checkNoPageErrors, finish };
 }
 
-export async function openClient(environment, name, { beforeConnect } = {}) {
-  const page = await environment.browser.newPage(`${environment.bridge.url}/?source=tone`);
-  await page.waitFor('!!globalThis.mutter', { label: 'app initialized' });
+export async function fillConnectForm(page, environment, name) {
   await page.type('#host', '127.0.0.1');
   await page.type('#port', String(environment.server.port));
   await page.type('#username', name);
-  await beforeConnect?.(page);
-  await page.click('#connectBtn');
-  await page.waitFor(`mutter.client.state === 'connected' || document.getElementById('certificateDialog').open`);
+}
+
+export async function trustIfAsked(page, environment) {
+  await page.waitFor(`mutter.client.state !== 'connecting' || document.getElementById('certificateDialog').open`);
   if (await page.eval(`document.getElementById('certificateDialog').open`)) {
     const fingerprint = await page.eval(`document.getElementById('certificateFingerprint').textContent.replaceAll(':', '')`);
     if (fingerprint !== environment.server.fingerprint) throw new Error('Unexpected fake-server certificate');
     await page.click('#certificateTrustBtn');
   }
+}
+
+// `initScript` runs in the page before any of the app's own scripts.
+export async function openClient(environment, name, { beforeConnect, initScript } = {}) {
+  const page = await environment.browser.newPage();
+  if (initScript) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: initScript });
+  await page.goto(`${environment.bridge.url}/?source=tone`);
+  await page.waitFor('!!globalThis.mutter', { label: 'app initialized' });
+  await fillConnectForm(page, environment, name);
+  await beforeConnect?.(page);
+  await page.click('#connectBtn');
+  await trustIfAsked(page, environment);
   await page.waitFor(`mutter.client.state === 'connected'`, { label: `${name} connected` });
   return page;
 }
+
+export async function sendFromComposer(page, text) {
+  await page.type('#chatInput', text);
+  await page.click('#sendBtn');
+}
+
+// Shares a 640×360 canvas that changes every frame.
+export const CANVAS_SHARE = `(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 360;
+  const context = canvas.getContext('2d');
+  let frame = 0;
+  setInterval(() => {
+    context.fillStyle = 'hsl(' + (frame++ % 360) + ' 70% 50%)';
+    context.fillRect(0, 0, 640, 360);
+  }, 33);
+  return mutter.share.start({ stream: canvas.captureStream(30) });
+})()`;
 
 export function findUser(name) {
   return `[...mutter.client.users.values()].find(u => u.name === ${JSON.stringify(name)})`;

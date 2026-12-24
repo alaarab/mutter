@@ -1,19 +1,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
-import { startEnvironment, openClient, sleep } from './harness.mjs';
+import { startEnvironment, openClient, sendFromComposer, sleep } from './harness.mjs';
 
 const LOST = 'Lost on the way, send me again';
 const own = `[...document.querySelectorAll('#messages .row.own')].at(-1)`;
 const rowsWith = (text) => `[...document.querySelectorAll('#messages .row .content')].filter((content) => content.textContent === ${JSON.stringify(text)}).length`;
-
-async function sendFromComposer(page, text) {
-  await page.eval(`(() => {
-    const input = document.getElementById('chatInput');
-    input.value = ${JSON.stringify(text)};
-    document.getElementById('sendBtn').click();
-  })()`);
-}
 
 async function shoot(environment, page, name) {
   if (!environment.shots) return;

@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 const STARTUP_ATTEMPTS = 300;
 const STARTUP_POLL_MS = 100;
 const DEVTOOLS_READY_MS = 15_000;
+const GRACEFUL_EXIT_MS = 2000;
 const EXIT_WAIT_MS = 3000;
+const VERBOSE = !!process.env.VERBOSE;
 const VIEWPORT = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false };
 
 const unreferencedSleep = milliseconds => sleep(milliseconds, undefined, { ref: false });
@@ -23,10 +25,10 @@ export function exitOf(child) {
   return hasExited(child) ? Promise.resolve() : new Promise(resolve => child.once('exit', resolve));
 }
 
-export async function terminate(child, exited = exitOf(child), { gracefulMilliseconds = 2000, force = false } = {}) {
+export async function terminate(child, exited = exitOf(child), { force = false } = {}) {
   if (!child.pid || hasExited(child)) return;
   child.kill(force ? 'SIGKILL' : 'SIGTERM');
-  if (await waitForExit(child, exited, gracefulMilliseconds)) return;
+  if (await waitForExit(child, exited, GRACEFUL_EXIT_MS)) return;
   child.kill('SIGKILL');
   if (!(await waitForExit(child, exited, EXIT_WAIT_MS))) throw new Error(`process ${child.pid} did not exit`);
 }
@@ -40,7 +42,7 @@ function withCleanupFailure(error, cleanupError) {
   return error;
 }
 
-export async function startBridge({ verbose = !!process.env.VERBOSE, port = 0 } = {}) {
+export async function startBridge({ port = 0 } = {}) {
   const script = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bridge', 'server.mjs');
   const child = spawn(process.execPath, [script], {
     env: { ...process.env, PORT: String(port), NO_OPEN: '1' },
@@ -51,14 +53,14 @@ export async function startBridge({ verbose = !!process.env.VERBOSE, port = 0 } 
   child.once('error', error => { spawnError = error; });
   child.stdout.on('data', bytes => {
     output = (output + bytes).slice(-4096);
-    if (verbose) process.stdout.write(bytes);
+    if (VERBOSE) process.stdout.write(bytes);
   });
   const exited = exitOf(child);
   for (let attempt = 0; attempt < STARTUP_ATTEMPTS / 2; attempt++) {
     if (spawnError || child.exitCode !== null || child.signalCode !== null) break;
     const url = output.match(/Mutter\s+→\s+(http:\/\/localhost:\d+)/)?.[1];
     if (url) {
-      return { port: Number(new URL(url).port), url, proc: child, close: () => terminate(child, exited) };
+      return { url, close: () => terminate(child, exited) };
     }
     await sleep(STARTUP_POLL_MS);
   }
@@ -66,7 +68,7 @@ export async function startBridge({ verbose = !!process.env.VERBOSE, port = 0 } 
   throw withCleanupFailure(new Error(`bridge did not start: ${spawnError?.message || output.trim() || `exit ${child.exitCode}`}`), cleanupError);
 }
 
-export async function launch({ fakeMedia = true, args: extraArgs = [], verbose = !!process.env.VERBOSE, profile: profileDirectory } = {}) {
+export async function launch({ fakeMedia = true, args: extraArgs = [], profile: profileDirectory } = {}) {
   const binary = process.env.CHROME ?? 'chromium';
   const profile = profileDirectory ?? fs.mkdtempSync(path.join(os.tmpdir(), 'mutter-chrome-'));
   const args = [
@@ -91,7 +93,7 @@ export async function launch({ fakeMedia = true, args: extraArgs = [], verbose =
   child.stderr.on('data', bytes => {
     diagnostics = (diagnostics + bytes.toString()).slice(-4096);
     endpoint ??= diagnostics.match(/DevTools listening on (ws:\/\/\S+)\r?\n/)?.[1];
-    if (verbose) process.stderr.write(bytes);
+    if (VERBOSE) process.stderr.write(bytes);
   });
   for (let attempt = 0; attempt < STARTUP_ATTEMPTS && !endpoint; attempt++) {
     if (spawnError || child.exitCode !== null || child.signalCode !== null) break;
@@ -121,15 +123,14 @@ export async function launch({ fakeMedia = true, args: extraArgs = [], verbose =
   } finally {
     clearTimeout(readyTimer);
   }
-  return new Browser(devtools, child, profile, verbose, !profileDirectory);
+  return new Browser(devtools, child, profile, !profileDirectory);
 }
 
 class Browser {
-  constructor(devtools, child, profile, verbose, ownsProfile) {
+  constructor(devtools, child, profile, ownsProfile) {
     this.devtools = devtools;
     this.child = child;
     this.profile = profile;
-    this.verbose = verbose;
     this.ownsProfile = ownsProfile;
   }
 
@@ -175,7 +176,7 @@ export class Page {
         .map((argument) => (argument.value !== undefined ? String(argument.value) : argument.description ?? argument.type))
         .join(' ');
       this.logs.push({ type: params.type, text });
-      if (browser.verbose) {
+      if (VERBOSE) {
         console.log(`  [page ${params.type}] ${text}`);
       }
     });
@@ -211,14 +212,14 @@ export class Page {
     return result.result.value;
   }
 
-  async waitFor(expression, { timeout = 10_000, interval = 100, label = expression } = {}) {
+  async waitFor(expression, { timeout = 10_000, label = expression } = {}) {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       const value = await this.eval(expression);
       if (value) {
         return value;
       }
-      await sleep(interval);
+      await sleep(100);
     }
     throw new Error(`timed out waiting for: ${label}`);
   }
@@ -245,7 +246,6 @@ export class Page {
   async screenshot(file) {
     const { data } = await this.send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(file, Buffer.from(data, 'base64'));
-    return file;
   }
 
   async key(code, key, { down = true, up = true } = {}) {
@@ -342,7 +342,7 @@ export class DevToolsConnection {
     this.listeners.get(method).push(listener);
   }
 
-  once(method, sessionId, milliseconds = 30_000) {
+  once(method, sessionId) {
     return new Promise((resolve, reject) => {
       const finish = () => {
         clearTimeout(timer);
@@ -364,7 +364,7 @@ export class DevToolsConnection {
       const timer = setTimeout(() => {
         finish();
         reject(new Error(`DevTools timed out waiting for ${method}`));
-      }, milliseconds);
+      }, 30_000);
       this.closeWaiters.add(onClose);
       this.on(method, listener);
     });

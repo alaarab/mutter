@@ -191,7 +191,7 @@ function compile(name) {
   return language;
 }
 
-export function languageName(given) {
+function languageName(given) {
   if (!given) return null;
   return Object.hasOwn(LANGUAGES, given) ? given : Object.hasOwn(ALIASES, given) ? ALIASES[given] : null;
 }
@@ -592,7 +592,7 @@ const SWIFT_IMPORTS = ['import Foundation', 'import SwiftUI', 'import UIKit', 'i
 
 // A guess at the language of an unlabelled block. Each rule needs something
 // only that language writes; anything less certain returns null.
-export function detect(code) {
+function detect(code) {
   const lines = [];
   let start = 0;
   while (start <= code.length && lines.length < DETECT_LINES) {

@@ -1,6 +1,6 @@
 // A paused reader may leave one complete protocol message in flight. Allow two
 // maximum-sized messages, but never keep accepting writes from a stalled peer.
-export const MAX_BUFFERED_BYTES = 16 * 1024 * 1024 + 64;
+const MAX_BUFFERED_BYTES = 16 * 1024 * 1024 + 64;
 
 export class BoundedWriter {
   constructor(socket, { pause, resume, overflow, limit = MAX_BUFFERED_BYTES }) {

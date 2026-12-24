@@ -69,13 +69,13 @@ enum Theme {
         return danger
     }
 
+    /// How much a code block darkens your own bubble behind it.
+    static let ownCodeShade = 0.18
+
     /// A status colour that stays readable inside a code block on your own
     /// bubble. The bubble is dark in both appearances, so this starts from
     /// the dark palette's colour and moves toward the bubble's text until it
     /// reaches 4.5:1 against the block's shaded fill.
-    /// How much a code block darkens your own bubble behind it.
-    static let ownCodeShade = 0.18
-
     static func onOwnBubble(_ key: KeyPath<ThemeColors, UInt32>) -> Color {
         let palette = style.palette
         return Color(uiColor: UIColor { traits in
@@ -116,7 +116,6 @@ enum Theme {
     }
     static let radiusSmall = CGFloat(DesignRadius.small)
     static let radiusMedium = CGFloat(DesignRadius.medium)
-    static let radiusLarge = CGFloat(DesignRadius.large)
 }
 
 enum ThemeMotion {
@@ -127,19 +126,19 @@ enum ThemeMotion {
 }
 
 extension UIColor {
-    convenience init(hex: UInt32, alpha: CGFloat = 1) {
+    convenience init(hex: UInt32) {
         self.init(
             red: CGFloat((hex >> 16) & 0xFF) / 255,
             green: CGFloat((hex >> 8) & 0xFF) / 255,
             blue: CGFloat(hex & 0xFF) / 255,
-            alpha: alpha
+            alpha: 1
         )
     }
 }
 
 extension Color {
-    init(hex: UInt32, alpha: Double = 1) {
-        self.init(uiColor: UIColor(hex: hex, alpha: CGFloat(alpha)))
+    init(hex: UInt32) {
+        self.init(uiColor: UIColor(hex: hex))
     }
 }
 

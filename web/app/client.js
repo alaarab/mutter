@@ -328,11 +328,11 @@ export class MumbleClient extends EventTarget {
     this.#send(userStatsRequest(session));
   }
 
-  sendAudio(opus, frameCount = 1, isTerminator = false, target = 0) {
+  sendAudio(opus, frameCount = 1, isTerminator = false) {
     if (!this.isConnected) {
       return;
     }
-    const packet = encodeAudio({ target, frameNumber: this.#frameNumber, opus, isTerminator }, this.wireFormat);
+    const packet = encodeAudio({ frameNumber: this.#frameNumber, opus, isTerminator }, this.wireFormat);
     this.#frameNumber += Math.max(1, frameCount);
     this.#send(udpTunnel(packet));
   }
@@ -389,7 +389,6 @@ export class MumbleClient extends EventTarget {
         this.#fail(this.#intentional ? null : 'Connection closed');
       }
     };
-    socket.onerror = () => {};
   }
 
   async #onBridgeEvent(message) {
@@ -589,12 +588,6 @@ export class MumbleClient extends EventTarget {
         Object.assign(this.serverInfo, message);
         this.#emit('server');
         break;
-      case MessageType.codecVersion:
-        this.serverInfo.opus = message.opus;
-        break;
-      case MessageType.permissionQuery:
-        this.#onPermissionQuery(message);
-        break;
       case MessageType.textMessage:
         this.#onTextMessage(message);
         break;
@@ -693,11 +686,7 @@ export class MumbleClient extends EventTarget {
     this.#reconnectAttempt = 0;
     this.#usernameInUseRetries = 0;
     this.#usernameOverride = null;
-    Object.assign(this.serverInfo, {
-      welcomeText: message.welcomeText,
-      maxBandwidth: message.maxBandwidth,
-      permissions: message.permissions,
-    });
+    this.serverInfo.welcomeText = message.welcomeText;
     this.#setState('connected');
     this.#startTimers();
     if (message.welcomeText) {
@@ -705,14 +694,6 @@ export class MumbleClient extends EventTarget {
     }
     this.#emit('users');
     this.#emit('channels');
-  }
-
-  #onPermissionQuery(message) {
-    const channel = this.channels.get(message.channelId);
-    if (channel) {
-      channel.permissions = message.permissions;
-      this.#emit('channels');
-    }
   }
 
   #onTextMessage(message) {

@@ -31,7 +31,7 @@ const ALLOWED_TAGS = {
   th: [],
 };
 // The fence language Mutter's Markdown puts on code blocks; any other class is dropped.
-export const CODE_LANGUAGE_CLASS = /^language-[a-z0-9+#-]{1,20}$/;
+const CODE_LANGUAGE_CLASS = /^language-[a-z0-9+#-]{1,20}$/;
 const DROPPED_TAGS = new Set(['script', 'style', 'head', 'template']);
 const URL_PATTERN = /https?:\/\/[^\s<>"']+/g;
 export const DEFAULT_IMAGE_LIMIT = 131_072;

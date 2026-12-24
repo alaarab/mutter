@@ -268,23 +268,19 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         action(19, registration)
     }
 
-    fun sendText(
-        html: String,
-        channel: Int? = null,
-        direct: Int? = null,
-        tree: Boolean = false,
-    ): Boolean {
+    fun sendText(html: String, direct: Int? = null): Boolean {
         val current = state.value
+        val channel = current.self?.channel ?: 0
         val message = Proto().text(5, html)
         if (direct != null) message.number(2, direct)
-        else message.number(if (tree) 4 else 3, channel ?: current.self?.channel ?: 0)
+        else message.number(3, channel)
         if (!action(11, message)) return false
         addMessage(
             ChatMessage(
                 sender = current.me,
                 name = current.self?.name ?: "Me",
                 html = html,
-                channel = if (direct == null) channel ?: current.self?.channel ?: 0 else null,
+                channel = if (direct == null) channel else null,
                 direct = direct,
                 own = true,
             )
@@ -385,7 +381,6 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                                 fingerprint,
                                 knownFingerprints.firstOrNull().orEmpty(),
                                 cert.subjectX500Principal.name,
-                                cert.issuerX500Principal.name,
                                 cert.notAfter.toString(),
                             ),
                     )

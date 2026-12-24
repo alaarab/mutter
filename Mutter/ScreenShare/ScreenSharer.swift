@@ -2,7 +2,6 @@ import Foundation
 import Observation
 import WebRTC
 import MumbleClient
-import MumbleProtocol
 
 final class VP8OnlyEncoderFactory: NSObject, RTCVideoEncoderFactory {
     func createEncoder(_ info: RTCVideoCodecInfo) -> RTCVideoEncoder? {
@@ -92,8 +91,6 @@ final class ScreenSharer: NSObject {
             source.capturer(capturer, didCapture: frame)
         }
     }
-
-    var isAvailable: Bool { receiver.isAvailable }
 
     func prepare() {
         problem = nil

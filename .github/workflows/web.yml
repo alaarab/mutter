@@ -3,9 +3,9 @@ name: web
 on:
   push:
     branches: [main]
-    paths: ['web/**', 'design/**', 'scripts/generate-themes.mjs', '.github/workflows/web.yml']
+    paths: ['web/**', 'design/**', '.github/workflows/web.yml']
   pull_request:
-    paths: ['web/**', 'design/**', 'scripts/generate-themes.mjs', '.github/workflows/web.yml']
+    paths: ['web/**', 'design/**', '.github/workflows/web.yml']
 
 permissions:
   contents: read

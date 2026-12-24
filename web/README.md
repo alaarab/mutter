@@ -116,7 +116,7 @@ right. Under 880px it becomes the phone layout — one pane at a time behind a t
   disconnect. Cameras play inside the tiles (640×360, capped at 900 kbit/s, peer to peer like
   screen share) and only stream to people who have the voice view open; a switch button appears
   when you have more than one camera.
-- Voice both ways over the TCP tunnel: 20 ms Opus at 16–96 kbit/s, per-user jitter buffer that reorders by sequence number, conceals lost packets with a mirrored decaying copy of the last one, and sizes itself from what it actually saw: it grows on a near miss before anyone hears a gap, and only trims latency after a stretch of real audio with real cushion.
+- Voice both ways: 20 ms Opus at 16–96 kbit/s, per-user jitter buffer that reorders by sequence number, conceals lost packets with a mirrored decaying copy of the last one, and sizes itself from what it actually saw: it grows on a near miss before anyone hears a gap, and only trims latency after a stretch of real audio with real cushion.
   Cleaning: the browser's echo cancellation and gain control, then **RNNoise** — the neural
   denoiser Mumble desktop uses, compiled to WebAssembly and run in the worklet (−22 dB on
   realistic background noise, voice within 1 dB; `web/vendor/rnnoise`) — or the iOS app's
@@ -135,8 +135,8 @@ right. Under 880px it becomes the phone layout — one pane at a time behind a t
   Settings and a diagnostics log live in the sheet.
 - **Screen share**, which stock Mumble clients don't have: the share button in the dock opens
   the browser's picker (screen, window or tab, with audio where the browser offers it). People
-  in your channel see a card and a green badge on your name; Watch opens the video in a third
-  column with live resolution / fps / bitrate / codec, full screen and picture-in-picture.
+  in your channel see a card and a green badge on your name; Watch opens the video in the
+  Screens view with live resolution / fps / bitrate / codec, full screen and picture-in-picture.
   Video goes peer to peer over WebRTC (H.264 › VP9 › AV1 › VP8, up to 1080p); only the
   signaling crosses the Mumble server, in `PluginDataTransmission`. A TURN server can be set in
   Settings for networks that block direct connections. Protocol: `docs/screen-share.md`.

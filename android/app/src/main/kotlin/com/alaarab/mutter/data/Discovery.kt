@@ -40,7 +40,6 @@ object Discovery {
                     readTimeout = 10000
                 }
             val bytes = connection.getInputStream().use { it.readBounded(4 * 1024 * 1024) }
-            require(bytes.size <= 4 * 1024 * 1024) { "Server directory is too large" }
             val parser = Xml.newPullParser()
             parser.setInput(bytes.inputStream(), "UTF-8")
             val list = mutableListOf<Server>()

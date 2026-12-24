@@ -1,5 +1,4 @@
 import { missingPackets, SAMPLES_PER_SEQUENCE_UNIT } from '../src/voice.js';
-import { AUDIO_DEFAULTS } from './preferences.js';
 
 const SAMPLE_RATE = 48_000;
 const FRAME_MS = 20;
@@ -86,8 +85,7 @@ export class AudioEngine extends EventTarget {
   running = false;
   captureError = null;
   neural = undefined;
-  vadProb = NO_VAD;
-  stats = { packetsOut: 0, packetsIn: 0, samplesOut: 0, concealed: 0, underruns: 0, captureStalls: 0, jitterMs: null };
+  stats = { packetsIn: 0, samplesOut: 0, concealed: 0, underruns: 0, captureStalls: 0, jitterMs: null };
 
   #context = null;
   #mixer = null;
@@ -112,12 +110,9 @@ export class AudioEngine extends EventTarget {
   #starting = null;
   #microphoneRequest = 0;
 
-  constructor(client, settings = {}) {
+  constructor(client, settings) {
     super();
     this.client = client;
-    for (const [key, value] of Object.entries(AUDIO_DEFAULTS)) {
-      settings[key] ??= typeof value === 'object' ? { ...value } : value;
-    }
     this.settings = settings;
     this.deafened = settings.selfDeaf === true;
     this.muted = settings.selfMute === true || this.deafened;
@@ -226,7 +221,6 @@ export class AudioEngine extends EventTarget {
     this.#context = null;
     this.#mixer = null;
     this.#framer = null;
-    this.#stream = null;
     this.#source = null;
     this.#encoder = null;
     this.#gateOpen = false;
@@ -238,7 +232,7 @@ export class AudioEngine extends EventTarget {
   }
 
   async setProcessing(patch) {
-    this.settings.processing = { ...(this.settings.processing ?? AUDIO_DEFAULTS.processing), ...patch };
+    this.settings.processing = { ...this.settings.processing, ...patch };
     if (this.running) {
       await this.#openMicrophone();
     }
@@ -460,7 +454,6 @@ export class AudioEngine extends EventTarget {
     chunk.copyTo(bytes);
     const isTerminator = this.#pendingTerminators.shift() ?? false;
     this.client.sendAudio(bytes, FRAMES_PER_PACKET, isTerminator);
-    this.stats.packetsOut++;
     if (isTerminator) {
       this.#setTransmitting(false);
     }
@@ -477,7 +470,7 @@ export class AudioEngine extends EventTarget {
   }
 
   #microphoneConstraints() {
-    const processing = this.settings.processing ?? AUDIO_DEFAULTS.processing;
+    const { processing } = this.settings;
     const id = this.settings.inputDeviceId;
     return {
       echoCancellation: processing.echo !== false,
@@ -576,7 +569,6 @@ export class AudioEngine extends EventTarget {
     if (!this.running) {
       return;
     }
-    this.vadProb = vad;
     this.#noteCaptureStall();
     const db = rmsDb(samples, this.settings.inputGain);
     this.inputLevelDb = db;
@@ -837,7 +829,7 @@ export class AudioEngine extends EventTarget {
       this.#mixer?.port.postMessage({ type: 'push', session: receiver.session, samples: fill }, [fill.buffer]);
     }
     for (let extra = repeated; extra < fills; extra++) {
-      const quiet = new Float32Array(packetSamples ?? receiver.lastPcm.length);
+      const quiet = new Float32Array(packetSamples);
       this.#mixer?.port.postMessage({ type: 'push', session: receiver.session, samples: quiet }, [quiet.buffer]);
     }
     this.stats.concealed += fills;

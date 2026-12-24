@@ -10,7 +10,6 @@ struct ActiveShare: Identifiable, Equatable {
     var title: String
     var width: Int
     var height: Int
-    var hasAudio: Bool
     var lastSeen: Date
 }
 
@@ -72,12 +71,7 @@ final class ScreenShareModel: NSObject {
     var availableShares: [ActiveShare] { shares.values.sorted { $0.lastSeen > $1.lastSeen } }
     var isWatching: Bool { !watches.isEmpty }
     var spotlight: ShareWatch? { watches.first { $0.id == spotlightID } ?? watches.first }
-    var watching: ActiveShare? { spotlight?.share }
     var unwatchedShares: [ActiveShare] { availableShares.filter { share in !watches.contains { $0.id == share.id } } }
-
-    func share(from session: UInt32) -> ActiveShare? {
-        shares.values.first { $0.sender == session }
-    }
 
     func watch(for shareID: String) -> ShareWatch? {
         watches.first { $0.id == shareID }
@@ -123,7 +117,6 @@ final class ScreenShareModel: NSObject {
             title: String((message.title ?? client.session.users[sender]?.name ?? "Screen").prefix(512)),
             width: message.width ?? 0,
             height: message.height ?? 0,
-            hasAudio: message.audio ?? false,
             lastSeen: Date()
         )
         let isNew = shares[message.id] == nil

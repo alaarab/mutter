@@ -9,7 +9,7 @@ const MAX_FIELD_KEY = 0xffffffff;
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
 
-export class MalformedMessageError extends Error {}
+class MalformedMessageError extends Error {}
 
 export class Reader {
   constructor(bytes) {

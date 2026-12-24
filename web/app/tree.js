@@ -2,7 +2,7 @@ import { ICON } from './icons.js';
 import { el, avatar, activate, clickWithoutBubbling, keyedRows } from './ui.js';
 import { compareByName } from './client.js';
 
-const STATUS_CLASSES = ['speaking', 'deaf', 'muted', 'live', 'online'];
+export const STATUS_CLASSES = ['speaking', 'deaf', 'muted', 'live', 'online'];
 
 export function renderTree(container, ctx) {
   const focusedRow = focusedTreeRow(container);

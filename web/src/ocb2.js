@@ -80,8 +80,7 @@ function decrementFrom(iv, start) {
 }
 
 export class CryptState {
-  constructor(cipherFactory = aes128) {
-    this.makeCipher = cipherFactory;
+  constructor() {
     this.cipher = null;
     this.encryptIV = new Uint8Array(BLOCK);
     this.decryptIV = new Uint8Array(BLOCK);
@@ -101,7 +100,7 @@ export class CryptState {
     if (key.length !== BLOCK || encryptIV.length !== BLOCK || decryptIV.length !== BLOCK) {
       return false;
     }
-    this.cipher = this.makeCipher(Uint8Array.from(key));
+    this.cipher = aes128(Uint8Array.from(key));
     this.encryptIV = Uint8Array.from(encryptIV);
     this.decryptIV = Uint8Array.from(decryptIV);
     this.history.fill(-1);

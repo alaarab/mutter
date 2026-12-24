@@ -157,10 +157,6 @@ final class ServerStore {
         servers.first { $0.id == id }
     }
 
-    func server(for endpoint: ServerEndpoint) -> SavedServer? {
-        servers.first { $0.endpoint.matches(endpoint) }
-    }
-
     func server(for endpoint: ServerEndpoint, username: String) -> SavedServer? {
         servers.first { $0.endpoint.matches(endpoint) && $0.username == username }
     }

@@ -1,7 +1,7 @@
 import { THEMES, DEFAULT_THEME } from './theme-data.js';
 import { appearanceForSettings, themeName } from './preferences.js';
 
-export { THEMES, DEFAULT_THEME, appearanceForSettings };
+export { THEMES };
 
 const systemAppearance = matchMedia('(prefers-color-scheme: light)');
 let currentTheme = DEFAULT_THEME;
@@ -26,7 +26,7 @@ export function applyTheme(name, appearance = currentAppearance) {
   root.dataset.light = mode === 'light' ? 'on' : 'off';
   root.style.colorScheme = mode;
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', colors.bg);
-  window.dispatchEvent(new CustomEvent('mutter-theme-change', { detail: { theme: currentTheme, appearance: mode } }));
+  window.dispatchEvent(new Event('mutter-theme-change'));
 }
 
 systemAppearance.addEventListener('change', () => {

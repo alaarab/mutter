@@ -7,12 +7,10 @@ Commands below run from the repository root. Shared fonts and themes live in `de
 
 ## Build and install
 
-
 Requirements: Xcode 26.6, iOS 17+ device or simulator, [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```bash
 brew install xcodegen
-cd mutter
 xcodegen generate
 open Mutter.xcodeproj
 ```
@@ -51,8 +49,8 @@ Omit the keychain fields when using Xcode's ordinary interactive signing setup.
 
 TestFlight builds need an app record for `com.alaarab.mutter` in App Store Connect, and a Mac
 that can sign for your team. Put an App Store Connect API key in `~/.config/ios-release.json`
-(`key_id`, `issuer_id`, `key_path` pointing at the `.p8` file) for export and upload. Archive
-signing and App Group provisioning use the Apple account signed into Xcode. If `Local.deploy.json` names a
+(`key_id`, `issuer_id`, `key_path` pointing at the `.p8` file) for signing, export and upload.
+Without that file, signing uses the Apple account signed into Xcode. If `Local.deploy.json` names a
 build keychain, the release uses it the same way the phone deploy does. Then run:
 
 ```bash
@@ -106,6 +104,7 @@ Build notes:
 - `Mutter/`: app state, SwiftUI screens, audio, and platform integration.
 - `Packages/MumbleCore/`: portable protocol codecs and Apple network transport.
 - `MutterWidgets/`: Live Activity and Dynamic Island extension.
+- `MutterBroadcast/`: screen-sharing broadcast upload extension.
 - `MutterUITests/`: appearance and interaction regression tests.
 
 The Xcode project is generated from `project.yml`. Keep signing and deployment settings in the

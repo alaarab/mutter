@@ -42,7 +42,7 @@ function iceConfig(settings) {
   return { iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' };
 }
 
-export async function probeIce(settings, timeoutMs = PROBE_MS) {
+export async function probeIce(settings) {
   const connection = new RTCPeerConnection(iceConfig(settings));
   const found = new Map();
   const startedAt = performance.now();
@@ -66,7 +66,7 @@ export async function probeIce(settings, timeoutMs = PROBE_MS) {
           error = `${event.url ?? 'server'} said ${event.errorCode} ${event.errorText ?? ''}`.trim();
         }
       };
-      timer = setTimeout(() => resolve('timed out'), timeoutMs);
+      timer = setTimeout(() => resolve('timed out'), PROBE_MS);
     });
     await connection.setLocalDescription(await connection.createOffer());
     const how = await finished;
@@ -978,7 +978,7 @@ export class ScreenShare extends EventTarget {
       if (fresh) {
         this.unwatchCamera(sender, false);
       }
-      this.#emit('cameras', { sender, fresh });
+      this.#emit('cameras', { sender });
       return;
     }
     const fresh = !this.available.has(sender);
@@ -996,12 +996,12 @@ export class ScreenShare extends EventTarget {
     if (this.cameras.get(sender)?.id === message.id) {
       this.cameras.delete(sender);
       this.unwatchCamera(sender, false);
-      this.#emit('cameras', { sender, ended: true });
+      this.#emit('cameras', { sender });
       return;
     }
     if (this.available.get(sender)?.id === message.id) {
       this.available.delete(sender);
-      this.#emit('available', { sender, ended: true });
+      this.#emit('available', { sender });
     }
     if (this.watches.get(sender)?.id === message.id) {
       this.#dropViewer(sender);
@@ -1026,7 +1026,7 @@ export class ScreenShare extends EventTarget {
 
   #onLeave(sender, message) {
     for (const source of this.#sources()) {
-      if (source.peers.has(sender) && (message.id === undefined || source.id === message.id)) {
+      if (source.peers.has(sender) && source.id === message.id) {
         this.#closePeer(source, sender);
         this.#emit('state');
       }
@@ -1108,14 +1108,14 @@ export class ScreenShare extends EventTarget {
     for (const sender of [...this.available.keys()]) {
       if (!this.#isChannelMember(sender)) {
         this.available.delete(sender);
-        this.#emit('available', { sender, ended: true });
+        this.#emit('available', { sender });
       }
     }
     for (const sender of [...this.cameras.keys()]) {
       if (!this.#isChannelMember(sender)) {
         this.cameras.delete(sender);
         this.unwatchCamera(sender, false);
-        this.#emit('cameras', { sender, ended: true });
+        this.#emit('cameras', { sender });
       }
     }
   }

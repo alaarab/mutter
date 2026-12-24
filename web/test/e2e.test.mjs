@@ -1,4 +1,4 @@
-import { startEnvironment, createReporter, openClient, findUser, sleep } from './harness.mjs';
+import { startEnvironment, createReporter, openClient, sendFromComposer, findUser, sleep } from './harness.mjs';
 
 const environment = await startEnvironment();
 const { server, shots } = environment;
@@ -32,18 +32,15 @@ try {
     },
   });
   const bravo = await openClient(environment, 'Bravo');
-  check(true, 'both tabs connected through the bridge');
   await alpha.waitFor('mutter.client.users.size === 2');
   await alpha.waitFor('mutter.audio.neural === true', { label: 'RNNoise instantiated in the worklet', timeout: 8000 });
   check(
     (await alpha.eval('mutter.settings.noiseSuppression')) === 'neural',
     'neural noise suppression is the default and RNNoise loaded'
   );
-  await sleep(150);
-  const treeNames = await alpha.eval(
-    `[...document.querySelectorAll('.user .name > span:first-child')].map(e => e.textContent).sort().join(',')`
-  );
-  check(treeNames === 'Alpha,Bravo', 'both users in the tree');
+  await step('both users in the tree', () => alpha.waitFor(
+    `[...document.querySelectorAll('.user .name > span:first-child')].map(e => e.textContent).sort().join(',') === 'Alpha,Bravo'`
+  ));
   check((await alpha.eval(`document.querySelectorAll('.ch').length`)) === 5, 'five channels rendered');
   check(
     await alpha.eval(`document.querySelector('.row.system')?.textContent.includes('Welcome')`),
@@ -56,8 +53,7 @@ try {
   }
 
   await step('channel chat delivered and own bubble shown', async () => {
-    await alpha.type('#chatInput', 'hello from alpha');
-    await alpha.click('#sendBtn');
+    await sendFromComposer(alpha, 'hello from alpha');
     await bravo.waitFor(`[...document.querySelectorAll('.row .content')].some(e => e.textContent.includes('hello from alpha'))`);
     if ((await alpha.eval(`document.querySelectorAll('.row.own').length`)) !== 1) {
       throw new Error('own bubble missing');
@@ -284,11 +280,7 @@ try {
 
   await step('server drop → reconnecting overlay → back with a fresh session', async () => {
     const before = await bravo.eval('mutter.client.me');
-    for (const user of server.users.values()) {
-      if (user.name === 'Bravo') {
-        user.socket.destroy();
-      }
-    }
+    server.drop('Bravo');
     await bravo.waitFor(`mutter.client.state === 'reconnecting' && !document.getElementById('overlay').hidden`, { timeout: 3000 });
     if (!(await bravo.eval(`mutter.client.channels.size > 0 && document.getElementById('tree').children.length > 0`))) {
       throw new Error('the channel tree disappeared while reconnecting');

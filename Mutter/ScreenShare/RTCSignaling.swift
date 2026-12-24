@@ -1,7 +1,6 @@
 import Foundation
 import Compression
 import MumbleClient
-import MumbleProtocol
 
 enum RTCSignal {
     static let dataId = "mutter/rtc"

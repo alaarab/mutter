@@ -2,7 +2,6 @@ import SwiftUI
 import MumbleClient
 
 struct PublicServersView: View {
-    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var servers: [PublicServer] = []
     @State private var isLoading = true
