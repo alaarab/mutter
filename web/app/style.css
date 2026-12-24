@@ -7,11 +7,9 @@
   --r6: 6px;
   --r8: var(--radius-small);
   --r12: var(--radius-medium);
-  --r16: var(--radius-large);
   --rail-w: 60px;
   --side-w: 232px;
   --head-h: 48px;
-  --tabs-h: 50px;
 }
 
 * {
@@ -386,10 +384,6 @@ input[type=range] {
 .dot.wait {
   background: var(--away);
   animation: pulse 1.2s infinite;
-}
-
-.dot.bad {
-  background: var(--busy);
 }
 
 @keyframes pulse {
@@ -1176,10 +1170,6 @@ input[type=range] {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.user-panel .sub.on {
-  color: var(--speaking);
 }
 
 .user-panel .sub.warn {
