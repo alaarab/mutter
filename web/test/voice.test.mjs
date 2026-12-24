@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  bitrateWithin,
   encodeAudio,
   encodeServerAudio,
   encodePing,
@@ -87,5 +88,11 @@ assert.equal(wireFormatFor({ v1: (1 << 16) | (4 << 8) | 255 }), 'legacy');
 assert.equal(wireFormatFor({ v2: (1n << 48n) | (5n << 32n) }), 'protobuf');
 assert.equal(wireFormatFor({}), 'legacy');
 console.log(' ok  wire format follows the server version');
+
+assert.equal(bitrateWithin(undefined, 40_000, 50), 40_000);
+assert.equal(bitrateWithin(558_000, 96_000, 50), 96_000);
+assert.equal(bitrateWithin(72_000, 96_000, 50), 54_400);
+assert.equal(bitrateWithin(10_000, 40_000, 50), 8000);
+console.log(' ok  the voice bitrate leaves room for packet headers under the server’s limit');
 
 console.log('\nPASS');

@@ -22,6 +22,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PersonOff
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
@@ -38,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alaarab.mutter.MutterApplication
 import com.alaarab.mutter.data.*
 import com.alaarab.mutter.protocol.Proto
+import java.util.UUID
 
 @Composable
 fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> Unit = {}) {
@@ -83,8 +87,8 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
     var draft by rememberSaveable(stateSaver = draftSaver) { mutableStateOf(Server()) }
     var user by rememberSaveable { mutableStateOf<Int?>(null) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
-    var direct by rememberSaveable { mutableStateOf<Int?>(null) }
-    var pendingServer by remember { mutableStateOf<Server?>(null) }
+    var direct by rememberSaveable(session.server?.id) { mutableStateOf<Int?>(null) }
+    var pendingServer by rememberSaveable { mutableStateOf<String?>(null) }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
             if (
@@ -97,7 +101,9 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                     Toast.LENGTH_LONG,
                 ).show()
             }
-            pendingServer?.let { app.connect(it) }
+            app.store.servers.value
+                .find { it.id == pendingServer }
+                ?.let { app.saving { app.connect(it) } }
             pendingServer = null
         }
 
@@ -131,10 +137,14 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
             )
                 add(Manifest.permission.BLUETOOTH_CONNECT)
         }
-        if (permissions.isEmpty()) app.connect(server)
-        else {
-            pendingServer = server
-            permission.launch(permissions.toTypedArray())
+        app.saving {
+            if (permissions.isEmpty()) app.connect(server)
+            else {
+                // Kept by id, so recreating the activity under the prompt does not lose the server.
+                app.store.saveServer(server)
+                pendingServer = server.id
+                permission.launch(permissions.toTypedArray())
+            }
         }
     }
     LaunchedEffect(deepLink) {
@@ -145,7 +155,11 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
         }
     }
     LaunchedEffect(session.status) {
-        if (session.connected && previousStatus != "connected" && page == "servers")
+        if (
+            session.connected &&
+                previousStatus !in listOf("connected", "reconnecting") &&
+                page == "servers"
+        )
             page = "channels"
         if (session.status == "disconnected" && previousStatus != "disconnected") {
             page = "servers"
@@ -154,7 +168,6 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
         previousStatus = session.status
     }
     LaunchedEffect(page, session.messages.lastOrNull()?.id) {
-        if (page == "voice") page = "channels"
         if (page == "chat") app.client.markMessagesRead()
     }
     DisposableEffect(settings.keepAwake, session.connected) {
@@ -230,7 +243,9 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                     },
                     label = "page",
                 ) { current ->
-                    savedPages.SaveableStateProvider(current) {
+                    savedPages.SaveableStateProvider(
+                        if (current == "servers") current else "$current ${session.server?.id}"
+                    ) {
                         when (current) {
                             "info" -> ServerInfo(app, session)
                             "servers" ->
@@ -249,7 +264,9 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                     onBrowse = { sheet = "directory" },
                                     onSession = { page = "channels" },
                                     onFavorite = {
-                                        app.store.saveServer(it.copy(favorite = !it.favorite))
+                                        app.saving {
+                                            app.store.saveServer(it.copy(favorite = !it.favorite))
+                                        }
                                     },
                                 )
                             "channels" ->
@@ -258,9 +275,11 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                     settings.hideEmpty,
                                     transmitting,
                                     onHideEmpty = {
-                                        app.store.saveSettings(
-                                            settings.copy(hideEmpty = !settings.hideEmpty)
-                                        )
+                                        app.saving {
+                                            app.store.updateSettings {
+                                                it.copy(hideEmpty = !it.hideEmpty)
+                                            }
+                                        }
                                     },
                                     onJoin = app.client::join,
                                     onUser = ::showUser,
@@ -346,30 +365,44 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                 draft,
                                 app,
                                 onSave = {
-                                    app.store.saveServer(it)
-                                    sheet = null
+                                    app.saving {
+                                        app.store.saveServer(it)
+                                        sheet = null
+                                    }
                                 },
                                 onConnect = {
                                     sheet = null
                                     connect(it)
                                 },
                                 onDelete = {
-                                    app.store.deleteServer(draft.id)
-                                    sheet = null
+                                    app.saving {
+                                        app.store.deleteServer(draft.id)
+                                        sheet = null
+                                    }
                                 },
                                 onDismiss = { sheet = null },
                             )
                         "settings" -> SettingsScreen(app, settings) { sheet = null }
                         "directory" ->
                             DirectoryScreen {
+                                // A nearby server is listed by its address. Saving it under that
+                                // id again would replace the entry with its password and settings.
                                 draft =
                                     it.copy(
-                                        username = it.username.ifBlank { settings.defaultUsername }
+                                        id = UUID.randomUUID().toString(),
+                                        username = settings.defaultUsername,
                                     )
                                 sheet = "server"
                             }
-                        "user" ->
-                            session.users[user]?.let { selected ->
+                        "user" -> {
+                            val selected = session.users[user]
+                            if (selected == null)
+                                EmptyState(
+                                    Icons.Rounded.PersonOff,
+                                    "Gone",
+                                    "This person has left the server.",
+                                )
+                            else
                                 UserSheet(
                                     app,
                                     session,
@@ -381,11 +414,17 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                     },
                                     dismiss = { sheet = null },
                                 )
-                            }
-                        "channel" ->
-                            session.channels[channel]?.let { selected ->
-                                ChannelSheet(app, session, selected) { sheet = null }
-                            }
+                        }
+                        "channel" -> {
+                            val selected = session.channels[channel]
+                            if (selected == null)
+                                EmptyState(
+                                    Icons.Rounded.Tag,
+                                    "Channel removed",
+                                    "This channel no longer exists.",
+                                )
+                            else ChannelSheet(app, session, selected) { sheet = null }
+                        }
                         "whisper" -> WhisperSheet(app, session) { sheet = null }
                     }
                 }

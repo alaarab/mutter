@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { startEnvironment, openClient } from './harness.mjs';
+
+const RECORD_ENCODER = `
+  window.encoderBitrates = [];
+  const configure = AudioEncoder.prototype.configure;
+  AudioEncoder.prototype.configure = function (config) {
+    window.encoderBitrates.push(config.bitrate);
+    return configure.call(this, config);
+  };
+`;
+
+const LAST_TOAST = `[...document.querySelectorAll('.toast')].at(-1)?.textContent`;
+
+test('voice is encoded within the bandwidth the server allows', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  environment.server.config.maxBandwidth = 48_000;
+  const page = await openClient(environment, 'Alpha', { initScript: RECORD_ENCODER });
+  await page.waitFor('window.encoderBitrates.at(-1) === 30400', { label: 'the default 40 kbit/s is lowered' });
+  await page.eval('mutter.audio.setBitrate(96000)');
+  assert.equal(await page.eval('window.encoderBitrates.at(-1)'), 30_400);
+  await page.eval('mutter.audio.setBitrate(16000)');
+  assert.equal(await page.eval('window.encoderBitrates.at(-1)'), 16_000);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('names, statuses and the server menu do what they show', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const alpha = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+
+  await t.test('the welcome message has no clickable name, a person’s message does', async () => {
+    await bravo.eval(`mutter.client.sendText('hello')`);
+    await alpha.waitFor(`document.querySelector('#messages button.author')?.textContent === 'Bravo'`);
+    assert.equal(await alpha.eval(`document.querySelectorAll('#messages button.author').length`), 1);
+    await alpha.click('#messages button.author');
+    await alpha.waitFor(`document.querySelector('#popover.profile')?.textContent.includes('Bravo')`, { label: 'Bravo’s profile' });
+    await alpha.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  });
+
+  await t.test('speaking and muted statuses have their own colours', async () => {
+    const statusShows = (statusClass) => alpha.waitFor(
+      `(() => {
+        const status = document.querySelector('.member .status.${statusClass}');
+        if (!status) return false;
+        const probe = document.createElement('i');
+        probe.style.color = 'var(--${statusClass})';
+        status.append(probe);
+        const matches = getComputedStyle(status).color === getComputedStyle(probe).color;
+        probe.remove();
+        return matches;
+      })()`,
+      { label: `a ${statusClass} status in its own colour` }
+    );
+    // Bravo's test tone opens the voice gate by itself.
+    await statusShows('speaking');
+    await bravo.click('#muteBtn');
+    await alpha.click('#muteBtn');
+    await statusShows('muted');
+  });
+
+  await t.test('copying the address reports whether it worked', async () => {
+    for (const [result, message] of [['resolve()', 'Address copied'], ['reject(new Error())', 'Could not copy']]) {
+      await alpha.eval(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.${result} } })`);
+      await alpha.click('#serverHead');
+      await alpha.waitFor(`[...document.querySelectorAll('#popover button')].some((item) => item.textContent.includes('Copy address'))`);
+      await alpha.eval(`[...document.querySelectorAll('#popover button')].find((item) => item.textContent.includes('Copy address')).click()`);
+      await alpha.waitFor(`${LAST_TOAST}?.includes('${message}')`, { label: message });
+    }
+  });
+
+  await t.test('a name whose person left says so', async () => {
+    await bravo.eval(`mutter.client.disconnect()`);
+    await alpha.waitFor('mutter.client.users.size === 1');
+    await alpha.click('#messages button.author');
+    await alpha.waitFor(`${LAST_TOAST}?.includes('Bravo is no longer connected')`);
+  });
+  assert.deepEqual(alpha.errors(), []);
+});

@@ -1,10 +1,10 @@
 package com.alaarab.mutter.ui
 
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -18,7 +18,6 @@ import com.alaarab.mutter.data.*
 
 @Composable
 fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Unit) {
-    val now = sessionTime()
     var held by remember { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptyList<Int>()) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -54,7 +53,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    UserAvatar(user, now)
+                    UserAvatar(user)
                     ToggleRow(
                         user.name,
                         user.session in selected,
@@ -65,17 +64,24 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
         else {
             items(state.channels.values.sortedBy { it.name }) { item ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { channel = item.id },
+                    Modifier.fillMaxWidth()
+                        .selectable(
+                            channel == item.id,
+                            role = Role.RadioButton,
+                            onClick = { channel = item.id },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RadioButton(channel == item.id, { channel = item.id })
+                    RadioButton(channel == item.id, null, Modifier.size(48.dp))
                     Text(item.name)
                 }
             }
             item { ToggleRow("Include subchannels", children, { children = it }) }
         }
         item {
-            val enabled = if (targetMode == "people") selected.isNotEmpty() else channel != null
+            val enabled =
+                if (targetMode == "people") selected.any { it in state.users }
+                else channel in state.channels
             Box(
                 Modifier.fillMaxWidth()
                     .height(64.dp)
@@ -100,18 +106,10 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                     }
                     .pointerInput(enabled) {
                         if (enabled)
-                            detectTapGestures(
-                                onPress = {
-                                    held = true
-                                    app.audio.whisperHeld = true
-                                    try {
-                                        tryAwaitRelease()
-                                    } finally {
-                                        held = false
-                                        app.audio.whisperHeld = false
-                                    }
-                                }
-                            )
+                            detectHold { holding ->
+                                held = holding
+                                app.audio.whisperHeld = holding
+                            }
                     },
                 contentAlignment = Alignment.Center,
             ) {

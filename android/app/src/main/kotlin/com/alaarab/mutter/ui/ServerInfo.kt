@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alaarab.mutter.MutterApplication
+import com.alaarab.mutter.audio.VoiceBitrate
 import com.alaarab.mutter.data.*
 import com.alaarab.mutter.protocol.Proto
 
@@ -26,6 +27,11 @@ fun ServerInfo(app: MutterApplication, state: SessionState) {
     var editing by remember { mutableStateOf<Int?>(null) }
     var name by rememberSaveable { mutableStateOf("") }
     var removing by remember { mutableStateOf<Int?>(null) }
+    // The server doesn't confirm a change to its accounts, so ask for the list again after one.
+    fun changeAccount(change: Proto) {
+        app.client.action(18, Proto().message(1, change))
+        app.client.action(18, Proto())
+    }
     LazyColumn(
         Modifier.fillMaxWidth().testTag("serverDetails"),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
@@ -55,7 +61,8 @@ fun ServerInfo(app: MutterApplication, state: SessionState) {
                 SectionDivider()
                 DetailRow("Ping", "${state.ping} ms")
                 SectionDivider()
-                DetailRow("Codec", "Opus ${settings.bitrate / 1000} kbit/s · 20 ms")
+                val bitrate = VoiceBitrate.limited(settings.bitrate, state.maxBandwidth)
+                DetailRow("Codec", "Opus ${bitrate / 1000} kbit/s · 20 ms")
             }
         }
         item {
@@ -124,10 +131,7 @@ fun ServerInfo(app: MutterApplication, state: SessionState) {
             confirmButton = {
                 TextButton(
                     {
-                        app.client.action(
-                            18,
-                            Proto().message(1, Proto().number(1, id).text(2, name)),
-                        )
+                        changeAccount(Proto().number(1, id).text(2, name))
                         editing = null
                     },
                     enabled = name.isNotBlank(),
@@ -145,7 +149,7 @@ fun ServerInfo(app: MutterApplication, state: SessionState) {
             text = { Text(state.registeredUsers[id].orEmpty()) },
             confirmButton = {
                 TextButton({
-                    app.client.action(18, Proto().message(1, Proto().number(1, id)))
+                    changeAccount(Proto().number(1, id))
                     removing = null
                 }) {
                     Text("Remove")

@@ -163,7 +163,12 @@ class VoiceAudio(
                     if (count < 0) error("Microphone read failed ($count)")
                     if (count == 0) continue
                     val settings = store.settings.value
-                    if (bitrate != settings.bitrate) {
+                    val wantedBitrate =
+                        VoiceBitrate.limited(
+                            settings.bitrate,
+                            client.state.value.maxBandwidth,
+                        )
+                    if (bitrate != wantedBitrate) {
                         encoder?.stop()
                         encoder?.release()
                         encoder =
@@ -175,7 +180,7 @@ class VoiceAudio(
                                             1,
                                         )
                                         .apply {
-                                            setInteger(MediaFormat.KEY_BIT_RATE, settings.bitrate)
+                                            setInteger(MediaFormat.KEY_BIT_RATE, wantedBitrate)
                                             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1920)
                                         },
                                     null,
@@ -184,7 +189,7 @@ class VoiceAudio(
                                 )
                                 start()
                             }
-                        bitrate = settings.bitrate
+                        bitrate = wantedBitrate
                     }
                     var sum = 0.0
                     for (index in 0 until count) {

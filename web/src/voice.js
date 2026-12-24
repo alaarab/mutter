@@ -17,6 +17,18 @@ const AUDIO_FIELD_WIRE_TYPES = {
   16: WIRE_VARINT,
 };
 
+// Servers drop voice that goes over their limit, and count each packet's IP,
+// UDP, encryption and voice headers towards it.
+const PACKET_OVERHEAD_BITS = (20 + 8 + 4 + 12) * 8;
+const MIN_BITRATE = 8000;
+
+export function bitrateWithin(maxBandwidth, bitrate, packetsPerSecond) {
+  if (!maxBandwidth) {
+    return bitrate;
+  }
+  return Math.max(MIN_BITRATE, Math.min(bitrate, maxBandwidth - PACKET_OVERHEAD_BITS * packetsPerSecond));
+}
+
 function pushBigEndian(out, value, byteCount) {
   for (let shift = BigInt(8 * (byteCount - 1)); shift >= 0n; shift -= 8n) {
     out.push(Number((value >> shift) & 0xffn));

@@ -38,6 +38,8 @@ public final class MumbleClient {
     public weak var voiceSink: VoiceSink?
     public var certificateTrust: ((CertificateTrustQuestion) async -> Bool)?
     public var didAcceptCertificate: ((ServerEndpoint, ServerCertificateInfo) -> Void)?
+    /// The server changed its limit while connected. The first one arrives with `.connected`.
+    public var didChangeBandwidthLimit: (@MainActor () -> Void)?
     public var onPluginData: (@MainActor (PluginDataTransmissionMessage) -> Void)?
     public var prepareMessageForDisplay: ((String) -> Void)?
 
@@ -383,8 +385,11 @@ public final class MumbleClient {
             handleServerSync(sync)
 
         case .serverConfig(let config):
-            ui { session in
-                if let maxBandwidth = config.maxBandwidth { session.serverInfo.maxBandwidth = maxBandwidth }
+            ui { [didChangeBandwidthLimit] session in
+                if let maxBandwidth = config.maxBandwidth {
+                    session.serverInfo.maxBandwidth = maxBandwidth
+                    didChangeBandwidthLimit?()
+                }
                 if let welcome = config.welcomeText, session.serverInfo.welcomeText == nil { session.serverInfo.welcomeText = welcome }
                 if let allowHTML = config.allowHtml { session.serverInfo.allowHTML = allowHTML }
                 session.serverInfo.messageLength = config.messageLength

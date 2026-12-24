@@ -2,6 +2,7 @@ package com.alaarab.mutter.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
@@ -15,6 +16,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alaarab.mutter.MutterApplication
 import com.alaarab.mutter.data.*
+import kotlinx.coroutines.launch
+
+// The error follows the three labelled cards.
+private const val ERROR_ITEM = 6
 
 @Composable
 fun ServerEditor(
@@ -34,6 +39,8 @@ fun ServerEditor(
     var identity by rememberSaveable { mutableStateOf(server.identity) }
     var error by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf(false) }
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val servers by app.store.servers.collectAsStateWithLifecycle()
     val identities by app.store.identities.collectAsStateWithLifecycle()
     val focus = LocalFocusManager.current
@@ -41,25 +48,20 @@ fun ServerEditor(
     fun submit(action: (Server) -> Unit) {
         focus.clearFocus()
         keyboard?.hide()
-        val address = host.text.toString()
-        val user = username.text.toString()
-        val parsed = port.text.toString().toIntOrNull()
-        if (
-            address.isBlank() ||
-                user.isBlank() ||
-                parsed == null ||
-                parsed !in 1..65535 ||
-                address.contains(Regex("[\\s/]"))
-        ) {
+        val edited =
+            server.withLogin(
+                host.text.toString(),
+                port.text.toString(),
+                username.text.toString(),
+            )
+        if (edited == null) {
             error = "Enter a host name, a port from 1–65535, and your username."
+            scope.launch { list.animateScrollToItem(ERROR_ITEM) }
             return
         }
         action(
-            server.copy(
+            edited.copy(
                 name = name.text.toString().trim(),
-                host = address.trim(),
-                port = parsed,
-                username = user.trim(),
                 password = password.text.toString(),
                 tokens =
                     tokens.text.toString().split(',').map { it.trim() }.filter { it.isNotEmpty() },
@@ -77,6 +79,7 @@ fun ServerEditor(
         }
         LazyColumn(
             Modifier.fillMaxWidth().weight(1f, fill = false).imePadding(),
+            state = list,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

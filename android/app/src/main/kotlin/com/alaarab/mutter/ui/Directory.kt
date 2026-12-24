@@ -3,6 +3,8 @@ package com.alaarab.mutter.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -17,18 +19,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.alaarab.mutter.data.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 @Composable
 fun ServerLatency(server: Server) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val probe by
-        produceState<Probe?>(null, server.host, server.port) {
-            while (isActive) {
-                value = Discovery.probe(server)
-                delay(30000)
+        produceState<Probe?>(null, server.host, server.port, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (isActive) {
+                    value = Discovery.probe(server)
+                    delay(30000)
+                }
             }
         }
     Hint(probe?.let { "${it.users}/${it.capacity} · ${it.ping} ms" } ?: "")
@@ -37,18 +46,33 @@ fun ServerLatency(server: Server) {
 @Composable
 fun DirectoryScreen(select: (Server) -> Unit) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
     var tab by rememberSaveable { mutableStateOf("public") }
     var query by rememberSaveable { mutableStateOf("") }
     var directory by remember { mutableStateOf<List<Server>>(emptyList()) }
     var local by remember { mutableStateOf<List<Server>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var failed by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     fun canDiscover() = Build.VERSION.SDK_INT < 37 ||
         context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
     var localAccess by remember { mutableStateOf(canDiscover()) }
     val localPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         localAccess = it
+        // Android stops showing its prompt after the second refusal.
+        if (
+            !it &&
+                Build.VERSION.SDK_INT >= 37 &&
+                activity?.shouldShowRequestPermissionRationale(
+                    Manifest.permission.ACCESS_LOCAL_NETWORK
+                ) == false
+        )
+            Toast.makeText(
+                    context,
+                    "Allow nearby devices for Mutter in Android settings to find local servers.",
+                    Toast.LENGTH_LONG,
+                )
+                .show()
     }
     LifecycleResumeEffect(Unit) {
         localAccess = canDiscover()
@@ -56,20 +80,24 @@ fun DirectoryScreen(select: (Server) -> Unit) {
     }
     LaunchedEffect(retry) {
         loading = true
+        failed = false
         try {
             directory = Discovery.directory()
-            error = null
-        } catch (failure: Exception) {
-            error = failure.message
-        } finally {
-            loading = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failed = true
         }
+        loading = false
     }
-    LaunchedEffect(tab, localAccess) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(tab, localAccess, lifecycle) {
         if (tab != "local" || !localAccess) return@LaunchedEffect
         try {
-            Discovery.local(context).collect { server ->
-                local = local.filterNot { it.id == server.id } + server
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                Discovery.local(context).collect { server ->
+                    local = local.filterNot { it.id == server.id } + server
+                }
             }
         } catch (_: SecurityException) {
             localAccess = false
@@ -96,7 +124,7 @@ fun DirectoryScreen(select: (Server) -> Unit) {
             )
         }
         if (tab == "public" && loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        if (tab == "public" && error != null)
+        if (tab == "public" && failed)
             item {
                 AppCard(Modifier.fillMaxWidth()) {
                     IconWell(Icons.Rounded.CloudOff, LocalPalette.current.muted)

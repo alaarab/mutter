@@ -134,6 +134,15 @@ const messages = new MessageList($('messages'), {
     input.focus();
     autoGrowComposer();
   },
+  onAuthor: (anchor, { senderSession, senderName }) => {
+    // Sessions are reused, so the name has to match as well.
+    const user = client.users.get(senderSession);
+    if (user?.name === senderName) {
+      openProfile(anchor, user);
+    } else {
+      toast(`${senderName} is no longer connected`);
+    }
+  },
   onMessageUser: (session) => {
     setScope({ sessions: [session] });
     $('chatInput').focus();

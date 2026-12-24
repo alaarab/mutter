@@ -43,24 +43,16 @@ fun ChannelsScreen(
     onChannel: (Int) -> Unit,
 ) {
     val p = LocalPalette.current
-    val now = sessionTime()
     val searchField = rememberTextFieldState()
     val query = searchField.text.toString()
     var collapsed by rememberSaveable { mutableStateOf(emptyList<Int>()) }
+    val counts =
+        remember(state.channels, state.users) { headcounts(state.channels, state.users.values) }
     val rows =
         remember(state.channels, state.users, query, collapsed, hideEmpty) {
             val result = mutableListOf<TreeRow>()
             val users = state.users.values.groupBy { it.channel }
             val children = state.channels.values.filter { it.id != it.parent }.groupBy { it.parent }
-            val occupied = mutableSetOf(0)
-            for (user in state.users.values) {
-                var id: Int? = user.channel
-                val seen = mutableSetOf<Int>()
-                while (id != null && seen.add(id)) {
-                    occupied.add(id)
-                    id = state.channels[id]?.parent
-                }
-            }
             if (query.isNotBlank()) {
                 val search = query.trim()
                 state.channels.values
@@ -77,7 +69,7 @@ fun ChannelsScreen(
                     if (
                         !seen.add(channel.id) ||
                             depth > 32 ||
-                            (hideEmpty && channel.id !in occupied)
+                            (hideEmpty && channel.id != 0 && channel.id !in counts)
                     )
                         return
                     result.add(TreeRow(channel = channel, depth = depth))
@@ -157,14 +149,7 @@ fun ChannelsScreen(
                 if (row.channel != null) {
                     val channel = row.channel
                     val mine = state.self?.channel == channel.id
-                    val count =
-                        state.users.values.count { user ->
-                            var id: Int? = user.channel
-                            val seen = mutableSetOf<Int>()
-                            while (id != null && id != channel.id && seen.add(id)) id =
-                                state.channels[id]?.parent
-                            id == channel.id
-                        }
+                    val count = counts[channel.id] ?: 0
                     Row(
                         Modifier.fillMaxWidth()
                             .background(if (mine) p.accent.copy(alpha = .10f) else p.background)
@@ -236,7 +221,7 @@ fun ChannelsScreen(
                 } else
                     row.user?.let { original ->
                         val user = original.withLocalSpeech(state.me, transmitting)
-                        val speaking = userStatus(user, now) == "Speaking"
+                        val speaking = userStatus(user) == "Speaking"
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable { onUser(user.session) }
@@ -250,7 +235,7 @@ fun ChannelsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            UserAvatar(user, now, 30)
+                            UserAvatar(user, 30)
                             Column(Modifier.weight(1f)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,

@@ -9,8 +9,9 @@ public struct LANServer: Identifiable, Hashable, Sendable {
 }
 
 public final class LANBrowser {
-    private var browser: NWBrowser?
+    // Network callbacks arrive on this queue, so everything below is only touched there.
     private let queue = DispatchQueue(label: "mutter.lan-browser")
+    private var browser: NWBrowser?
     private var resolving: [String: NWConnection] = [:]
     private var found: [String: LANServer] = [:]
 
@@ -19,7 +20,15 @@ public final class LANBrowser {
     public init() {}
 
     public func start() {
-        stop()
+        queue.async { self.startBrowsing() }
+    }
+
+    public func stop() {
+        queue.async { self.stopBrowsing() }
+    }
+
+    private func startBrowsing() {
+        stopBrowsing()
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
         let browser = NWBrowser(for: .bonjour(type: "_mumble._tcp", domain: nil), using: parameters)
@@ -33,7 +42,7 @@ public final class LANBrowser {
         browser.start(queue: queue)
     }
 
-    public func stop() {
+    private func stopBrowsing() {
         browser?.cancel()
         browser = nil
         for (_, connection) in resolving { connection.cancel() }
@@ -92,7 +101,7 @@ public final class LANBrowser {
 
     private func publish() {
         let list = found.values.sorted { $0.name < $1.name }
-        DispatchQueue.main.async { [onUpdate] in onUpdate?(list) }
+        DispatchQueue.main.async { self.onUpdate?(list) }
     }
 }
 #endif

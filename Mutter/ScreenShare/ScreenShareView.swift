@@ -193,7 +193,7 @@ struct ShareBanner: View {
         if !shares.isEmpty, !model.screenShare.isWatching {
             Button { model.screenShare.watchAll() } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: shares.count > 1 ? "rectangle.stack.fill" : "rectangle.on.rectangle.fill")
+                    Image(systemName: shares.count > 1 ? "rectangle.stack.fill" : shares[0].symbol)
                         .font(.icon(17, .semibold))
                         .foregroundStyle(Theme.speaking)
                         .frame(width: 28)
@@ -216,7 +216,7 @@ struct ShareBanner: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("watch-shares")
-            .accessibilityHint(shares.count > 1 ? "Opens every shared screen" : "Opens the shared screen")
+            .accessibilityHint(shares.count > 1 ? "Opens all \(shares.count) \(Self.plural(for: shares))" : "Opens the shared \(shares[0].noun)")
             .background(Theme.speaking.opacity(0.12))
             .overlay(alignment: .bottom) { Divider().overlay(Theme.separator) }
             .accessibilityElement(children: .contain)
@@ -234,8 +234,12 @@ struct ShareBanner: View {
     }
 
     static func detail(for shares: [ActiveShare]) -> String {
-        guard shares.count == 1, let share = shares.first else { return "\(shares.count) screens · tap a preview to switch" }
+        guard shares.count == 1, let share = shares.first else { return "\(shares.count) \(plural(for: shares)) · tap a preview to switch" }
         return share.width > 0 ? "\(share.title) · \(share.width)×\(share.height)" : share.title
+    }
+
+    private static func plural(for shares: [ActiveShare]) -> String {
+        shares.contains { $0.isCamera } ? "videos" : "screens"
     }
 }
 
@@ -493,12 +497,12 @@ private struct ShareThumbnail: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button { model.screenShare.focus(watch.id) } label: { Label("Show large", systemImage: "arrow.up.left.and.arrow.down.right") }
-            Button(role: .destructive) { model.screenShare.stopWatching(watch.id) } label: { Label("Stop watching \(name)'s screen", systemImage: "eye.slash") }
+            Button(role: .destructive) { model.screenShare.stopWatching(watch.id) } label: { Label("Stop watching \(name)'s \(watch.share.noun)", systemImage: "eye.slash") }
         }
-        .accessibilityLabel("\(name)'s screen")
+        .accessibilityLabel("\(name)'s \(watch.share.noun)")
         .accessibilityValue(watch.isLive ? "Live" : watch.connectionState)
-        .accessibilityHint("Shows this screen large")
-        .accessibilityAction(named: "Stop watching \(name)'s screen") { model.screenShare.stopWatching(watch.id) }
+        .accessibilityHint("Shows this \(watch.share.noun) large")
+        .accessibilityAction(named: "Stop watching \(name)'s \(watch.share.noun)") { model.screenShare.stopWatching(watch.id) }
         .accessibilityIdentifier("share-thumbnail-\(name)")
     }
 }
@@ -523,7 +527,7 @@ private struct UnwatchedShareThumbnail: View {
             .contentShape(RoundedRectangle(cornerRadius: Theme.radiusMedium, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Watch \(name)'s screen")
+        .accessibilityLabel("Watch \(name)'s \(share.noun)")
         .accessibilityIdentifier("share-thumbnail-\(name)")
     }
 }

@@ -160,7 +160,13 @@ export class MessageList {
   }
 
   meta(message) {
-    const meta = el('div', { className: 'meta' }, el('span', { className: 'author', textContent: message.senderName ?? '…' }));
+    const isPerson = message.senderSession !== undefined;
+    const author = el(isPerson ? 'button' : 'span', { className: 'author', textContent: message.senderName ?? '…' });
+    if (isPerson) {
+      author.type = 'button';
+      author.onclick = () => this.ctx.onAuthor?.(author, message);
+    }
+    const meta = el('div', { className: 'meta' }, author);
     meta.append(el('time', { textContent: shortTime(message.date), title: message.date.toLocaleString() }));
     const tag = scopeTag(message.scope, this.ctx.client);
     if (tag) {

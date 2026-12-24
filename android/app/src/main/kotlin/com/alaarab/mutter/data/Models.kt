@@ -103,6 +103,7 @@ data class SessionState(
     val certificate: CertificatePrompt? = null,
     val maxImage: Int = 131072,
     val maxText: Int = 5000,
+    val maxBandwidth: Int = 0,
     val userStats: String? = null,
     val registeredUsers: Map<Int, String> = emptyMap(),
     val log: List<String> = emptyList(),

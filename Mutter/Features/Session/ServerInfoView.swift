@@ -49,7 +49,7 @@ struct ServerInfoView: View {
                 LabeledContent("Ping (UDP)", value: stats.udpPingAverageMs > 0 ? "\(Int(stats.udpPingAverageMs)) ms" : "—")
                 LabeledContent("Packets", value: "\(stats.udpGood) good · \(stats.udpLate) late · \(stats.udpLost) lost")
                 LabeledContent("Data", value: "\(format(stats.bytesIn)) in · \(format(stats.bytesOut)) out")
-                LabeledContent("Codec", value: "Opus \(model.settings.bitrate / 1000) kbit/s · \(model.settings.frameMilliseconds) ms")
+                LabeledContent("Codec", value: "Opus \(model.audio.bitrate / 1000) kbit/s · \(model.settings.frameMilliseconds) ms")
                 if !model.audio.currentRoute.isEmpty { LabeledContent("Audio route", value: model.audio.currentRoute) }
             } header: { SectionLabel(text: "Connection") }
             .themedRows()

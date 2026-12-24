@@ -528,13 +528,12 @@ input[type=range] {
   background: var(--online);
 }
 
-.status.speaking {
-  color: var(--speaking);
+.status {
+  color: var(--muted);
 }
 
-.status.muted,
-.status.deaf {
-  color: var(--muted);
+.status.speaking {
+  color: var(--speaking);
 }
 
 .status.live {
@@ -929,7 +928,6 @@ input[type=range] {
 
 .user .status {
   font-size: 10.5px;
-  color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1540,10 +1538,14 @@ body[data-tab="screen"] #stage {
   font-weight: 650;
   font-size: 14px;
   color: var(--ink);
+}
+
+.row button.author {
+  text-align: start;
   cursor: pointer;
 }
 
-.row .author:hover {
+.row button.author:hover {
   text-decoration: underline;
 }
 
@@ -2258,7 +2260,6 @@ body[data-members="off"] #members {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--muted);
 }
 
 .stage {

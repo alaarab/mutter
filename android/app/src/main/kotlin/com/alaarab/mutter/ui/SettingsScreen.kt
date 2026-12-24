@@ -59,7 +59,10 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
-    fun save(change: Settings.() -> Settings) = app.store.updateSettings(change)
+    fun save(change: Settings.() -> Settings) = app.saving { app.store.updateSettings(change) }
+    val version = remember {
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+    }
 
     val defaultUsername =
         rememberSettingField(settings.defaultUsername) { save { copy(defaultUsername = it) } }
@@ -140,7 +143,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             "Default username",
                                         )
                                     }
-                                    Hint("Used for quick connect and new servers.")
+                                    Hint("Used for new servers.")
                                 }
                                 item { SectionLabel("Appearance") }
                                 item {
@@ -274,7 +277,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             else "Copy connection log"
                                         )
                                     }
-                                    Hint("Mutter · Android · 0.1.0")
+                                    Hint("Mutter · Android · $version")
                                 }
                             }
                             "voice" -> {
@@ -304,6 +307,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                                     mutableFloatStateOf(settings.threshold)
                                                 }
                                             AppSlider(
+                                                "Voice activation threshold",
                                                 pendingThreshold,
                                                 { pendingThreshold = it },
                                                 valueRange = 0.005f..0.15f,

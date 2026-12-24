@@ -9,6 +9,19 @@ public enum VoiceWireFormat: Sendable {
     }
 }
 
+public enum VoiceBitrate {
+    /// Servers drop voice that goes over their limit, and count each packet's
+    /// IP, UDP, encryption and voice headers towards it.
+    private static let packetOverheadBits = (20 + 8 + 4 + 12) * 8
+    private static let minimum = 8000
+
+    public static func limited(_ bitrate: Int, maxBandwidth: UInt32?, frameMilliseconds: Int) -> Int {
+        guard let maxBandwidth, maxBandwidth > 0, frameMilliseconds > 0 else { return bitrate }
+        let overhead = packetOverheadBits * 1000 / frameMilliseconds
+        return max(minimum, min(bitrate, Int(maxBandwidth) - overhead))
+    }
+}
+
 public struct VoiceTargetID: RawRepresentable, Hashable, Sendable {
     public let rawValue: UInt8
     public init(rawValue: UInt8) { self.rawValue = rawValue & 0x1F }

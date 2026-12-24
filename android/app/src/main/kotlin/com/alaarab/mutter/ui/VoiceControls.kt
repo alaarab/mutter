@@ -6,7 +6,9 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
+import android.widget.Toast
 import androidx.core.content.ContextCompat
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -50,6 +52,7 @@ fun VoiceControls(
 ) {
     val p = LocalPalette.current
     val context = LocalContext.current
+    val activity = LocalActivity.current
     var microphoneGranted by remember {
         mutableStateOf(
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
@@ -65,8 +68,21 @@ fun VoiceControls(
         microphoneGranted = granted
     }
     val microphone =
-        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             refreshMicrophone()
+            // Android stops showing its prompt after the second refusal.
+            if (
+                !granted &&
+                    activity?.shouldShowRequestPermissionRationale(
+                        Manifest.permission.RECORD_AUDIO
+                    ) == false
+            )
+                Toast.makeText(
+                        context,
+                        "Allow the microphone for Mutter in Android settings to talk.",
+                        Toast.LENGTH_LONG,
+                    )
+                    .show()
         }
     val screenCaptureConsent =
         rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -165,6 +181,7 @@ fun VoiceControls(
                 "Toggle mute",
                 if (state.self?.selfMute == true) p.danger else p.ink,
                 state.self?.selfMute == true,
+                if (state.self?.selfMute == true) "Muted" else "Not muted",
             ) {
                 val unmuting = state.self?.selfMute == true
                 app.client.mute(!unmuting)
@@ -176,6 +193,7 @@ fun VoiceControls(
                 "Toggle deafen",
                 if (state.self?.selfDeaf == true) p.danger else p.ink,
                 state.self?.selfDeaf == true,
+                if (state.self?.selfDeaf == true) "Deafened" else "Not deafened",
             ) {
                 app.client.deafen(state.self?.selfDeaf != true)
             }
@@ -196,7 +214,9 @@ fun VoiceControls(
                                 if (speaker == preferences.speaker) Icon(Icons.Rounded.Check, null)
                             },
                             onClick = {
-                                app.store.saveSettings(preferences.copy(speaker = speaker))
+                                app.saving {
+                                    app.store.updateSettings { it.copy(speaker = speaker) }
+                                }
                                 app.audio.route()
                                 output = false
                             },
@@ -221,7 +241,9 @@ fun VoiceControls(
                                 },
                                 onClick = {
                                     app.audio.held = false
-                                    app.store.saveSettings(preferences.copy(voiceMode = mode))
+                                    app.saving {
+                                        app.store.updateSettings { it.copy(voiceMode = mode) }
+                                    }
                                     menu = false
                                 },
                             )
@@ -296,21 +318,16 @@ fun VoiceControls(
                     }
                     .testTag("talkButton")
                     .pointerInput(microphoneGranted) {
-                        detectTapGestures(
-                            onPress = {
-                                if (!microphoneGranted) {
-                                    microphone.launch(Manifest.permission.RECORD_AUDIO)
-                                    return@detectTapGestures
-                                }
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                app.audio.held = true
-                                try {
-                                    tryAwaitRelease()
-                                } finally {
-                                    app.audio.held = false
-                                }
+                        if (microphoneGranted)
+                            detectHold { holding ->
+                                if (holding)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                app.audio.held = holding
                             }
-                        )
+                        else
+                            detectTapGestures {
+                                microphone.launch(Manifest.permission.RECORD_AUDIO)
+                            }
                     }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 contentAlignment = Alignment.Center,

@@ -598,6 +598,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                         me = session,
                         channels = freshRoster.channels,
                         permissions = f.long(4),
+                        maxBandwidth = f.int(2),
                         welcome = SessionLimits.messageHtml(f.text(3)),
                         reconnectAttempt = 0,
                         error = null,
@@ -750,7 +751,11 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 }
             24 ->
                 mutableState.update {
-                    it.copy(maxText = f.int(4, it.maxText), maxImage = f.int(5, it.maxImage))
+                    it.copy(
+                        maxBandwidth = f.int(1, it.maxBandwidth),
+                        maxText = f.int(4, it.maxText),
+                        maxImage = f.int(5, it.maxImage),
+                    )
                 }
             26 -> if (link.synced) onPlugin(f.int(1), f.text(4), f.bytes(3))
         }

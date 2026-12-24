@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import java.io.File
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -68,6 +69,9 @@ class AppStore(private val context: Context) {
             )
         } catch (error: Exception) {
             setAsideUnreadable("settings")
+            // Without its key, the old default identity would fail every connection from here on.
+            if (runCatching { identity("default") }.exceptionOrNull() is AEADBadTagException)
+                setAsideUnreadable("identity-default")
             mutableRecoveryNotice.value =
                 "Mutter couldn't read its saved servers and settings, so it started fresh. The unreadable copy is kept on this device."
             parseSaved(JSONObject())

@@ -130,7 +130,7 @@ struct VoiceBar: View {
                 }
             } else {
                 if model.settings.transmitMode == .voiceActivity {
-                    LevelMeter(level: audio.inputLevelDb, threshold: model.settings.vadThresholdDb, active: audio.isTransmitting)
+                    LevelMeter(level: audio.inputLevelDb, threshold: model.settings.autoSensitivity ? audio.effectiveThresholdDb : model.settings.vadThresholdDb, active: audio.isTransmitting)
                         .padding(.horizontal, 2)
                 }
                 if model.whisperTarget != nil && !model.isWhisperMode { WhisperHoldButton() }
@@ -179,7 +179,7 @@ struct WhisperHoldButton: View {
         .onHold(
             onPress: {
                 model.setWhisperHeld(true)
-                Haptics.impact(.rigid)
+                if model.settings.hapticsOnTransmit { Haptics.impact(.rigid) }
             },
             onRelease: { model.setWhisperHeld(false) }
         )
@@ -198,16 +198,13 @@ struct PushToTalkButton: View {
             if toggle {
                 Button {
                     model.audio.isPushToTalkPressed.toggle()
-                    Haptics.impact(.rigid)
+                    if model.settings.hapticsOnTransmit { Haptics.impact(.rigid) }
                 } label: { label }
                 .buttonStyle(.plain)
             } else {
                 label
                     .onHold(
-                        onPress: {
-                            model.beginHoldToTalk()
-                            Haptics.impact(.rigid)
-                        },
+                        onPress: { model.beginHoldToTalk() },
                         onRelease: { model.endHoldToTalk() }
                     )
             }

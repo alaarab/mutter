@@ -87,6 +87,11 @@ class AppIntegrationTest {
         }
         deliver(sender, """{"t":"stop","id":"share-255"}""")
         ui.runOnIdle { assertNull(app.shares.watching.value) }
+        deliver(sender, """{"t":"announce","id":"webcam","kind":"camera","title":"Camera"}""")
+        ui.runOnIdle {
+            val camera = app.shares.shares.value.single { it.camera }
+            assertEquals("ShareSecurity's camera", camera.title)
+        }
     }
 
     @Test
