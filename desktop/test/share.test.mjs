@@ -122,7 +122,7 @@ test('Electron desktop capture reaches an independent viewer, changes pixels, an
       const target = targetInfos.find(info => info.type === 'page' && info.url === `http://localhost:${port}${suffix}`);
       if (target) {
         const { sessionId } = await devtools.send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
-        const page = new Page({ devtools, verbose: !!process.env.VERBOSE }, sessionId, target.targetId);
+        const page = new Page({ devtools }, sessionId, target.targetId);
         await page.send('Page.enable');
         // Runtime.enable can execute Electron's preload bootstrap in the initial
         // empty document before startup data arrives (electron/electron#54149).
