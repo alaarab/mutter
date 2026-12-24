@@ -61,8 +61,8 @@ export async function startFakeServer({
   return server;
 }
 
-export class FakeMumbleServer extends EventEmitter {
-  constructor({ version, password, quiet, udp = true, loss = 0, jitterMs = 0 }) {
+class FakeMumbleServer extends EventEmitter {
+  constructor({ version, password, quiet, udp, loss, jitterMs }) {
     super();
     this.udpEnabled = udp;
     this.impairment = { loss, jitterMs };
@@ -79,7 +79,6 @@ export class FakeMumbleServer extends EventEmitter {
     this.channels = new Map(DEFAULT_CHANNELS.map((channel) => [channel.channelId, { ...channel }]));
     this.nextChannel = 5;
     this.config = { allowHtml: true, messageLength: 5000, imageMessageLength: 131072, maxUsers: 100 };
-    this.dropped = { plugin: 0, text: 0 };
     this.holdSync = false;
     this.blobRequests = [];
   }
@@ -124,7 +123,6 @@ export class FakeMumbleServer extends EventEmitter {
       bucket: PLUGIN_BUCKET.burst,
       bucketAt: Date.now(),
       idleTimer: null,
-      versionSeen: false,
       crypt: null,
       udpRemote: null,
       udpAt: 0,
@@ -165,7 +163,6 @@ export class FakeMumbleServer extends EventEmitter {
       this.users.delete(user.session);
       this.log(`${user.name} left`);
       this.broadcast(encode.userRemove({ session: user.session }));
-      this.emit('disconnect', user.session);
     });
   }
 
@@ -175,10 +172,6 @@ export class FakeMumbleServer extends EventEmitter {
       return;
     }
     const message = decode(type, payload);
-    if (type === MessageType.version) {
-      user.versionSeen = true;
-      return;
-    }
     if (type === MessageType.authenticate) {
       if (this.holdSync) {
         this.log(`holding ${message.username ?? '?'} before ServerSync`);
@@ -266,12 +259,6 @@ export class FakeMumbleServer extends EventEmitter {
     const user = this.users.get(session);
     user.comment = comment;
     this.broadcast(encode.userState({ session, comment }));
-  }
-
-  setDescription(channelId, description) {
-    const channel = this.channels.get(channelId);
-    channel.description = description;
-    this.broadcast(encode.channelState(channel));
   }
 
   authenticate(user, message) {
@@ -380,17 +367,10 @@ export class FakeMumbleServer extends EventEmitter {
       target.selfMute = true;
       delta.selfMute = true;
     }
-    if (message.pluginContext !== undefined) {
-      target.pluginContext = message.pluginContext;
-    }
-    if (message.pluginIdentity !== undefined) {
-      target.pluginIdentity = message.pluginIdentity;
-    }
     if (Object.keys(delta).length === 2) {
       return;
     }
     this.broadcast(encode.userState(delta));
-    this.emit('user-state', delta);
   }
 
   onChannelState(user, message) {
@@ -504,7 +484,6 @@ export class FakeMumbleServer extends EventEmitter {
       return;
     }
     if (!this.textAllowed(html)) {
-      this.dropped.text++;
       this.deny(sender, DenyType.textTooLong);
       return;
     }
@@ -519,7 +498,6 @@ export class FakeMumbleServer extends EventEmitter {
     for (const session of recipients) {
       this.sendTo(this.users.get(session), outgoing);
     }
-    this.emit('text', { from: sender.session, html, recipients: [...recipients] });
   }
 
   textAllowed(html) {
@@ -554,7 +532,6 @@ export class FakeMumbleServer extends EventEmitter {
   onPlugin(user, message) {
     const data = message.data ?? new Uint8Array(0);
     if (data.length > PLUGIN_MAX_BYTES) {
-      this.dropped.plugin++;
       this.log(`plugin data from ${user.name} too large (${data.length})`);
       this.emit('drop', { kind: 'plugin-size', from: user.session });
       return;
@@ -563,7 +540,6 @@ export class FakeMumbleServer extends EventEmitter {
     user.bucket = Math.min(PLUGIN_BUCKET.burst, user.bucket + ((now - user.bucketAt) / 1000) * PLUGIN_BUCKET.rate);
     user.bucketAt = now;
     if (user.bucket < 1) {
-      this.dropped.plugin++;
       this.log(`plugin data from ${user.name} rate-limited`);
       this.emit('drop', { kind: 'plugin-rate', from: user.session });
       return;
@@ -574,7 +550,6 @@ export class FakeMumbleServer extends EventEmitter {
     for (const session of receivers) {
       this.sendTo(this.users.get(session), outgoing);
     }
-    this.emit('plugin', { from: user.session, dataId: message.dataId, bytes: data.length, receivers });
   }
 
   onVoice(user, payload, via = 'tcp') {
@@ -587,9 +562,6 @@ export class FakeMumbleServer extends EventEmitter {
     }
     this.emit('voice', {
       session: user.session,
-      target: packet.target,
-      frameNumber: packet.frameNumber,
-      bytes: packet.opus.length,
       isTerminator: packet.isTerminator,
       via,
     });
@@ -665,7 +637,6 @@ export class FakeMumbleServer extends EventEmitter {
       if (encrypted) {
         this.udp.send(encrypted, remote.port, remote.address);
       }
-      this.emit('udp-ping', user.session);
       return;
     }
     this.onVoice(user, plain, 'udp');
@@ -744,8 +715,8 @@ const encode = {
     }
     return frame(MessageType.userState, writer.finish());
   },
-  userRemove({ session, actor, reason, ban }) {
-    return frame(MessageType.userRemove, new Writer().uint(1, session).uint(2, actor).string(3, reason).bool(4, ban).finish());
+  userRemove({ session }) {
+    return frame(MessageType.userRemove, new Writer().uint(1, session).finish());
   },
   userStats({ session, onlineSecs }) {
     const mappedLoopback = Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1]);
@@ -764,7 +735,7 @@ const encode = {
 const XML_TAG = /<(\/?)([A-Za-z][\w:.-]*)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y;
 const BARE_AMPERSAND = /&(?![A-Za-z]+;|#\d+;|#x[0-9A-Fa-f]+;)/;
 
-export function xmlWellFormed(html) {
+function xmlWellFormed(html) {
   const stack = [];
   let position = 0;
   while (position < html.length) {
