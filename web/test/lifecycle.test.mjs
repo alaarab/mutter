@@ -256,6 +256,7 @@ test('an empty terminator packet still ends the speaker’s stream', { timeout: 
   const page = await environment.browser.newPage(environment.bridge.url);
   const ended = await page.eval(`(async () => {
     const { AudioEngine } = await import('/app/audio.js');
+    const { normalizeSettings } = await import('/app/preferences.js');
     const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
     const packets = [];
     const encoder = new AudioEncoder({ output: (chunk) => { const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); packets.push(bytes); }, error() {} });
@@ -279,7 +280,7 @@ test('an empty terminator packet still ends the speaker’s stream', { timeout: 
       setSelfMute() {},
       setSelfDeaf() {},
     });
-    const engine = new AudioEngine(client, {});
+    const engine = new AudioEngine(client, normalizeSettings({}));
     await engine.start({ source: 'tone' });
     const voice = (frameNumber, opus, isTerminator = false) =>
       client.dispatchEvent(new CustomEvent('voice', { detail: { session: 2, frameNumber: BigInt(frameNumber), opus, isTerminator } }));
