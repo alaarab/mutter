@@ -181,6 +181,7 @@ fun VoiceControls(
                 "Toggle mute",
                 if (state.self?.selfMute == true) p.danger else p.ink,
                 state.self?.selfMute == true,
+                if (state.self?.selfMute == true) "Muted" else "Not muted",
             ) {
                 val unmuting = state.self?.selfMute == true
                 app.client.mute(!unmuting)
@@ -192,6 +193,7 @@ fun VoiceControls(
                 "Toggle deafen",
                 if (state.self?.selfDeaf == true) p.danger else p.ink,
                 state.self?.selfDeaf == true,
+                if (state.self?.selfDeaf == true) "Deafened" else "Not deafened",
             ) {
                 app.client.deafen(state.self?.selfDeaf != true)
             }

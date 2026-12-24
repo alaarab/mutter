@@ -141,7 +141,7 @@ fun HomeScreen(
                                     IconButton({ menu = server.id }, Modifier.size(32.dp)) {
                                         Icon(
                                             Icons.Rounded.MoreHoriz,
-                                            "Options for ${server.name}",
+                                            "Options for ${server.name.ifBlank { server.host }}",
                                             Modifier.size(18.dp),
                                             tint = p.muted,
                                         )

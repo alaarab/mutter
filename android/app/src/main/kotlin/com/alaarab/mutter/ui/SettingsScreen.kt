@@ -307,6 +307,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                                     mutableFloatStateOf(settings.threshold)
                                                 }
                                             AppSlider(
+                                                "Voice activation threshold",
                                                 pendingThreshold,
                                                 { pendingThreshold = it },
                                                 valueRange = 0.005f..0.15f,

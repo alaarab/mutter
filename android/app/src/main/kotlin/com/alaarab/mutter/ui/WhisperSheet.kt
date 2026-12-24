@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -63,17 +64,24 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
         else {
             items(state.channels.values.sortedBy { it.name }) { item ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { channel = item.id },
+                    Modifier.fillMaxWidth()
+                        .selectable(
+                            channel == item.id,
+                            role = Role.RadioButton,
+                            onClick = { channel = item.id },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RadioButton(channel == item.id, { channel = item.id })
+                    RadioButton(channel == item.id, null, Modifier.size(48.dp))
                     Text(item.name)
                 }
             }
             item { ToggleRow("Include subchannels", children, { children = it }) }
         }
         item {
-            val enabled = if (targetMode == "people") selected.isNotEmpty() else channel != null
+            val enabled =
+                if (targetMode == "people") selected.any { it in state.users }
+                else channel in state.channels
             Box(
                 Modifier.fillMaxWidth()
                     .height(64.dp)

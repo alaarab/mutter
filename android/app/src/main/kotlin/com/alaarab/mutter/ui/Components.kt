@@ -303,6 +303,7 @@ fun EmptyState(icon: ImageVector, title: String, subtitle: String, modifier: Mod
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppSlider(
+    label: String,
     value: Float,
     onValueChange: (Float) -> Unit,
     valueRange: ClosedFloatingPointRange<Float>,
@@ -315,6 +316,7 @@ fun AppSlider(
     Slider(
         state,
         onValueChange,
+        modifier = Modifier.semantics { contentDescription = label },
         onValueChangeFinished = onValueChangeFinished,
         thumb = {
             Box(

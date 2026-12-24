@@ -76,6 +76,7 @@ fun UserSheet(
                     SectionDivider()
                     Text("Volume ${(user.volume * 100).toInt()}%")
                     AppSlider(
+                        "Volume",
                         user.volume,
                         { app.client.localUser(user.session, volume = it) },
                         valueRange = 0f..1f,

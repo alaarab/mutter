@@ -35,14 +35,18 @@ fun RoundControl(
     label: String,
     tint: Color = LocalPalette.current.ink,
     active: Boolean = false,
+    state: String? = null,
     action: () -> Unit,
 ) {
     val p = LocalPalette.current
     Box(
         Modifier.size(48.dp)
             .clip(CircleShape)
-            .clickable(onClickLabel = label, onClick = action)
-            .semantics { contentDescription = label },
+            .clickable(onClickLabel = label, role = Role.Button, onClick = action)
+            .semantics {
+                contentDescription = label
+                if (state != null) stateDescription = state
+            },
         contentAlignment = Alignment.Center,
     ) {
         Box(
