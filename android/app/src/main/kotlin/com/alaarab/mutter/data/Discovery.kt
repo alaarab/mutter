@@ -116,23 +116,28 @@ object Discovery {
         return null
     }
 
+    private suspend fun server(manager: NsdManager, info: NsdServiceInfo): Server? {
+        val service = resolve(manager, info) ?: return null
+        val host = service.addresses().firstOrNull()?.hostAddress ?: return null
+        return Server(
+            id = "$host:${service.port}",
+            name = service.serviceName,
+            host = host,
+            port = service.port,
+        )
+    }
+
+    /** The servers on this network now, again whenever one comes or goes. */
     fun local(context: Context) =
-        callbackFlow<Server> {
+        callbackFlow<List<Server>> {
             val manager = context.getSystemService(NsdManager::class.java)
-            val found = Channel<NsdServiceInfo>(Channel.UNLIMITED)
+            val changes = Channel<Pair<NsdServiceInfo, Boolean>>(Channel.UNLIMITED)
             launch {
-                for (info in found) {
-                    val service = resolve(manager, info) ?: continue
-                    service.addresses().firstOrNull()?.hostAddress?.let { host ->
-                        send(
-                            Server(
-                                id = "$host:${service.port}",
-                                name = service.serviceName,
-                                host = host,
-                                port = service.port,
-                            )
-                        )
-                    }
+                val servers = linkedMapOf<String, Server>()
+                for ((info, isThere) in changes) {
+                    if (isThere) servers[info.serviceName] = server(manager, info) ?: continue
+                    else servers.remove(info.serviceName)
+                    send(servers.values.distinctBy { it.id })
                 }
             }
             val listener =
@@ -147,16 +152,18 @@ object Discovery {
 
                     override fun onStopDiscoveryFailed(type: String, error: Int) {}
 
-                    override fun onServiceLost(info: NsdServiceInfo) {}
+                    override fun onServiceLost(info: NsdServiceInfo) {
+                        changes.trySend(info to false)
+                    }
 
                     override fun onServiceFound(info: NsdServiceInfo) {
-                        found.trySend(info)
+                        changes.trySend(info to true)
                     }
                 }
             manager.discoverServices("_mumble._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
             awaitClose {
                 bestEffort { manager.stopServiceDiscovery(listener) }
-                found.close()
+                changes.close()
             }
         }
 }
