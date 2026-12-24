@@ -74,6 +74,12 @@ svg {
   display: block;
 }
 
+/* Icons and labels are redrawn as people talk. A press on one that is replaced
+   before the release would not count as a click on its button. */
+button * {
+  pointer-events: none;
+}
+
 [hidden] {
   display: none !important;
 }

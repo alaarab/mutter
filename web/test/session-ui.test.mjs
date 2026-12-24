@@ -175,3 +175,23 @@ test('push to talk lasts exactly as long as the key or the button is held', { ti
   });
   assert.deepEqual(page.errors(), []);
 });
+
+test('a press on a button counts even when its icon or label is redrawn meanwhile', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const pressDuringRedraw = async (selector) => {
+    const at = await page.eval(`(() => { const box = document.querySelector('${selector}').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    const mouse = (type) => page.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+    await mouse('mousePressed');
+    await page.eval(`mutter.audio.dispatchEvent(new CustomEvent('transmit'))`);
+    await mouse('mouseReleased');
+  };
+  await pressDuringRedraw('#muteBtn svg');
+  await page.waitFor('mutter.audio.muted', { label: 'muted' });
+  await page.eval('mutter.audio.setMuted(false)');
+  await page.waitFor(`!!document.querySelector('#talkers .names')`, { label: 'someone is talking' });
+  await pressDuringRedraw('#talkers .names');
+  await page.waitFor(`document.body.dataset.tab === 'voice'`, { label: 'the voice view' });
+  assert.deepEqual(page.errors(), []);
+});
