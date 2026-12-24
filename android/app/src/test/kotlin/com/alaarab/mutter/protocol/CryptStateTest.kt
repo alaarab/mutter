@@ -93,4 +93,36 @@ class CryptStateTest {
         assertNull(receiver.decrypt(packets[2]))
         assertArrayEquals(byteArrayOf(9), receiver.decrypt(sender.encrypt(byteArrayOf(9))))
     }
+
+    @Test
+    fun aNonceLeftBehindByAnOutageIsResyncedFiveSecondsAfterTheLastGoodPacket() {
+        var now = 1000L
+        val nonce = key.reversedArray()
+        val sender = CryptState().apply { setKey(key, nonce, key) }
+        val receiver = CryptState { now }.apply { setKey(key, key, nonce) }
+        assertNotNull(receiver.decrypt(sender.encrypt(byteArrayOf(1))))
+        repeat(200) { sender.encrypt(byteArrayOf(2)) }
+
+        assertNull(receiver.decrypt(sender.encrypt(byteArrayOf(3))))
+        assertFalse("a single bad packet is not a stall", receiver.needsResync())
+        now += 5001
+        assertNull(receiver.decrypt(sender.encrypt(byteArrayOf(3))))
+        assertTrue(receiver.needsResync())
+        assertFalse("one request at a time", receiver.needsResync())
+        now += 5001
+        assertTrue("the answer never came", receiver.needsResync())
+
+        receiver.resync(sender.encryptIV)
+        assertArrayEquals(byteArrayOf(4), receiver.decrypt(sender.encrypt(byteArrayOf(4))))
+        now += 5000
+        assertFalse(receiver.needsResync())
+    }
+
+    @Test
+    fun theReportedNonceIsNotChangedByLaterPackets() {
+        val (sender, _) = pair()
+        val reported = sender.encryptIV
+        sender.encrypt(byteArrayOf(1))
+        assertArrayEquals(key, reported)
+    }
 }

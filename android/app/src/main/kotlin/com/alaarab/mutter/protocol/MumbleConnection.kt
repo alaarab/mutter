@@ -2,6 +2,7 @@ package com.alaarab.mutter.protocol
 
 import com.alaarab.mutter.bestEffort
 import com.alaarab.mutter.data.*
+import com.alaarab.mutter.monotonicMillis
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.DatagramPacket
@@ -435,8 +436,12 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                         val packet = DatagramPacket(buffer, buffer.size)
                         udp.receive(packet)
                         if (!fromServer(packet, serverAddress, server.port)) continue
-                        val plain = link.crypt.decrypt(buffer.copyOf(packet.length)) ?: continue
-                        link.lastUdp = System.currentTimeMillis()
+                        val plain = link.crypt.decrypt(buffer.copyOf(packet.length))
+                        if (plain == null) {
+                            if (link.crypt.needsResync()) link.send(15, byteArrayOf())
+                            continue
+                        }
+                        link.lastUdp = monotonicMillis()
                         if (VoiceWire.isPing(plain, link.modern))
                             publish(link) { it.copy(udp = true) }
                         else voice(link, plain)
@@ -452,7 +457,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 while (isActive && active === link) {
                     delay(5000)
                     runCatching {
-                        val now = System.currentTimeMillis()
+                        val now = monotonicMillis()
                         link.send(
                             3,
                             Proto()
@@ -470,14 +475,6 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                                     .isSuccess
                             if (!pinged || now - link.lastUdp > 10000)
                                 publish(link) { it.copy(udp = false) }
-                            if (
-                                link.lastUdp > 0 &&
-                                    now - link.lastUdp > 15000 &&
-                                    now - link.lastResync > 15000
-                            ) {
-                                link.lastResync = now
-                                link.send(15, byteArrayOf())
-                            }
                         }
                     }
                         .onFailure { link.close() }
@@ -487,7 +484,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             launch(Dispatchers.Default) {
                 while (isActive && active === link) {
                     delay(100)
-                    expireSpeech(link, System.currentTimeMillis() - SPEECH_TIMEOUT_MILLIS)
+                    expireSpeech(link, monotonicMillis() - SPEECH_TIMEOUT_MILLIS)
                 }
             }
         try {
@@ -534,7 +531,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         if (packet.end) {
             lastVoiceAt.remove(packet.session)
             setSpeaking(link, setOf(packet.session), speaking = false)
-        } else if (lastVoiceAt.put(packet.session, System.currentTimeMillis()) == null) {
+        } else if (lastVoiceAt.put(packet.session, monotonicMillis()) == null) {
             setSpeaking(link, setOf(packet.session), speaking = true)
         }
         onVoice(packet)
@@ -580,10 +577,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             3 ->
                 if (f.has(1))
                     mutableState.update {
-                        it.copy(
-                            ping =
-                                (System.currentTimeMillis() - f.long(1) / 1000).coerceIn(0, 60000)
-                        )
+                        it.copy(ping = (monotonicMillis() - f.long(1) / 1000).coerceIn(0, 60000))
                     }
             4 ->
                 throw Rejected(f.int(1), f.text(2, "The server rejected the connection").take(2000))
@@ -714,8 +708,14 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 }
             15 ->
                 when {
-                    f.has(1) && f.has(2) && f.has(3) ->
+                    f.has(1) && f.has(2) && f.has(3) -> {
                         link.crypt.setKey(f.bytes(1), f.bytes(2), f.bytes(3))
+                        // Voice stays on TCP until the server answers a UDP ping, so ask now
+                        // rather than at the first 5 s tick.
+                        bestEffort {
+                            link.sendUdp(VoiceWire.ping(monotonicMillis() * 1000, link.modern))
+                        }
+                    }
                     f.has(3) -> link.crypt.resync(f.bytes(3))
                     else ->
                         if (link.crypt.valid)
@@ -784,7 +784,6 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         @Volatile var modern = true
         @Volatile var synced = false
         @Volatile var lastUdp = 0L
-        var lastResync = 0L
         val sequence = AtomicLong()
         val crypt = CryptState()
 

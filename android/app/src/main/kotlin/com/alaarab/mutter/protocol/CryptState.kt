@@ -1,16 +1,20 @@
 package com.alaarab.mutter.protocol
 
+import com.alaarab.mutter.monotonicMillis
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
-class CryptState {
+class CryptState(private val clock: () -> Long = ::monotonicMillis) {
     private var encryptor: Cipher? = null
     private var decryptor: Cipher? = null
-    var encryptIV = ByteArray(16)
-        private set
+    private var encryptNonce = ByteArray(16)
+    private var decryptIV = ByteArray(16)
+    private var lastGoodAt = 0L
+    private var lastResyncAt = 0L
 
-    var decryptIV = ByteArray(16)
-        private set
+    /** A copy: the audio thread advances the nonce while the network thread reports it. */
+    val encryptIV: ByteArray
+        @Synchronized get() = encryptNonce.copyOf()
 
     private val history = IntArray(256) { -1 }
     var good = 0L
@@ -37,12 +41,14 @@ class CryptState {
             Cipher.getInstance("AES/ECB/NoPadding").apply {
                 init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"))
             }
-        encryptIV = clientNonce.copyOf()
+        encryptNonce = clientNonce.copyOf()
         decryptIV = serverNonce.copyOf()
         history.fill(-1)
         good = 0
         late = 0
         lost = 0
+        lastGoodAt = clock()
+        lastResyncAt = lastGoodAt
     }
 
     @Synchronized
@@ -54,9 +60,23 @@ class CryptState {
     @Synchronized
     fun encrypt(plain: ByteArray): ByteArray {
         check(valid)
-        increment(encryptIV, 0)
-        val (ciphertext, tag) = seal(plain, encryptIV)
-        return byteArrayOf(encryptIV[0], tag[0], tag[1], tag[2]) + ciphertext
+        increment(encryptNonce, 0)
+        val (ciphertext, tag) = seal(plain, encryptNonce)
+        return byteArrayOf(encryptNonce[0], tag[0], tag[1], tag[2]) + ciphertext
+    }
+
+    /**
+     * Whether to ask the server for its nonce, after a packet that would not open. Losing more
+     * than half the 8-bit packet counter leaves the nonces apart for good, and then every packet
+     * fails until the server sends a fresh one. Answers yes at most once per [STALL_MILLIS].
+     */
+    @Synchronized
+    fun needsResync(): Boolean {
+        val now = clock()
+        if (!valid || now - lastGoodAt <= STALL_MILLIS || now - lastResyncAt <= STALL_MILLIS)
+            return false
+        lastResyncAt = now
+        return true
     }
 
     @Synchronized
@@ -107,6 +127,7 @@ class CryptState {
             late++
         }
         good++
+        lastGoodAt = clock()
         lost = (lost + lostDelta).coerceAtLeast(0)
         return result.first
     }
@@ -201,4 +222,8 @@ class CryptState {
     }
 
     private fun Byte.u() = toInt() and 255
+
+    private companion object {
+        const val STALL_MILLIS = 5000L
+    }
 }

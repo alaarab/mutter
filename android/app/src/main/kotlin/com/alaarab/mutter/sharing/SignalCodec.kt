@@ -1,5 +1,6 @@
 package com.alaarab.mutter.sharing
 
+import com.alaarab.mutter.monotonicMillis
 import java.io.ByteArrayOutputStream
 import java.util.zip.Deflater
 import java.util.zip.Inflater
@@ -46,7 +47,7 @@ class SignalCodec {
     @Synchronized
     fun receive(sender: Int, bytes: ByteArray): ByteArray? {
         if (bytes.size !in 5..1000 || bytes[0] != 1.toByte()) return null
-        val now = System.currentTimeMillis()
+        val now = monotonicMillis()
         pending.entries.removeAll { now - it.value.time > 10000 }
         val id = bytes[1].toInt() and 255
         val index = bytes[2].toInt() and 255
