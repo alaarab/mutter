@@ -31,7 +31,7 @@ Start with the guide for the app you want to run: desktop, Mac, iOS, Android, or
 | `desktop/` | Electron shell, capture picker integration, packaging, and global push to talk |
 | `android/` | Kotlin/Compose app, transport, audio, storage, and device tests |
 | `Mutter/` | SwiftUI app, audio, and iOS integration |
-| `MutterWidgets/`, `MutterUITests/` | Live Activities and iOS UI tests |
+| `MutterWidgets/`, `MutterBroadcast/`, `MutterUITests/` | Live Activities, screen broadcast extension, and iOS UI tests |
 | `Packages/MumbleCore/` | Swift protocol, transport, identities, and package tests |
 | `design/` | Shared theme catalog and licensed fonts |
 | `scripts/` | Asset generation and device deployment helpers |

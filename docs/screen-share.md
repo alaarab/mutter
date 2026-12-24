@@ -48,7 +48,7 @@ the sharer when it starts, so late or stale signals for an earlier share can be 
 
 | `t` | Direction | Fields | When |
 |---|---|---|---|
-| `announce` | sharer → channel members | `id`, `title`, `w`, `h`, `audio` | Once on start to everyone in the channel, and once to each person who joins the channel afterwards. Never repeated: the control channel is reliable, and the plugin channel is someone else's server — nothing recurring rides on it. Viewers keep the offer until `stop`, or until either of them leaves the channel. |
+| `announce` | sharer → channel members | `id`, `kind` (`screen` or `camera`), `title`, `w`, `h`, `audio` | Once on start to everyone in the channel, and once to each person who joins the channel afterwards. Never repeated: the control channel is reliable, and the plugin channel is someone else's server — nothing recurring rides on it. Viewers keep the offer until `stop`, or until either of them leaves the channel. |
 | `stop` | sharer → everyone announced to | `id` | Sharing ended, or that person left the sharer's channel. |
 | `watch` | viewer → sharer | `id`, `n`? | Please send me an offer. `n` is an optional number that tags this watch. |
 | `offer` | sharer → viewer | `id`, `sdp`, `n`? | SDP offer with candidates gathered until complete or the platform deadline (2.5 s on web). Echoes the watch's `n` when it had one. |
@@ -72,8 +72,8 @@ sharer                                 viewer
 The sharer keeps one `RTCPeerConnection` per viewer (a small mesh; the typical channel has a
 handful of people). Everyone in a channel can share at once. The web and desktop clients keep
 one connection per watched sharer, so a viewer can watch several shares side by side
-(`web/test/share-group.test.mjs` runs three sharers who all watch each other). The phone apps
-watch one share at a time; the wire protocol is the same either way.
+(`web/test/share-group.test.mjs` runs three sharers who all watch each other). iOS can watch up
+to eight at once and Android watches one at a time; the wire protocol is the same either way.
 
 Rules both sides follow:
 
