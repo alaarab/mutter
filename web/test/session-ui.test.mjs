@@ -310,3 +310,25 @@ test('another server can be added and joined without leaving the first', { timeo
   assert.equal(await page.eval(`document.getElementById('app').inert`), false);
   assert.deepEqual(page.errors(), []);
 });
+
+test('the server view stays where it was read while the server is busy', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.eval(`mutter.client.serverInfo.welcomeText = 'Hello <img src="http://127.0.0.1:1/banner.png">'`);
+  await page.eval(`for (let line = 0; line < 60; line++) mutter.client.diag('test', 'line ' + line)`);
+  await page.click('#serverBtn');
+  const log = `document.querySelector('#serverPane .diag')`;
+  const fromEnd = `${log}.scrollHeight - ${log}.scrollTop - ${log}.clientHeight`;
+  assert.ok((await page.eval(fromEnd)) < 2, 'opens at the newest line');
+  await page.eval(`mutter.client.diag('test', 'one more')`);
+  assert.ok((await page.eval(fromEnd)) < 2, 'follows new lines');
+
+  await page.click('#serverPane .image-load');
+  await page.eval(`${log}.scrollTop = 20`);
+  await page.eval(`mutter.client.diag('test', 'and another')`);
+  await page.waitFor(`${log}.textContent.includes('and another')`);
+  assert.equal(await page.eval(`${log}.scrollTop`), 20, 'reading further up is left alone');
+  assert.equal(await page.eval(`document.querySelectorAll('#serverPane .welcome img').length`), 1, 'the loaded image stays');
+  assert.match(await page.eval(`document.getElementById('serverPane').textContent`), /People1 of 100/);
+});

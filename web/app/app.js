@@ -215,6 +215,7 @@ function showTab(name) {
   renderChannelHead();
   if (name === 'server') {
     renderServerPane();
+    serverLog.scrollTop = serverLog.scrollHeight;
   }
 }
 
@@ -476,6 +477,7 @@ client.addEventListener('stats', () => {
   $('pingPill').hidden = false;
   $('pingPill').textContent = `${ms} ms`;
   $('pingPill').classList.toggle('slow', ms > 150);
+  renderServerPane();
 });
 
 function scheduleRender() {
@@ -931,35 +933,49 @@ function logText() {
 
 const copyLog = () => copy(logText(), 'Log copied');
 
+const isAtEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+
+// Follows the newest line, unless someone has scrolled up to read.
+function showLog(box, text) {
+  const follow = isAtEnd(box);
+  box.textContent = text || 'Nothing yet.';
+  if (follow) {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+let shownWelcome = null;
+const serverWelcome = el('div', { className: 'card' });
+const serverFactList = el('dl', { className: 'kv' });
+const serverLog = el('pre', { className: 'diag' });
+const serverLogCopy = el('button', { type: 'button', className: 'ghost', textContent: 'Copy log', onclick: copyLog });
+$('serverPane').append(
+  serverWelcome,
+  card('Connection', serverFactList),
+  card('Log', serverLog, el('div', { className: 'row', style: 'margin-top:8px' }, serverLogCopy))
+);
+
 function renderServerPane() {
   if (document.body.dataset.tab !== 'server') {
     return;
   }
-  const pane = $('serverPane');
-  pane.replaceChildren();
-
-  const welcome = card(ui.target ? serverLabel(ui.target) : '');
-  if (client.serverInfo.welcomeText) {
+  const title = ui.target ? serverLabel(ui.target) : '';
+  const { welcomeText = '' } = client.serverInfo;
+  // Kept while it stays the same, since an image in it may have been loaded.
+  if (shownWelcome?.title !== title || shownWelcome.welcomeText !== welcomeText) {
+    shownWelcome = { title, welcomeText };
     const text = el('div', { className: 'welcome' });
-    text.append(sanitize(client.serverInfo.welcomeText));
-    welcome.append(text);
+    text.append(sanitize(welcomeText));
+    serverWelcome.replaceChildren(el('h3', { textContent: title }), ...(welcomeText ? [text] : []));
   }
-  pane.append(welcome);
-
-  const facts = el('dl', { className: 'kv' });
-  for (const [key, value] of serverFacts()) {
-    facts.append(el('dt', { textContent: key }), el('dd', { textContent: value }));
-  }
-  pane.append(card('Connection', facts));
-
+  serverFactList.replaceChildren(
+    ...serverFacts().flatMap(([key, value]) => [el('dt', { textContent: key }), el('dd', { textContent: value })])
+  );
   const recent = client.log
     .slice(-LOG_TAIL)
     .map((entry) => `${entry.date.toLocaleTimeString([], { hour12: false })} [${entry.tag}] ${entry.message}`)
     .join('\n');
-  const log = el('pre', { className: 'diag', textContent: recent || 'Nothing yet.' });
-  const copy = el('button', { type: 'button', className: 'ghost', textContent: 'Copy log', onclick: copyLog });
-  pane.append(card('Log', log, el('div', { className: 'row', style: 'margin-top:8px' }, copy)));
-  log.scrollTop = log.scrollHeight;
+  showLog(serverLog, recent);
 }
 
 client.addEventListener('log', () => {
@@ -1455,8 +1471,7 @@ function renderDiagnostics() {
   if (log.hidden) {
     return;
   }
-  log.textContent = logText() || 'Nothing yet.';
-  log.scrollTop = log.scrollHeight;
+  showLog(log, logText());
 }
 
 $('diagBtn').onclick = () => {
@@ -1464,6 +1479,7 @@ $('diagBtn').onclick = () => {
   log.hidden = !log.hidden;
   $('diagBtn').textContent = log.hidden ? 'Show log' : 'Hide log';
   renderDiagnostics();
+  log.scrollTop = log.scrollHeight;
 };
 $('diagCopy').onclick = copyLog;
 
