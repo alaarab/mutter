@@ -182,16 +182,11 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
 
     fun localUser(session: Int, volume: Float? = null, mute: Boolean? = null) {
         mutableState.update { s ->
+            val user = s.users[session] ?: return@update s
+            val choice = LocalChoice(mute ?: user.localMute, volume ?: user.volume)
             s.copy(
-                users =
-                    s.users.mapValues { (id, user) ->
-                        if (id == session)
-                            user.copy(
-                                volume = volume ?: user.volume,
-                                localMute = mute ?: user.localMute,
-                            )
-                        else user
-                    }
+                users = s.users + (session to user.with(choice)),
+                localChoices = s.localChoices + (user.name to choice),
             )
         }
     }
@@ -603,7 +598,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 val freshRoster = link.roster
                 publish(link) {
                     link.synced = true
-                    val users = freshRoster.users.withLocalChoicesFrom(it.users)
+                    val users = freshRoster.users.withChoices(it.localChoices)
                     val user = users[session]
                     it.copy(
                         status = "connected",
@@ -673,8 +668,10 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 updateRoster(link) { s ->
                     if (session !in s.users && s.users.size >= SessionLimits.USERS) s
                     else {
-                        val old = s.users[session] ?: User(session)
-                        s.copy(users = s.users + (session to old.updatedBy(f)))
+                        val old = s.users[session]
+                        val user = (old ?: User(session)).updatedBy(f)
+                        val choice = if (old == null) s.localChoices[user.name] else null
+                        s.copy(users = s.users + (session to user.with(choice)))
                     }
                 }
                 if (commentIsMissing(f)) {

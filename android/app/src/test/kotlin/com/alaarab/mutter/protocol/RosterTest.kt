@@ -1,6 +1,7 @@
 package com.alaarab.mutter.protocol
 
 import com.alaarab.mutter.data.Channel
+import com.alaarab.mutter.data.LocalChoice
 import com.alaarab.mutter.data.User
 import org.junit.Assert.*
 import org.junit.Test
@@ -35,27 +36,19 @@ class RosterTest {
     }
 
     @Test
-    fun localMuteAndVolumeOutlastAReconnect() {
-        val previous =
-            listOf(
-                    User(1, name = "Muted", localMute = true),
-                    User(2, name = "Quiet", volume = 0.4f),
-                    User(3, name = "Plain"),
-                )
-                .associateBy { it.session }
-        // The server restarted: everyone has another number, and "Plain" now has Muted's.
+    fun localMuteAndVolumeFollowTheNameToANewSession() {
+        val choices = mapOf("Muted" to LocalChoice(true, 1f), "Quiet" to LocalChoice(false, 0.4f))
+        // The server restarted: everyone has another number.
         val fresh =
             listOf(
                     User(1, name = "Plain", channel = 5),
                     User(2, name = "Muted", channel = 6),
                     User(3, name = "Quiet"),
-                    User(4, name = "New"),
                 )
                 .associateBy { it.session }
-        val restored = fresh.withLocalChoicesFrom(previous)
+        val restored = fresh.withChoices(choices)
         assertEquals(fresh.getValue(1), restored.getValue(1))
         assertEquals(User(2, name = "Muted", channel = 6, localMute = true), restored[2])
         assertEquals(User(3, name = "Quiet", volume = 0.4f), restored[3])
-        assertEquals(fresh.getValue(4), restored.getValue(4))
     }
 }

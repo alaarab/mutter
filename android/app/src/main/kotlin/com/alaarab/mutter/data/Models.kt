@@ -67,6 +67,9 @@ data class User(
     val listening: Set<Int> = emptySet(),
 )
 
+/** How loud someone is for you alone. */
+data class LocalChoice(val mute: Boolean, val volume: Float)
+
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val sender: Int? = null,
@@ -93,6 +96,8 @@ data class SessionState(
     val me: Int? = null,
     val channels: Map<Int, Channel> = emptyMap(),
     val users: Map<Int, User> = emptyMap(),
+    /** By name, for when they or you reconnect: the server numbers sessions again. */
+    val localChoices: Map<String, LocalChoice> = emptyMap(),
     val messages: List<ChatMessage> = emptyList(),
     val permissions: Long = 0,
     val version: String = "",

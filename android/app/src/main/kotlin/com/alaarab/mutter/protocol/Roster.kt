@@ -1,6 +1,7 @@
 package com.alaarab.mutter.protocol
 
 import com.alaarab.mutter.data.Channel
+import com.alaarab.mutter.data.LocalChoice
 import com.alaarab.mutter.data.SessionLimits
 import com.alaarab.mutter.data.User
 
@@ -48,15 +49,8 @@ fun Channel.updatedBy(f: Fields): Channel =
         maxUsers = f.int(11, maxUsers),
     )
 
-/**
- * A reconnect replaces the whole roster, but muting someone for yourself, or changing their
- * volume, has to outlast it. Matched by name, which is unique on a server, because sessions are
- * numbered again when the server restarts.
- */
-fun Map<Int, User>.withLocalChoicesFrom(previous: Map<Int, User>): Map<Int, User> {
-    val chosen = previous.values.filter { it.localMute || it.volume != 1f }.associateBy { it.name }
-    if (chosen.isEmpty()) return this
-    return mapValues { (_, user) ->
-        chosen[user.name]?.let { user.copy(localMute = it.localMute, volume = it.volume) } ?: user
-    }
-}
+fun User.with(choice: LocalChoice?): User =
+    if (choice == null) this else copy(localMute = choice.mute, volume = choice.volume)
+
+fun Map<Int, User>.withChoices(choices: Map<String, LocalChoice>): Map<Int, User> =
+    if (choices.isEmpty()) this else mapValues { (_, user) -> user.with(choices[user.name]) }
