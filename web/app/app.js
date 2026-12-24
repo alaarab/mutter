@@ -472,6 +472,7 @@ client.addEventListener('state', () => {
   renderPanels();
 });
 client.addEventListener('error', (event) => showError(event.detail));
+window.addEventListener('online', () => client.networkReturned());
 client.addEventListener('stats', () => {
   const ms = client.stats.tcpPingMs;
   $('pingPill').hidden = false;

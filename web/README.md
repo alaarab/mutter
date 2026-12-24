@@ -200,6 +200,7 @@ node web/test/share-group.test.mjs                  # several people sharing and
 node --test web/test/signal-security.test.mjs       # malformed and oversized share signals
 node --test web/test/share-network.test.mjs         # two computers whose mDNS names don't resolve: who can still connect
 node web/test/signal.test.mjs                       # the plugin-message fragment codec, in Node
+node --test web/test/reconnect.test.mjs             # retries until the server is back, a returning network, leaving
 node web/test/roster.test.mjs                       # the channel tree index: counts, parent loops, speed on a large server
 node web/test/dsp.test.mjs                          # the spectral suppressor: FFT, SNR gain, click ducking, block-size independence
 node web/test/rnnoise.test.mjs                      # the RNNoise wasm: loads without imports, −22 dB on noise, voice kept, speed

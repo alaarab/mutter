@@ -95,10 +95,18 @@ public final class MumbleClient {
     private var nextUserArrivalNumber = 0
     private var channels: [UInt32: Channel] = [:]
 
+    private let network = NWPathMonitor()
+
     @MainActor
     public init() {
         session = ServerSession()
+        network.pathUpdateHandler = { [weak self] path in
+            if path.status == .satisfied { self?.networkReturned() }
+        }
+        network.start(queue: queue)
     }
+
+    deinit { network.cancel() }
 
     public func connect(to endpoint: ServerEndpoint, options: ConnectionOptions) {
         queue.async {
@@ -270,7 +278,7 @@ public final class MumbleClient {
     }
 
     private func scheduleReconnect(_ retry: Bool, error: ConnectionError) {
-        if retry && reconnectAttempt < 6 {
+        if retry {
             reconnectAttempt += 1
             let attempt = reconnectAttempt
             let delay = min(30.0, pow(2.0, Double(attempt)))
@@ -280,14 +288,9 @@ public final class MumbleClient {
                 session.lastError = error
                 session.isTransmitting = false
                 session.markEveryoneQuiet()
-                session.appendNotice(.disconnected(reason: error.errorDescription))
+                if attempt == 1 { session.appendNotice(.disconnected(reason: error.errorDescription)) }
             }
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.intentionalDisconnect, self.control == nil else { return }
-                self.reconnectWorkItem = nil
-                self.ui { $0.state = .connecting }
-                self.openControl()
-            }
+            let work = DispatchWorkItem { [weak self] in self?.reconnect() }
             reconnectWorkItem = work
             queue.asyncAfter(deadline: .now() + delay, execute: work)
         } else {
@@ -299,6 +302,21 @@ public final class MumbleClient {
                 session.appendNotice(.disconnected(reason: error.errorDescription))
             }
         }
+    }
+
+    private func reconnect() {
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        guard !intentionalDisconnect, control == nil else { return }
+        ui { $0.state = .connecting }
+        openControl()
+    }
+
+    /// The phone is on a network again: try now, and soon after that, whatever the delay was.
+    func networkReturned() {
+        guard reconnectAttempt > 0 else { return }
+        reconnectAttempt = 1
+        if reconnectWorkItem != nil { reconnect() }
     }
 
     private func handleControl(_ event: ControlConnection.Event) {

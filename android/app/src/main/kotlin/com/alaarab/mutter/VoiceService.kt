@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -28,6 +30,10 @@ class VoiceService : Service() {
     private var startedAudio = false
     private var servedGeneration: Long? = null
     private var foregroundIncludesScreenCapture = false
+    private val networks =
+        object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = app.client.networkReturned()
+        }
     private val messageHandler: (com.alaarab.mutter.data.ChatMessage) -> Unit = { message ->
         showMessageNotification(message)
     }
@@ -69,6 +75,10 @@ class VoiceService : Service() {
                 isActive = true
             }
         app.client.onMessage = messageHandler
+        bestEffort {
+            getSystemService(ConnectivityManager::class.java)
+                .registerDefaultNetworkCallback(networks)
+        }
         scope.launch {
             app.client.state
                 .map { listOf(it.status, it.channel?.name, it.self?.selfMute, it.self?.selfDeaf) }
@@ -227,6 +237,9 @@ class VoiceService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        bestEffort {
+            getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
+        }
         if (app.client.onMessage === messageHandler) app.client.onMessage = {}
         val served = servedGeneration
         if (served != null && served == app.client.generation) {

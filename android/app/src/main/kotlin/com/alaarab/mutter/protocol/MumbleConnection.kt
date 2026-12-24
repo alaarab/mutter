@@ -21,7 +21,12 @@ import javax.net.ssl.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+
+/** 2, 4, 8, 16 and then every 30 seconds, for as long as it takes. */
+internal fun reconnectDelay(attempt: Int): Long =
+    (1000L shl attempt.coerceIn(0, 5)).coerceAtMost(30000)
 
 class MumbleConnection(private val store: AppStore, private val identities: Identities) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -35,6 +40,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     @Volatile private var desiredDeaf = store.settings.value.selfDeaf
     @Volatile private var desiredMute = store.settings.value.selfMute || desiredDeaf
     @Volatile private var whisperTarget: WhisperTarget? = null
+    private val networks = MutableStateFlow(0)
     private val lastVoiceAt = ConcurrentHashMap<Int, Long>()
     @Volatile
     var generation = 0L
@@ -53,12 +59,18 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         }
     }
 
+    /** The phone is on a network again: try now, and soon after that, whatever the delay was. */
+    fun networkReturned() {
+        networks.update { it + 1 }
+    }
+
     private suspend fun keepConnected(server: Server) = coroutineScope {
         var synced = false
         var attempt = 0
         var usernameInUseRetries = 0
         var usernameOverride: String? = null
         while (isActive) {
+            var network = networks.value
             val link = Link()
             synchronized(stateLock) {
                 if (!isActive) return@coroutineScope
@@ -94,7 +106,6 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 }
                 if (
                     !synced ||
-                        attempt >= 6 ||
                         error is UntrustedCertificate ||
                         (error is Rejected && !usernameInUse)
                 ) {
@@ -109,7 +120,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 link.close()
             }
             if (!isActive) break
-            attempt++
+            // One that came up during the call has nothing to do with this drop.
+            if (++attempt == 1) network = networks.value
             publish(link) {
                 it.copy(
                     status = "reconnecting",
@@ -118,7 +130,9 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     certificate = null,
                 )
             }
-            delay((1000L shl attempt).coerceAtMost(30000))
+            val returned =
+                withTimeoutOrNull(reconnectDelay(attempt)) { networks.first { it != network } }
+            if (returned != null) attempt = 1
         }
     }
 

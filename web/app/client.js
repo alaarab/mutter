@@ -27,7 +27,6 @@ const HANDSHAKE_TIMEOUT_MS = 20_000;
 const MAX_CACHED_BLOBS = 256;
 const TALK_SWEEP_MS = 100;
 const TALK_HOLD_MS = 250;
-const MAX_RECONNECTS = 6;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const MAX_MESSAGES = 2000;
 const MAX_LOG_ENTRIES = 400;
@@ -136,6 +135,13 @@ export class MumbleClient extends EventTarget {
     this.#lostChannel = null;
     this.#resetRoster();
     this.#open();
+  }
+
+  /** The computer is on a network again: try now, and soon after that, whatever the delay was. */
+  networkReturned() {
+    if (this.#reconnectAttempt === 0) return;
+    this.#reconnectAttempt = 1;
+    if (this.#timers.reconnect) this.#reconnect();
   }
 
   disconnect() {
@@ -551,11 +557,12 @@ export class MumbleClient extends EventTarget {
       this.#setState('disconnected');
       return;
     }
-    if (message) {
+    if (message && wasReconnecting) {
+      this.diag('connection', message);
+    } else if (message) {
       this.#note(message);
     }
-    const canRetry = (wasSynced || wasReconnecting) && this.#reconnectAttempt < MAX_RECONNECTS;
-    if (!canRetry) {
+    if (!wasSynced && !wasReconnecting) {
       this.#setState('disconnected');
       this.#emit('error', message ?? 'Disconnected');
       return;
@@ -565,11 +572,15 @@ export class MumbleClient extends EventTarget {
     this.#rosterIsStale = true;
     this.#setState('reconnecting');
     this.diag('connection', `reconnecting in ${delay / 1000}s (attempt ${this.#reconnectAttempt})`);
-    this.#timers.reconnect = setTimeout(() => {
-      if (!this.#intentional && !this.#socket) {
-        this.#open();
-      }
-    }, delay);
+    this.#timers.reconnect = setTimeout(() => this.#reconnect(), delay);
+  }
+
+  #reconnect() {
+    clearTimeout(this.#timers.reconnect);
+    delete this.#timers.reconnect;
+    if (!this.#intentional && !this.#socket) {
+      this.#open();
+    }
   }
 
   #resetRoster() {
