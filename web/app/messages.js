@@ -187,7 +187,7 @@ export class MessageList {
       bar.append(this.retryTool(message));
     }
     bar.append(tool('quote', 'Quote', () => this.ctx.onQuote?.(message)));
-    bar.append(tool('copy', 'Copy message', () => copyText(messageText(message.html))));
+    bar.append(tool('copy', 'Copy message', () => this.ctx.onCopy?.(message)));
     const senderOnline = message.senderSession !== undefined && this.ctx.client.users.has(message.senderSession);
     if (!message.own && senderOnline) {
       bar.append(tool('message', 'Message them', () => this.ctx.onMessageUser?.(message)));
@@ -337,7 +337,6 @@ function addCodeBlocks(content, onExpand) {
     if (lines <= 3) frame.classList.add('short');
     const body = el('div', { className: 'code-body' });
     const label = el('span', { className: 'code-lang', textContent: language ?? 'code' });
-    if (detected) label.title = 'Language guessed from the code';
     const toggle = el(
       'button',
       { type: 'button', className: 'code-toggle' },
@@ -345,6 +344,7 @@ function addCodeBlocks(content, onExpand) {
       label,
       el('span', { className: 'code-lines', textContent: `${lines} ${lines === 1 ? 'line' : 'lines'}` })
     );
+    if (detected) toggle.title = 'Language guessed from the code';
     const copy = el('button', { type: 'button', className: 'code-copy', innerHTML: ICON.copy });
     copy.dataset.tip = 'Copy code';
     copy.setAttribute('aria-label', 'Copy code');

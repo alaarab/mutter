@@ -1,6 +1,5 @@
 import { sanitize } from './chat.js';
 import { ICON } from './icons.js';
-import { copyText } from './messages.js';
 import { $, el, avatar, colorFor } from './ui.js';
 import { isVisible, setVisible } from './motion.js';
 
@@ -219,15 +218,7 @@ export function serverMenu(anchor, ctx) {
     const actions = el('div', { className: 'actions' });
     actions.append(menuItem('info', 'Server info', () => ctx.showTab('server')));
     actions.append(menuItem('plus', 'New channel', () => ctx.newChannel()));
-    actions.append(
-      menuItem('copy', 'Copy address', async () => {
-        if (await copyText(ctx.address())) {
-          ctx.toast('Address copied');
-        } else {
-          ctx.toast('Could not copy', 'warn');
-        }
-      })
-    );
+    actions.append(menuItem('copy', 'Copy address', () => ctx.copy(ctx.address(), 'Address copied')));
     actions.append(menuSeparator(), menuItem('leave', 'Disconnect', () => ctx.leave(), { danger: true }));
     popover.append(actions);
   });

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { startEnvironment, openClient, CANVAS_SHARE, sleep, findUser } from './harness.mjs';
 
@@ -69,6 +72,17 @@ test('names, statuses and the server menu do what they show', { timeout: 60_000 
       await alpha.waitFor(`[...document.querySelectorAll('#popover button')].some((item) => item.textContent.includes('Copy address'))`);
       await alpha.eval(`[...document.querySelectorAll('#popover button')].find((item) => item.textContent.includes('Copy address')).click()`);
       await alpha.waitFor(`${LAST_TOAST}?.includes('${message}')`, { label: message });
+    }
+  });
+
+  await t.test('copying a message or the conversation reports whether it worked', async () => {
+    for (const [selector, done] of [['#copyChatBtn', 'Conversation copied'], ['#messages .tools [data-tip="Copy message"]', 'Message copied']]) {
+      for (const [result, message] of [['resolve()', done], ['reject(new Error())', 'Could not copy']]) {
+        await alpha.eval(`document.getElementById('toasts').replaceChildren()`);
+        await alpha.eval(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => Promise.${result} } })`);
+        await alpha.click(selector);
+        await alpha.waitFor(`${LAST_TOAST}?.includes('${message}')`, { label: `${selector}: ${message}` });
+      }
     }
   });
 
@@ -213,5 +227,53 @@ test('the voice view mutes and unmutes someone for you', { timeout: 60_000 }, as
     await page.eval(`[...document.querySelectorAll('#popover button')].find((item) => item.textContent === '${action}').click()`);
     assert.equal(await page.eval(`${findUser('Bravo')}.localMute`), muted);
   }
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a file dropped anywhere stays in Mutter, and an image dropped on the chat or composer is sent', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'mutter-drop-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const image = path.join(directory, 'dot.png');
+  const text = path.join(directory, 'notes.txt');
+  fs.writeFileSync(text, 'notes');
+  const page = await openClient(environment, 'Alpha');
+  const pixels = await page.eval(`(async () => {
+    const canvas = new OffscreenCanvas(8, 8);
+    canvas.getContext('2d').fillRect(0, 0, 8, 8);
+    return [...new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer())];
+  })()`);
+  fs.writeFileSync(image, Buffer.from(pixels));
+  const drop = async (selector, file) => {
+    const at = await page.eval(`(() => { const box = document.querySelector('${selector}').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await page.send('Input.dispatchDragEvent', { type, ...at, data: { items: [], files: [file], dragOperationsMask: 1 } });
+    }
+  };
+  const images = `document.querySelectorAll('#messages .content img').length`;
+  await drop('#messages', image);
+  await page.waitFor(`${images} === 1`);
+  await drop('#chatInput', image);
+  await page.waitFor(`${images} === 2`);
+  await drop('#messages', text);
+  await page.waitFor(`${LAST_TOAST}?.includes('Only images can be sent')`);
+  await drop('#sidebar', image);
+  await sleep(500);
+  assert.equal(await page.eval(images), 2);
+  const { targetInfos } = await environment.browser.devtools.send('Target.getTargets');
+  assert.deepEqual(targetInfos.filter((target) => target.url.startsWith('file:')), [], 'no dropped file was opened');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('the connection test names an unusable server address', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.eval(`mutter.settings.stun = 'not an address'`);
+  await page.click('#railSettings');
+  await page.click('#iceTest');
+  await page.waitFor(`document.getElementById('iceResult').textContent.includes('cannot be used')`);
+  assert.equal(await page.eval(`document.getElementById('iceTest').disabled`), false);
   assert.deepEqual(page.errors(), []);
 });

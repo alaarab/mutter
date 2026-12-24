@@ -8,7 +8,7 @@ import { isVisible, setVisible } from './motion.js';
 import { mountAppearance } from './appearance.js';
 import { settings, saveSettings, servers, rememberServer, forgetServer, collapsedFor, certificateFor, rememberCertificate, credentialStorage, sameServer } from './store.js';
 import { confirmCertificate } from './certificate.js';
-import { DEFAULT_IMAGE_LIMIT, sanitize, imageToHtml, plainText, openViewer } from './chat.js';
+import { DEFAULT_IMAGE_LIMIT, sanitize, imageToHtml, messageText, plainText, openViewer } from './chat.js';
 import { DEFAULT_PORT } from '../src/mumble.js';
 import { renderTree, refreshUser, presence, bindTreeKeyboard } from './tree.js';
 import { MessageList, transcriptText, copyText } from './messages.js';
@@ -128,6 +128,7 @@ if (!AudioEngine.supported) {
 const messages = new MessageList($('messages'), {
   client,
   onImage: openViewer,
+  onCopy: (message) => copy(messageText(message.html), 'Message copied'),
   onQuote: (message) => {
     const input = $('chatInput');
     input.value = `> ${plainText(message.html).slice(0, QUOTE_MAX_CHARS)}\n${input.value}`;
@@ -223,12 +224,20 @@ function toggleTab(name) {
 wide.addEventListener('change', applyLayout);
 $('backBtn').onclick = () => showTab('channels');
 $('serverBtn').onclick = () => toggleTab('server');
-$('copyChatBtn').onclick = async () => {
+async function copy(text, done) {
+  if (await copyText(text)) {
+    toast(done);
+  } else {
+    toast('Could not copy', 'warn');
+  }
+}
+
+$('copyChatBtn').onclick = () => {
   const text = transcriptText(client.messages);
-  if (!text) {
+  if (text) {
+    copy(text, 'Conversation copied');
+  } else {
     toast('Nothing to copy yet');
-  } else if (await copyText(text)) {
-    toast('Conversation copied');
   }
 };
 $('voiceBtn').onclick = () => toggleTab('voice');
@@ -646,7 +655,7 @@ $('channelCancelBtn').onclick = () => $('channelDialog').close();
 $('newChannelBtn').onclick = () => newChannel();
 $('serverHead').onclick = () => {
   if (ui.inSession) {
-    serverMenu($('serverHead'), { showTab, newChannel, leave, toast, address: () => serverLabel(ui.target) });
+    serverMenu($('serverHead'), { showTab, newChannel, leave, copy, address: () => serverLabel(ui.target) });
   }
 };
 
@@ -849,12 +858,26 @@ $('imageInput').onchange = () => {
   }
   $('imageInput').value = '';
 };
-$('messages').addEventListener('dragover', (event) => event.preventDefault());
-$('messages').addEventListener('drop', (event) => {
+// Without these the browser opens a file dropped beside the chat, away from Mutter.
+const carriesFiles = (event) => event.dataTransfer.types.includes('Files');
+window.addEventListener('dragover', (event) => {
+  if (carriesFiles(event)) {
+    event.preventDefault();
+  }
+});
+window.addEventListener('drop', (event) => {
+  if (!carriesFiles(event)) {
+    return;
+  }
   event.preventDefault();
+  if (!event.target.closest('#paneChat')) {
+    return;
+  }
   const file = firstImageFile(event.dataTransfer.files);
   if (file) {
     sendImage(file);
+  } else {
+    toast('Only images can be sent', 'warn');
   }
 });
 $('viewer').onclick = () => {
@@ -899,13 +922,7 @@ function logText() {
   return client.log.map((entry) => `${entry.date.toISOString()} [${entry.tag}] ${entry.message}`).join('\n');
 }
 
-async function copyLog() {
-  if (await copyText(logText())) {
-    toast('Log copied');
-  } else {
-    toast('Could not copy', 'warn');
-  }
-}
+const copyLog = () => copy(logText(), 'Log copied');
 
 function renderServerPane() {
   if (document.body.dataset.tab !== 'server') {
@@ -1399,7 +1416,15 @@ $('iceTest').onclick = async () => {
   output.hidden = false;
   output.textContent = 'Gathering…';
   $('iceTest').disabled = true;
-  const result = await probeIce(settings);
+  let result;
+  try {
+    result = await probeIce(settings);
+  } catch (error) {
+    output.textContent = `The STUN or TURN address cannot be used: ${error.message}`;
+    return;
+  } finally {
+    $('iceTest').disabled = false;
+  }
   const has = (type) => type in result.types;
   const relayLine = has('relay') ? 'yes' : result.turn ? 'no — the relay did not answer' : 'not configured';
   const lines = [
@@ -1414,7 +1439,6 @@ $('iceTest').onclick = async () => {
   lines.push('', iceVerdict(result));
   output.textContent = lines.join('\n');
   client.diag('share', `connection test — ${Object.keys(result.types).join(', ') || 'nothing gathered'}`);
-  $('iceTest').disabled = false;
 };
 
 function renderDiagnostics() {
