@@ -713,7 +713,8 @@ export class AudioEngine extends EventTarget {
   }
 
   #wantsToTransmit(db, vad) {
-    if (this.muted || !this.client.isConnected) {
+    // Its last frames can arrive after the microphone is gone, with no other to end what they start.
+    if (this.muted || this.captureError || !this.client.isConnected) {
       return false;
     }
     switch (this.settings.transmitMode) {

@@ -424,7 +424,8 @@ test('losing the only microphone stops transmitting until one is plugged in', { 
   await listener.waitFor(speaking);
   await listener.eval(`mutter.client.addEventListener('voice', ({ detail }) => { window.sawEnd ||= detail.isTerminator; })`);
 
-  await page.eval(`window.unplugMicrophone('every microphone')`);
+  // The page is busy at that moment, so the last sounds are still waiting when the microphone is gone.
+  await page.eval(`for (const end = performance.now() + 300; performance.now() < end; ); window.unplugMicrophone('every microphone');`);
   await page.waitFor(`document.getElementById('meStatus').textContent === 'No microphone'`);
   await page.waitFor('!mutter.audio.isTransmitting', { label: 'no longer shown as transmitting' });
   await listener.waitFor('window.sawEnd', { label: 'the listener was told the speech ended' });
