@@ -66,12 +66,14 @@ fun ChatScreen(
     val p = LocalPalette.current
     val landscape = windowSizeDp().height < 500.dp
     val compact = WindowInsets.isImeVisible && landscape
-    val draft = rememberSaveable(direct, saver = TextFieldState.Saver) { TextFieldState() }
+    val draft = rememberSaveable(saver = TextFieldState.Saver) { TextFieldState() }
     var error by remember { mutableStateOf<String?>(null) }
     var processing by remember { mutableStateOf(false) }
+    val recipientLeft = state.hasLeft(direct)
+    val canSend = draft.text.isNotBlank() && state.connected && !recipientLeft
     fun send() {
         val text = draft.text.toString().trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty() || recipientLeft) return
         val html = text.htmlEncode().replace("\n", "<br>")
         if (state.maxText > 0 && html.toByteArray().size > state.maxText)
             error = "This message is longer than the server allows."
@@ -84,18 +86,20 @@ fun ChatScreen(
     val context = LocalContext.current
     val messages = state.messages
     var destinations by remember { mutableStateOf(false) }
-    val list = rememberLazyListState()
+    val list = rememberLazyListState(messages.lastIndex.coerceAtLeast(0))
     val photo =
         rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null)
                 scope.launch {
                     processing = true
+                    error = null
                     try {
                         val html =
                             withContext(Dispatchers.IO) {
                                 imageMessage(context, uri, state.maxImage)
                             }
-                        if (!app.client.sendText(html, direct = direct))
+                        if (app.client.state.value.hasLeft(direct)) error = "Recipient left"
+                        else if (!app.client.sendText(html, direct = direct))
                             error = "Connect to send a photo."
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not attach the image"
@@ -106,8 +110,8 @@ fun ChatScreen(
         }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    var followsLatestMessage by remember { mutableStateOf(true) }
-    LaunchedEffect(messages.size) {
+    // Keyed by the newest message, because a full history keeps its size as messages arrive.
+    LaunchedEffect(messages.lastOrNull()?.id) {
         val newestIsOwn = messages.lastOrNull()?.own == true
         if (
             messages.isNotEmpty() &&
@@ -118,16 +122,20 @@ fun ChatScreen(
             list.animateScrollToItem(messages.lastIndex)
     }
     LaunchedEffect(list) {
-        var previousViewportHeight = 0
-        snapshotFlow { list.layoutInfo.viewportSize.height to list.canScrollForward }
-            .collect { (viewportHeight, canScrollForward) ->
-                val viewportResized =
-                    previousViewportHeight != 0 && viewportHeight != previousViewportHeight
-                previousViewportHeight = viewportHeight
+        var followsLatestMessage = false
+        snapshotFlow {
+                Triple(
+                    list.layoutInfo.viewportSize.height,
+                    list.canScrollForward,
+                    list.isScrollInProgress,
+                )
+            }
+            .collect { (viewportHeight, canScrollForward, scrolling) ->
                 val itemCount = list.layoutInfo.totalItemsCount
-                if (viewportResized && followsLatestMessage && itemCount > 0)
-                    list.requestScrollToItem(itemCount - 1)
-                else if (!viewportResized) followsLatestMessage = !canScrollForward
+                if (viewportHeight == 0 || itemCount == 0) return@collect
+                if (scrolling || !canScrollForward) followsLatestMessage = !canScrollForward
+                // The keyboard took some height, or an image finished loading.
+                else if (followsLatestMessage) list.requestScrollToItem(itemCount - 1)
             }
     }
     LaunchedEffect(list) {
@@ -258,7 +266,7 @@ fun ChatScreen(
         ) {
             IconButton(
                 onClick = { photo.launch("image/*") },
-                enabled = !processing && state.connected,
+                enabled = !processing && state.connected && !recipientLeft,
                 modifier = Modifier.size(40.dp),
             ) {
                 Icon(
@@ -270,6 +278,10 @@ fun ChatScreen(
             }
             Box {
                 val scopeColor = if (direct != null) p.whisper else p.accent
+                val destination =
+                    if (recipientLeft) "Recipient left"
+                    else if (direct != null) state.users[direct]?.name ?: "Direct message"
+                    else state.channel?.name ?: "Channel"
                 Row(
                     Modifier.widthIn(max = if (compact) 84.dp else 112.dp)
                         .heightIn(min = 40.dp)
@@ -277,7 +289,7 @@ fun ChatScreen(
                         .background(scopeColor.copy(alpha = .12f))
                         .clickable { destinations = true }
                         .padding(horizontal = 8.dp, vertical = 8.dp)
-                        .semantics { contentDescription = "Send to" },
+                        .semantics { contentDescription = "Send to $destination" },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -288,8 +300,7 @@ fun ChatScreen(
                         tint = scopeColor,
                     )
                     Text(
-                        if (direct != null) state.users[direct]?.name ?: "Direct message"
-                        else state.channel?.name ?: "Channel",
+                        destination,
                         Modifier.weight(1f, fill = false),
                         style = MaterialTheme.typography.labelSmall,
                         color = scopeColor,
@@ -349,15 +360,12 @@ fun ChatScreen(
             )
             IconButton(
                 onClick = ::send,
-                enabled = draft.text.isNotBlank() && state.connected,
+                enabled = canSend,
                 modifier = Modifier.size(40.dp),
             ) {
                 Box(
                     Modifier.size(34.dp)
-                        .background(
-                            if (draft.text.isNotBlank() && state.connected) p.accent else p.muted,
-                            CircleShape,
-                        ),
+                        .background(if (canSend) p.accent else p.muted, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -371,6 +379,8 @@ fun ChatScreen(
         }
     }
 }
+
+private fun SessionState.hasLeft(user: Int?) = connected && user != null && user !in users
 
 private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: Int): String {
     require(maxSize > 0) { "This server does not allow image messages." }
