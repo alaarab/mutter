@@ -935,10 +935,17 @@ const copyLog = () => copy(logText(), 'Log copied');
 
 const isAtEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 8;
 
+// Writing the same text again would still undo a selection made to copy it.
+function setText(node, text) {
+  if (node.textContent !== text) {
+    node.textContent = text;
+  }
+}
+
 // Follows the newest line, unless someone has scrolled up to read.
 function showLog(box, text) {
   const follow = isAtEnd(box);
-  box.textContent = text || 'Nothing yet.';
+  setText(box, text || 'Nothing yet.');
   if (follow) {
     box.scrollTop = box.scrollHeight;
   }
@@ -947,6 +954,7 @@ function showLog(box, text) {
 let shownWelcome = null;
 const serverWelcome = el('div', { className: 'card' });
 const serverFactList = el('dl', { className: 'kv' });
+const serverFactValues = new Map();
 const serverLog = el('pre', { className: 'diag' });
 const serverLogCopy = el('button', { type: 'button', className: 'ghost', textContent: 'Copy log', onclick: copyLog });
 $('serverPane').append(
@@ -968,9 +976,13 @@ function renderServerPane() {
     text.append(sanitize(welcomeText));
     serverWelcome.replaceChildren(el('h3', { textContent: title }), ...(welcomeText ? [text] : []));
   }
-  serverFactList.replaceChildren(
-    ...serverFacts().flatMap(([key, value]) => [el('dt', { textContent: key }), el('dd', { textContent: value })])
-  );
+  for (const [key, value] of serverFacts()) {
+    if (!serverFactValues.has(key)) {
+      serverFactValues.set(key, el('dd'));
+      serverFactList.append(el('dt', { textContent: key }), serverFactValues.get(key));
+    }
+    setText(serverFactValues.get(key), value);
+  }
   const recent = client.log
     .slice(-LOG_TAIL)
     .map((entry) => `${entry.date.toLocaleTimeString([], { hour12: false })} [${entry.tag}] ${entry.message}`)

@@ -331,6 +331,12 @@ test('the server view stays where it was read while the server is busy', { timeo
   assert.equal(await page.eval(`${log}.scrollTop`), 20, 'reading further up is left alone');
   assert.equal(await page.eval(`document.querySelectorAll('#serverPane .welcome img').length`), 1, 'the loaded image stays');
   assert.match(await page.eval(`document.getElementById('serverPane').textContent`), /People1 of 100/);
+
+  await page.eval(`getSelection().selectAllChildren([...document.querySelectorAll('#serverPane dt')].find((key) => key.textContent === 'Server').nextElementSibling)`);
+  const selected = await page.eval('String(getSelection())');
+  await page.eval(`mutter.client.dispatchEvent(new CustomEvent('stats'))`);
+  assert.equal(await page.eval('String(getSelection())'), selected, 'text selected to copy stays selected through a ping');
+  assert.ok(selected);
 });
 
 test('an image in the chat opens and closes with the keyboard', { timeout: 60_000 }, async (t) => {
