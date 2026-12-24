@@ -138,8 +138,7 @@ public enum ChatMarkdown {
                 continue
             }
             if character == "h", boundaryBefore(text, index), let match = rest.prefixMatch(of: bareURL) {
-                var url = String(match.0)
-                while let last = url.last, ".,;:!?)]'\"".contains(last) { url.removeLast() }
+                let url = withoutTrailingPunctuation(String(match.0))
                 html += "<a href=\"\(escape(url))\">\(escape(url))</a>"
                 index += url.count
                 continue
@@ -153,6 +152,17 @@ public enum ChatMarkdown {
             index += 1
         }
         return html
+    }
+
+    /// The punctuation after a link belongs to the sentence, except for a bracket the link opened itself.
+    private static func withoutTrailingPunctuation(_ url: String) -> String {
+        var trimmed = url
+        while let last = trimmed.last {
+            let isUnopened = last == ")" && trimmed.filter { $0 == ")" }.count > trimmed.filter { $0 == "(" }.count
+            guard isUnopened || ".,;:!?]".contains(last) else { break }
+            trimmed.removeLast()
+        }
+        return trimmed
     }
 
     private static func emphasis(_ text: [Character], _ index: Int) -> (tag: String, inner: String, end: Int)? {

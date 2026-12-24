@@ -151,7 +151,7 @@ function normaliseDataUri(source) {
 }
 
 // The punctuation after a link belongs to the sentence, except for a bracket the link opened itself.
-function withoutTrailingPunctuation(url) {
+export function withoutTrailingPunctuation(url) {
   const trimmed = url.replace(URL_TRAILING, '');
   if (trimmed.endsWith(')') && trimmed.split(')').length > trimmed.split('(').length) {
     return withoutTrailingPunctuation(trimmed.slice(0, -1));
