@@ -7,7 +7,6 @@ import androidx.core.text.htmlEncode
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -75,7 +74,7 @@ fun ChatScreen(
         val text = draft.text.toString().trim()
         if (text.isEmpty() || recipientLeft) return
         val html = text.htmlEncode().replace("\n", "<br>")
-        if (state.maxText > 0 && html.toByteArray().size > state.maxText)
+        if (!fitsTextLimit(html, state.maxText))
             error = "This message is longer than the server allows."
         else if (app.client.sendText(html, direct = direct)) {
             draft.clearText()
@@ -96,7 +95,7 @@ fun ChatScreen(
                     try {
                         val html =
                             withContext(Dispatchers.IO) {
-                                imageMessage(context, uri, state.maxImage)
+                                imageMessage(context, uri, photoLimit(state.maxImage))
                             }
                         if (app.client.state.value.hasLeft(direct)) error = "Recipient left"
                         else if (!app.client.sendText(html, direct = direct))
@@ -383,7 +382,6 @@ fun ChatScreen(
 private fun SessionState.hasLeft(user: Int?) = connected && user != null && user !in users
 
 private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: Int): String {
-    require(maxSize > 0) { "This server does not allow image messages." }
     val bytes =
         context.contentResolver.openInputStream(uri)?.use {
             it.readBounded(20 * 1024 * 1024, "Choose an image smaller than 20 MB.")
@@ -408,9 +406,8 @@ private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: In
                 (85 - iteration * 5).coerceAtLeast(50),
                 output,
             )
-            val html =
-                "<img src=\"data:image/jpeg;base64,${Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)}\" alt=\"Photo\">"
-            if (html.toByteArray().size <= maxSize) return html
+            val html = photoHtml(output.toByteArray())
+            if (html.length <= maxSize) return html
             if (bitmap.width < 80 || bitmap.height < 80)
                 error("The server's image limit is too small for this photo.")
             val smaller =

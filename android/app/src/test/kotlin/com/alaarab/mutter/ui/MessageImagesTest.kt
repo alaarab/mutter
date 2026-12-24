@@ -2,6 +2,7 @@ package com.alaarab.mutter.ui
 
 import java.net.URLEncoder
 import java.util.Base64
+import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -48,5 +49,29 @@ class MessageImagesTest {
     @Test(timeout = 10_000)
     fun aHugeUnclosedImageTagIsRejectedQuickly() {
         assertEquals(emptyList<String>(), imageSources("<img " + "src='a' ".repeat(200_000)))
+    }
+
+    @Test
+    fun aSentPhotoIsWellFormedXml() {
+        val html = photoHtml(bytes)
+        val document =
+            DocumentBuilderFactory.newInstance()
+                .newDocumentBuilder()
+                .parse("<document>$html</document>".byteInputStream())
+        assertEquals("img", document.documentElement.firstChild.nodeName)
+        assertArrayEquals(bytes, dataImageBytes(imageSources(html).single()))
+    }
+
+    @Test
+    fun textLimitsCountCharactersAndZeroIsUnlimited() {
+        assertTrue(fitsTextLimit("م".repeat(5000), 5000))
+        assertFalse(fitsTextLimit("a".repeat(5001), 5000))
+        assertTrue(fitsTextLimit("a".repeat(5001), 0))
+    }
+
+    @Test
+    fun photosFitTheDefaultLimitWhenTheServerHasNone() {
+        assertEquals(131072, photoLimit(0))
+        assertEquals(5000, photoLimit(5000))
     }
 }
