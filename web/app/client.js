@@ -235,7 +235,7 @@ export class MumbleClient extends EventTarget {
 
   // Session numbers are handed to other people once someone leaves, and everyone
   // gets a new one when the server restarts, so a direct message goes by name.
-  #recipient({ sessions: [session], name }) {
+  recipient({ sessions: [session], name }) {
     const user = this.users.get(session);
     if (user && (name === undefined || user.name === name)) {
       return user;
@@ -246,7 +246,7 @@ export class MumbleClient extends EventTarget {
   // Why nobody would get a message sent to this scope, or null.
   unreachable(scope) {
     if (scope.sessions) {
-      return this.#recipient(scope) ? null : `${scope.name ?? 'This person'} is no longer connected`;
+      return this.recipient(scope) ? null : `${scope.name ?? 'This person'} is no longer connected`;
     }
     return this.channels.has(scope.treeId ?? scope.channelId) ? null : 'This channel no longer exists';
   }
@@ -264,7 +264,7 @@ export class MumbleClient extends EventTarget {
       return false;
     }
     if (scope.sessions) {
-      scope = { ...scope, sessions: [this.#recipient(scope).session] };
+      scope = { ...scope, sessions: [this.recipient(scope).session] };
     }
     this.#send(
       textMessage({
@@ -550,7 +550,8 @@ export class MumbleClient extends EventTarget {
     const wasSynced = this.state === 'connected';
     const wasReconnecting = this.#reconnectAttempt > 0;
     if (wasSynced) {
-      this.#lostChannel = this.myChannel;
+      // Dropping again before the return was confirmed must not make the default channel the lost one.
+      this.#lostChannel ??= this.myChannel;
     }
     this.#teardown();
     if (this.#intentional) {
@@ -603,10 +604,11 @@ export class MumbleClient extends EventTarget {
   // they would go on talking to other people. It reuses the numbers of channels that are gone.
   #returnToLostChannel() {
     const lost = this.#lostChannel;
-    this.#lostChannel = null;
     if (lost && lost.channelId !== this.myChannel?.channelId &&
         this.channels.get(lost.channelId)?.name === lost.name) {
       this.joinChannel(lost.channelId);
+    } else {
+      this.#lostChannel = null;
     }
   }
 
@@ -699,6 +701,11 @@ export class MumbleClient extends EventTarget {
       this.#fail(reason);
       return;
     }
+    this.#endCall(reason);
+  }
+
+  // The server does not want us, so there is no use in trying again.
+  #endCall(reason) {
     this.#intentional = true;
     this.#teardown();
     this.#setState('disconnected');
@@ -724,6 +731,9 @@ export class MumbleClient extends EventTarget {
     const user = { ...known, ...message, channelId: message.channelId ?? previous?.channelId ?? 0 };
     this.#resolveBlob(user, previous, message, { kind: 'comment', id: message.session, text: 'comment', hash: 'commentHash' });
     this.users.set(message.session, user);
+    if (message.session === this.me && message.channelId !== undefined) {
+      this.#lostChannel = null;
+    }
     if (this.isConnected) {
       if (!previous) {
         this.#notice(`${user.name} connected`, 'join', { name: user.name });
@@ -736,6 +746,10 @@ export class MumbleClient extends EventTarget {
   }
 
   #onUserRemove(message) {
+    if (this.isConnected && message.session === this.me) {
+      this.#endCall(message.reason || (message.ban ? 'You were banned.' : 'You were kicked.'));
+      return;
+    }
     const gone = this.users.get(message.session);
     this.users.delete(message.session);
     this.#talkers.delete(message.session);

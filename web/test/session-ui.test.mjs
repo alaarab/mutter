@@ -119,6 +119,14 @@ test('names, statuses and the server menu do what they show', { timeout: 60_000 
     await alpha.click('#messages button.author');
     await alpha.waitFor(`${LAST_TOAST}?.includes('Bravo is no longer connected')`);
   });
+
+  await t.test('and finds them again once they are back with another number', async () => {
+    const returned = await openClient(environment, 'Bravo');
+    await alpha.waitFor(`!!${findUser('Bravo')}`);
+    await alpha.eval(`document.querySelector('#messages .tools [data-tip="Mute for me"]').click()`);
+    await alpha.waitFor(`${findUser('Bravo')}.localMute === true`);
+    await returned.close();
+  });
   assert.deepEqual(alpha.errors(), []);
 });
 

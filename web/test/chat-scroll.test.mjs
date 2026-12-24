@@ -207,5 +207,12 @@ test('the "New messages" line stands above the first unread message until the ch
   await say('third unread');
   await reader.click('#voiceBtn');
   assert.deepEqual(await reader.eval(afterLine), ['third unread']);
+
+  await reader.click('#serverBtn');
+  await say('fourth unread');
+  await reader.click('#voiceBtn');
+  await say('fifth unread');
+  await reader.eval(`mutter.showTab('chat')`);
+  assert.deepEqual(await reader.eval(afterLine), ['fourth unread'], 'going past the chat is not reading it');
   assert.deepEqual(reader.errors(), []);
 });

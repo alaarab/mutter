@@ -157,10 +157,15 @@ try {
       await bravo.screenshot(`${shots}/09-camera.png`);
       await bravo.send('Emulation.setDeviceMetricsOverride', DESKTOP_VIEWPORT);
     }
+    await bravo.eval(`mutter.showTab('chat')`);
+    if ((await bravo.eval('mutter.share.feeds.size')) !== 0) {
+      throw new Error('camera feeds are not released on leaving the view');
+    }
+    await bravo.eval(`mutter.showTab('voice')`);
+    await bravo.waitFor(`(${alphaTileVideo})?.videoWidth > 0`, { timeout: 15_000, label: 'the camera is back with the view' });
     await alpha.eval('mutter.share.stopCamera()');
     await bravo.waitFor(`!(${alphaTileVideo})`, { label: 'the tile goes back to the avatar' });
     await bravo.eval(`mutter.showTab('chat')`);
-    await bravo.waitFor('mutter.share.feeds.size === 0', { label: 'camera feeds are released on leaving the view' });
   });
 
   await step('gate closes with a terminator when Alpha stops', async () => {

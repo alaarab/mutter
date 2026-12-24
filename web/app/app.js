@@ -145,9 +145,8 @@ const messages = new MessageList($('messages'), {
 });
 
 function withSender({ senderSession, senderName }, action) {
-  // Sessions are reused, so the name has to match as well.
-  const user = client.users.get(senderSession);
-  if (user?.name === senderName) {
+  const user = client.recipient({ sessions: [senderSession], name: senderName });
+  if (user) {
     action(user);
   } else {
     toast(`${senderName} is no longer connected`);
@@ -194,11 +193,13 @@ function showTab(name) {
   if (name === 'channels' && wide.matches) {
     name = 'chat';
   }
-  if (document.body.dataset.tab === 'voice' && name !== 'voice') {
-    share.unwatchAllCameras();
-  }
+  const previous = document.body.dataset.tab;
   if (name !== 'screen') delete document.body.dataset.viewerChrome;
   document.body.dataset.tab = name;
+  // Only now, because the voice view would ask for the cameras again while it is open.
+  if (previous === 'voice' && name !== 'voice') {
+    share.unwatchAllCameras();
+  }
   $('serverBtn').classList.toggle('on', name === 'server');
   $('copyChatBtn').hidden = name !== 'chat';
   $('screenBtn').classList.toggle('on', name === 'screen');
@@ -207,7 +208,7 @@ function showTab(name) {
     room.render();
   }
   // The "New messages" line is there to be read, so it goes when the chat is left again.
-  if (name !== 'chat') messages.clearUnread();
+  if (name !== 'chat' && !ui.unread) messages.clearUnread();
   if (chatVisible()) {
     clearUnread();
     $('messages').scrollTop = $('messages').scrollHeight;

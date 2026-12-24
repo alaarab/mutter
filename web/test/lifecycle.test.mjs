@@ -551,6 +551,9 @@ test('voice that the browser holds back after auto connect starts with the first
   await page.goto(`${bridge.url}/?source=tone#auto`);
   const status = `document.getElementById('meStatus').textContent`;
   await page.waitFor(`mutter.client.state === 'connected' && ${status} === 'Click to turn on voice'`);
+  await page.eval(`navigator.mediaDevices.dispatchEvent(new Event('devicechange'))`);
+  await sleep(300);
+  assert.equal(await page.eval(status), 'Click to turn on voice', 'a headset that connects changes nothing yet');
   for (const type of ['mousePressed', 'mouseReleased']) {
     await page.send('Input.dispatchMouseEvent', { type, x: 640, y: 300, button: 'left', clickCount: 1 });
   }
