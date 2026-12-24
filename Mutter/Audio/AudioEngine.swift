@@ -96,7 +96,6 @@ final class AudioEngine: VoiceSink {
     var isPushToTalkPressed = false
     var isMuted = false
     var isDeafened = false
-    var outputGain: Float = 1.0
     var route: AudioRoute = .speaker {
         didSet {
             selectedDeviceUID = nil
@@ -276,7 +275,7 @@ final class AudioEngine: VoiceSink {
         }
     }
 
-    private func rebuildGraph(reason: String = "recovery") {
+    private func rebuildGraph(reason: String) {
         guard isRunning, !isRebuilding else { return }
         isRebuilding = true
         DiagnosticsLog.shared.add("audio", "rebuilding graph (\(reason))")
@@ -344,7 +343,7 @@ final class AudioEngine: VoiceSink {
     }
 
     private func applyOtherAudioDucking() {
-        guard #available(iOS 17.0, *), engine.inputNode.isVoiceProcessingEnabled else { return }
+        guard engine.inputNode.isVoiceProcessingEnabled else { return }
         // This controls other apps, independently of the session mixing option.
         // Keep echo cancellation, noise suppression and AGC enabled.
         engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = .init(
@@ -362,9 +361,7 @@ final class AudioEngine: VoiceSink {
         }
         if useVoiceProcessing {
             input.isVoiceProcessingBypassed = false
-            if #available(iOS 17.0, *) {
-                input.isVoiceProcessingAGCEnabled = true
-            }
+            input.isVoiceProcessingAGCEnabled = true
         }
         applyOtherAudioDucking()
         let hardwareFormat = input.outputFormat(forBus: 0)
@@ -576,7 +573,7 @@ final class AudioEngine: VoiceSink {
     private func render(into out: UnsafeMutablePointer<Float>, frames: Int) {
         guard !isDeafened else { return }
         let active = withStreams { renderedStreams }
-        for stream in active { stream.mix(into: out, frames: frames, masterGain: outputGain) }
+        for stream in active { stream.mix(into: out, frames: frames, masterGain: 1) }
         for index in 0..<frames {
             let sample = out[index]
             let magnitude = abs(sample)
