@@ -1,6 +1,6 @@
 import { THEMES, DEFAULT_THEME } from './theme-data.js';
 
-export const AUDIO_DEFAULTS = Object.freeze({
+const AUDIO_DEFAULTS = Object.freeze({
   transmitMode: 'vad',
   vadThresholdDb: -38,
   autoSensitivity: true,

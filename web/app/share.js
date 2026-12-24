@@ -42,7 +42,7 @@ function iceConfig(settings) {
   return { iceServers, bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' };
 }
 
-export async function probeIce(settings, timeoutMs = PROBE_MS) {
+export async function probeIce(settings) {
   const connection = new RTCPeerConnection(iceConfig(settings));
   const found = new Map();
   const startedAt = performance.now();
@@ -66,7 +66,7 @@ export async function probeIce(settings, timeoutMs = PROBE_MS) {
           error = `${event.url ?? 'server'} said ${event.errorCode} ${event.errorText ?? ''}`.trim();
         }
       };
-      timer = setTimeout(() => resolve('timed out'), timeoutMs);
+      timer = setTimeout(() => resolve('timed out'), PROBE_MS);
     });
     await connection.setLocalDescription(await connection.createOffer());
     const how = await finished;
@@ -1026,7 +1026,7 @@ export class ScreenShare extends EventTarget {
 
   #onLeave(sender, message) {
     for (const source of this.#sources()) {
-      if (source.peers.has(sender) && (message.id === undefined || source.id === message.id)) {
+      if (source.peers.has(sender) && source.id === message.id) {
         this.#closePeer(source, sender);
         this.#emit('state');
       }

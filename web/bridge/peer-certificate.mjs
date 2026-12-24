@@ -5,8 +5,6 @@ export function isFingerprint(value) {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
 
-
-
 export function inspectPeer(socket, host, expectedFingerprint) {
   const certificate = socket.getPeerCertificate();
   if (!certificate.raw) {
@@ -17,8 +15,6 @@ export function inspectPeer(socket, host, expectedFingerprint) {
   return {
     fingerprint,
     expectedFingerprint: expectedFingerprint ?? null,
-    subject: certificate.subject?.CN ?? host,
-    validTo: certificate.valid_to,
     trusted: authorized || fingerprint === expectedFingerprint,
   };
 }

@@ -328,11 +328,11 @@ export class MumbleClient extends EventTarget {
     this.#send(userStatsRequest(session));
   }
 
-  sendAudio(opus, frameCount = 1, isTerminator = false, target = 0) {
+  sendAudio(opus, frameCount = 1, isTerminator = false) {
     if (!this.isConnected) {
       return;
     }
-    const packet = encodeAudio({ target, frameNumber: this.#frameNumber, opus, isTerminator }, this.wireFormat);
+    const packet = encodeAudio({ frameNumber: this.#frameNumber, opus, isTerminator }, this.wireFormat);
     this.#frameNumber += Math.max(1, frameCount);
     this.#send(udpTunnel(packet));
   }
@@ -389,7 +389,6 @@ export class MumbleClient extends EventTarget {
         this.#fail(this.#intentional ? null : 'Connection closed');
       }
     };
-    socket.onerror = () => {};
   }
 
   async #onBridgeEvent(message) {
