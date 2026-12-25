@@ -105,6 +105,11 @@ data class ChatMessage(
     val direct: Int? = null,
     val own: Boolean = false,
     val time: Long = System.currentTimeMillis(),
+    /** Who your own message is for, by name, to send it again. Numbers are reused. */
+    val recipient: String? = null,
+    val channelName: String? = null,
+    /** The connection was lost before the server had it. */
+    val isLost: Boolean = false,
 )
 
 data class CertificatePrompt(
@@ -145,9 +150,9 @@ data class SessionState(
     val connected
         get() = status == "connected"
 
-    /** Also while a lost connection is about to be tried again. */
+    /** Also while a lost connection is being restored. */
     val inCall
-        get() = connected || status == "reconnecting"
+        get() = connected || reconnectAttempt > 0 && status != "disconnected"
 
     val self
         get() = users[me]

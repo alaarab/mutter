@@ -104,10 +104,24 @@ class RosterTest {
         val renamed = Channel(4, name = "Private").updatedBy(Proto().text(3, "Secret").fields())
         assertEquals("Secret", renamed.name)
         assertEquals(listOf(listOf(4)), channels(session(renamed), target))
+        // After a dropout the server sends only the name it has now.
+        fun back(name: String) =
+            mapOf(4 to Channel(4, name = name)).rememberingNames(mapOf(4 to renamed))[4]
+        assertEquals(listOf(listOf(4)), channels(session(back("Secret")), target))
+        assertEquals(emptyList<Any>(), channels(session(back("Everyone")), target))
         // The channel was removed, and then another one got its number.
         for (later in listOf(session(null), session(Channel(4, name = "Everyone")))) {
             assertEquals(emptyList<Any>(), channels(later, target))
             assertFalse(later.canHear(target))
         }
+    }
+
+    @Test
+    fun aCallLastsWhileItsConnectionIsRestored() {
+        for (status in listOf("reconnecting", "authenticating", "certificate"))
+            assertTrue(status, SessionState(status, reconnectAttempt = 1).inCall)
+        assertTrue(SessionState("connected").inCall)
+        assertFalse(SessionState("disconnected", reconnectAttempt = 3).inCall)
+        assertFalse(SessionState("authenticating").inCall)
     }
 }

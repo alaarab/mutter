@@ -88,9 +88,9 @@ fun ChatScreen(
         val html = text.htmlEncode().replace("\n", "<br>")
         if (!fitsTextLimit(html, state.maxText))
             error = "This message is longer than the server allows."
-        else if (app.client.sendText(html, direct = direct)) {
-            draft.clearText()
-            error = null
+        else {
+            error = app.client.sendText(html, direct = direct)
+            if (error == null) draft.clearText()
         }
     }
     val scope = rememberCoroutineScope()
@@ -124,8 +124,7 @@ fun ChatScreen(
                                     (now.channel?.id != channel ||
                                         now.channel?.goesBy(name) != true) ->
                                     "You left that channel before the photo was ready."
-                                app.client.sendText(html, direct = direct) -> null
-                                else -> "Connect to send a photo."
+                                else -> app.client.sendText(html, direct = direct)
                             }
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not attach the image"
@@ -272,6 +271,20 @@ fun ChatScreen(
                                         )
                                     }
                                 }
+                                if (message.isLost)
+                                    Text(
+                                        "Not delivered · Try again",
+                                        Modifier.clip(CircleShape)
+                                            .clickable(
+                                                enabled = state.connected,
+                                                role = Role.Button,
+                                            ) {
+                                                error = app.client.retry(message)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = p.danger,
+                                    )
                             }
                             if (!message.own) Spacer(Modifier.width(40.dp))
                         }
