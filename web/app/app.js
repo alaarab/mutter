@@ -578,6 +578,7 @@ function renderTreeNow() {
 }
 
 bindTreeKeyboard($('tree'));
+bindTreeKeyboard($('memberList'));
 
 function renderMembersNow() {
   renderMembers($('memberList'), $('memberCount'), treeContext());

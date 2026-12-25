@@ -51,6 +51,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     var onVoice: (VoicePacket) -> Unit = {}
     var onPlugin: (Int, String, ByteArray) -> Unit = { _, _, _ -> }
     var onMessage: (ChatMessage) -> Unit = {}
+    /** With the reason, when the call ended by itself. Not when it was hung up. */
+    var onEnded: (String) -> Unit = {}
 
     fun connect(server: Server) {
         synchronized(stateLock) {
@@ -146,6 +148,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             if (active !== link) return
             link.close()
             active = null
+            onEnded(message)
             mutableState.update {
                 it.copy(status = "disconnected", error = message, certificate = null, udp = false)
             }

@@ -1,9 +1,13 @@
-import { app } from 'electron';
+import { app, Menu } from 'electron';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { uIOhook, UiohookKey } from 'uiohook-napi';
 
 const timeout = setTimeout(() => app.exit(1), 30_000);
+
+function menuRoles(menu = Menu.getApplicationMenu()) {
+  return menu.items.flatMap((item) => [item.role, ...(item.submenu ? menuRoles(item.submenu) : [])]);
+}
 
 async function pushToTalk(window) {
   const run = (code) => window.webContents.executeJavaScript(code);
@@ -63,6 +67,9 @@ async function crash(window) {
 app.once('browser-window-created', (_event, window) => {
   window.webContents.once('did-finish-load', async () => {
     try {
+      const roles = menuRoles();
+      for (const role of ['reload', 'forcereload', 'close']) assert.ok(!roles.includes(role), `no shortcut to ${role}, which ends the call`);
+      for (const role of ['copy', 'paste', 'zoomin', 'quit']) assert.ok(roles.includes(role), `${role} is still there`);
       await pushToTalk(window);
       await crash(window);
       clearTimeout(timeout);

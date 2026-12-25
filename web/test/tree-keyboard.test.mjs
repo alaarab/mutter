@@ -59,6 +59,21 @@ test('the channel tree is operable by keyboard and keeps focus across roster upd
   await page.waitFor(`document.querySelector('#popover').hidden`);
   assert.equal(await page.eval(focusedRowText), 'Edward', 'Escape returns focus to the row');
 
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 800, deviceScaleFactor: 1, mobile: false });
+  await page.waitFor(`document.body.dataset.layout === 'desktop'`);
+  await page.eval(`document.querySelector('#membersBtn').click()`);
+  await page.waitFor(`document.querySelector('#memberList').offsetWidth > 0`, { label: 'the member list is shown' });
+  await page.eval(`document.querySelector('#memberList [role="treeitem"][tabindex="0"]').focus()`);
+  await pressUntilFocused(page, 'ArrowDown', 'Edward');
+  await peer.eval(`mutter.client.joinChannel(0)`);
+  await page.waitFor(`document.querySelectorAll('#memberList .mcat').length === 1`, { label: 'Edward is back beside Morgan' });
+  assert.equal(await page.eval(`document.activeElement.closest('#memberList') && ${focusedRowText}`), 'Edward', 'focus stays on a member who moves');
+  assert.equal(await page.eval(`document.querySelectorAll('#memberList [tabindex="0"]').length`), 1, 'exactly one member is in the tab order');
+  await press(page, 'Enter');
+  await page.waitFor(`!document.querySelector('#popover').hidden && document.querySelector('#popover').contains(document.activeElement)`, { label: 'profile opened from the member list' });
+  await press(page, 'Escape');
+  assert.equal(await page.eval(`document.activeElement.closest('#memberList') && ${focusedRowText}`), 'Edward');
+
   const unnamedButtons = await page.eval(`[...document.querySelectorAll('[data-tip]')].filter((element) => !element.getAttribute('aria-label') && !element.textContent.trim()).map((element) => element.id || element.className)`);
   assert.deepEqual(unnamedButtons, [], 'every icon-only tooltip button has an accessible name');
   assert.deepEqual(page.errors(), []);

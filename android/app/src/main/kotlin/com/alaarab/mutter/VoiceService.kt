@@ -37,6 +37,7 @@ class VoiceService : Service() {
     private val messageHandler: (com.alaarab.mutter.data.ChatMessage) -> Unit = { message ->
         showMessageNotification(message)
     }
+    private val endHandler: (String) -> Unit = { reason -> showEndNotification(reason) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -49,6 +50,10 @@ class VoiceService : Service() {
         notifications.createNotificationChannel(
             NotificationChannel("messages", "Chat messages", NotificationManager.IMPORTANCE_DEFAULT)
         )
+        notifications.createNotificationChannel(
+            NotificationChannel("ended", "Ended calls", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        notifications.cancel(END_NOTIFICATION)
         startCallForeground()
         wakeLock =
             getSystemService(PowerManager::class.java)
@@ -75,6 +80,7 @@ class VoiceService : Service() {
                 isActive = true
             }
         app.client.onMessage = messageHandler
+        app.client.onEnded = endHandler
         bestEffort {
             getSystemService(ConnectivityManager::class.java)
                 .registerDefaultNetworkCallback(networks)
@@ -143,6 +149,24 @@ class VoiceService : Service() {
                 .build()
         getSystemService(NotificationManager::class.java)
             .notify(100 + message.sender.hashCode(), notice)
+    }
+
+    /** For a call that ended by itself. On its own screen the app says so. */
+    private fun showEndNotification(reason: String) {
+        val process = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(process)
+        if (process.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
+            return
+        val server = app.client.state.value.server
+        val notice =
+            NotificationCompat.Builder(this, "ended")
+                .setSmallIcon(R.drawable.notification_mark)
+                .setContentTitle("Disconnected from ${server?.name?.ifBlank { server.host }}")
+                .setContentText(reason.take(200))
+                .setContentIntent(openApp())
+                .setAutoCancel(true)
+                .build()
+        getSystemService(NotificationManager::class.java).notify(END_NOTIFICATION, notice)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -244,6 +268,7 @@ class VoiceService : Service() {
             getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         }
         if (app.client.onMessage === messageHandler) app.client.onMessage = {}
+        if (app.client.onEnded === endHandler) app.client.onEnded = {}
         val served = servedGeneration
         if (served != null && served == app.client.generation) {
             app.sharer.stop()
@@ -257,6 +282,7 @@ class VoiceService : Service() {
     }
 
     companion object {
+        private const val END_NOTIFICATION = 2
         private const val MESSAGE_PREVIEW_SOURCE_CHARACTERS = 65536
         const val SHARE_SCREEN_ACTION = "share-screen"
         const val STOP_SCREEN_SHARE_ACTION = "stop-screen-share"

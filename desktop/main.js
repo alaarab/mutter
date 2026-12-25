@@ -126,6 +126,21 @@ function installScreenPicker(url) {
   );
 }
 
+// Electron's own menu, without Close and Reload. Ctrl+W and Ctrl+R are easy to
+// press by mistake, and both would end the call.
+function createApplicationMenu() {
+  const isMac = process.platform === 'darwin';
+  return Menu.buildFromTemplate([
+    { role: isMac ? 'appMenu' : 'fileMenu' },
+    { role: 'editMenu' },
+    {
+      label: 'View',
+      submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }, { role: 'toggleDevTools' }],
+    },
+    isMac ? { role: 'windowMenu' } : { label: 'Window', submenu: [{ role: 'minimize' }] },
+  ]);
+}
+
 function createMainWindow(url) {
   const window = new BrowserWindow({
     ...MAIN_WINDOW,
@@ -378,6 +393,7 @@ app.whenReady().then(async () => {
     });
   }
   installScreenPicker(url);
+  Menu.setApplicationMenu(createApplicationMenu());
   mainWindow = createMainWindow(url);
   await mainWindow.loadURL(url);
   if (SMOKE) {

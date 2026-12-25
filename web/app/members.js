@@ -1,9 +1,10 @@
 import { el, activate, keyedRows } from './ui.js';
-import { presence, presenceAvatar } from './tree.js';
+import { focusedTreeRow, presence, presenceAvatar, restoreRovingFocus } from './tree.js';
 import { compareChannels } from './client.js';
 
 export function renderMembers(container, countElement, ctx) {
   const { client } = ctx;
+  const focusedRow = focusedTreeRow(container);
   const roster = client.roster();
   const rows = keyedRows(container);
   const myChannelId = client.myChannel?.channelId ?? 0;
@@ -31,6 +32,7 @@ export function renderMembers(container, countElement, ctx) {
     }
   }
   rows.commit();
+  restoreRovingFocus(container, focusedRow);
   if (countElement) {
     countElement.textContent = String(client.users.size);
   }
@@ -50,7 +52,8 @@ function addMemberRow(user, ctx, rows) {
 
 function memberRow(state, ctx) {
   const { isMe, statusText, statusClass } = state;
-  const row = el('div', { className: `member${isMe ? ' me' : ''}${statusClass === 'speaking' ? ' talking' : ''}` });
+  const row = el('div', { className: `member${isMe ? ' me' : ''}${statusClass === 'speaking' ? ' talking' : ''}`, role: 'treeitem', tabIndex: -1 });
+  row.setAttribute('aria-level', '1');
   row.dataset.session = state.session;
   const column = el('span', { className: 'col' }, el('span', { className: 'name', textContent: state.name }));
   if (statusText) {
