@@ -173,3 +173,29 @@ test('list numbers, links and transparent images look the way they were sent', {
   assert.ok(corner.every((value) => value > 240), `the transparent corner became ${corner}`);
   assert.deepEqual(page.errors(), []);
 });
+
+test('copying a long list counts forward once in messages and transcripts', { timeout: 30_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Reader');
+  const result = await page.eval(String.raw`(async () => {
+    const { messageText } = await import('/app/chat.js');
+    const { transcriptText } = await import('/app/messages.js');
+    const html = '<ol start="7">' + '<li>item</li>'.repeat(3000) + '</ol>';
+    const expected = Array.from({ length: 3000 }, (_, i) => (i + 7) + '. item').join('\n');
+    // Count rescans instead of depending on how fast this computer is.
+    let reads = 0;
+    const children = Object.getOwnPropertyDescriptor(Element.prototype, 'children').get;
+    Object.defineProperty(HTMLOListElement.prototype, 'children', {
+      configurable: true, get() { reads++; return children.call(this); },
+    });
+    try {
+      const single = messageText(html);
+      const transcript = transcriptText([{ html, senderName: 'Writer', date: new Date() }]);
+      return [single === expected, transcript.endsWith(expected), reads];
+    } finally {
+      delete HTMLOListElement.prototype.children;
+    }
+  })()`);
+  assert.deepEqual(result, [true, true, 0]);
+});

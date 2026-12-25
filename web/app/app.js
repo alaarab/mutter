@@ -285,6 +285,7 @@ function renderSavedServers() {
     forget.dataset.tip = 'Forget';
     forget.onclick = () => {
       if (sameServer(server, formEndpoint())) fillForm({});
+      drafts.delete(draftKey(server));
       forgetServer(server.host, server.port);
       renderSavedServers();
       renderRail();
@@ -461,10 +462,16 @@ client.addEventListener('media', renderConnectionState);
 client.addEventListener('users', renderConnectionState);
 client.addEventListener('channels', renderConnectionState);
 
+const drafts = new Map();
+const draftKey = ({ host, port, username }) => JSON.stringify([host.toLowerCase(), port, username]);
+
 function enterSession() {
   if (!ui.inSession) {
     ui.inSession = true;
-    ui.scope = null;
+    const draft = drafts.get(draftKey(ui.target));
+    ui.scope = draft?.scope ?? null;
+    composer.value = draft?.text ?? '';
+    autoGrowComposer();
     showConnect(false);
     messages.reset();
     for (const message of client.messages) {
@@ -480,11 +487,12 @@ function enterSession() {
 function exitSession() {
   audio.stop();
   if (ui.inSession) {
+    const key = draftKey(ui.target);
+    if (composer.value) drafts.set(key, { text: composer.value, scope: sendScope() });
+    else drafts.delete(key);
+    composer.value = '';
+    autoGrowComposer();
     ui.inSession = false;
-    if (ui.scope?.sessions) {
-      composer.value = '';
-      autoGrowComposer();
-    }
     ui.scope = null;
     $('pingPill').hidden = true;
     closePopover();
@@ -1257,7 +1265,13 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
+  if (event.defaultPrevented) return;
   const isStillTalking = event.repeat && audio.pttPressed;
+  if (!isStillTalking && (event.code === 'Space' || event.code === 'Enter')) {
+    // A button reached with the keyboard keeps its own key. After a mouse click the key still talks.
+    const control = event.target.closest?.('button, a[href], summary, [role="button"]');
+    if (control && control !== $('pttBtn') && control.matches(':focus-visible')) return;
+  }
   const blockedByTyping = isTypingIn(event) && isPlainKey(event.code) && !isStillTalking;
   if (event.code === settings.pttKey && ui.inSession && !blockedByTyping) {
     event.preventDefault();

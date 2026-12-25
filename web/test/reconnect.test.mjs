@@ -206,6 +206,20 @@ test('a refused return is not tried again at the next dropout', async (t) => {
   client.disconnect();
 });
 
+test('real chat history evicts older rows by UTF-8 size', async (t) => {
+  const { client, sockets } = connectedClient(t);
+  await settle();
+  const removed = [];
+  client.addEventListener('text-removed', ({ detail }) => removed.push(detail.id));
+  const body = 'é'.repeat(50_000);
+  for (let i = 0; i < 81; i++) {
+    sockets.at(-1).say(frame(MessageType.textMessage, new Writer().uint(1, 9).uint(3, 0).string(5, body).finish()));
+  }
+  assert.equal(client.messages.length, 80);
+  assert.equal(removed.length, 1);
+  client.disconnect();
+});
+
 test('texts go no faster than the server takes them, and a mute does not wait for them', async (t) => {
   const { client, sockets, sent, pass, goDown } = connectedClient(t);
   await settle();

@@ -30,6 +30,9 @@ const TALK_SWEEP_MS = 100;
 const TALK_HOLD_MS = 250;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const MAX_MESSAGES = 2000;
+const MAX_HISTORY_BYTES = 8_000_000;
+const historyEncoder = new TextEncoder();
+const messageBytes = (message) => historyEncoder.encode(message.html).byteLength;
 const MAX_LOG_ENTRIES = 400;
 const PING_SAMPLE_COUNT = 10;
 const MAX_PING_MS = 60_000;
@@ -98,6 +101,7 @@ export class MumbleClient extends EventTarget {
   channels = new Map();
   users = new Map();
   messages = [];
+  #historyBytes = 0;
   me = null;
   serverInfo = {};
   wireFormat = 'protobuf';
@@ -154,6 +158,7 @@ export class MumbleClient extends EventTarget {
     this.#usernameInUseRetries = 0;
     this.#usernameOverride = null;
     this.messages = [];
+    this.#historyBytes = 0;
     this.#listening.clear();
     this.#rosterIsStale = false;
     this.#lostChannel = null;
@@ -409,6 +414,7 @@ export class MumbleClient extends EventTarget {
       return false;
     }
     this.messages.splice(index, 1);
+    this.#historyBytes -= messageBytes(message);
     this.#emit('text-removed', message);
     return this.sendText(message.html, message.scope);
   }
@@ -1074,8 +1080,11 @@ export class MumbleClient extends EventTarget {
   #pushMessage(fields) {
     const message = { id: crypto.randomUUID(), date: new Date(), ...fields };
     this.messages.push(message);
-    if (this.messages.length > MAX_MESSAGES) {
-      this.messages.shift();
+    this.#historyBytes += messageBytes(message);
+    while (this.messages.length > MAX_MESSAGES || (this.#historyBytes > MAX_HISTORY_BYTES && this.messages.length > 1)) {
+      const oldest = this.messages.shift();
+      this.#historyBytes -= messageBytes(oldest);
+      this.#emit('text-removed', oldest);
     }
     this.#emit('text', message);
     return message;
