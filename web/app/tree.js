@@ -22,7 +22,7 @@ function treeRows(container) {
   return [...container.querySelectorAll('[role="treeitem"]')];
 }
 
-function focusedTreeRow(container) {
+export function focusedTreeRow(container) {
   const row = document.activeElement?.closest?.('[role="treeitem"]');
   if (!row || !container.contains(row)) {
     return null;
@@ -30,7 +30,7 @@ function focusedTreeRow(container) {
   return { key: row.rowKey, index: treeRows(container).indexOf(row) };
 }
 
-function restoreRovingFocus(container, focusedRow) {
+export function restoreRovingFocus(container, focusedRow) {
   const rows = treeRows(container);
   if (!rows.length) {
     return;
