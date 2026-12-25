@@ -39,6 +39,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     @Volatile private var trust: CompletableDeferred<Boolean>? = null
     @Volatile private var desiredDeaf = store.settings.value.selfDeaf
     @Volatile private var desiredMute = store.settings.value.selfMute || desiredDeaf
+    @Volatile private var selfFlagsSend: Job? = null
     @Volatile private var whisperTarget: WhisperTarget? = null
     /** Kept until the server confirms the return, because the connection can break again first. */
     @Volatile private var lostChannel: Channel? = null
@@ -121,6 +122,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 return@coroutineScope
             } finally {
                 link.close()
+                markLostTexts(link)
             }
             if (!isActive) break
             // One that came up during the call has nothing to do with this drop.
@@ -211,6 +213,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     fun action(type: Int, message: Proto): Boolean {
         val link = active ?: return false
         if (!state.value.connected) return false
+        if (type == 9) link.pace.spend()
         scope.launch(controlSends) {
             runCatching { link.send(type, message.build()) }.onFailure { link.close() }
         }
@@ -227,9 +230,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         if (!muted) desiredDeaf = false
         updateSelfFlags()
         rememberSelfFlags()
-        state.value.me?.let {
-            action(9, Proto().number(1, it).bool(9, desiredMute).bool(10, desiredDeaf))
-        }
+        sendSelfFlags()
     }
 
     fun deafen(deaf: Boolean) {
@@ -237,9 +238,28 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         if (deaf) desiredMute = true
         updateSelfFlags()
         rememberSelfFlags()
-        state.value.me?.let {
-            action(9, Proto().number(1, it).bool(9, desiredMute).bool(10, desiredDeaf))
-        }
+        sendSelfFlags()
+    }
+
+    /**
+     * Until the server has answered with the change. Someone who unmutes and stays muted there
+     * talks to nobody.
+     */
+    private fun sendSelfFlags() {
+        selfFlagsSend?.cancel()
+        val link = active ?: return
+        selfFlagsSend =
+            scope.launch {
+                repeat(SELF_FLAGS_TRIES) {
+                    while (link.pace.left == 0) delay(ServerPace.MILLIS)
+                    val me = state.value.me ?: return@launch
+                    if (active !== link) return@launch
+                    action(9, Proto().number(1, me).bool(9, desiredMute).bool(10, desiredDeaf))
+                    delay(SELF_FLAGS_CHECK_MILLIS)
+                    if (link.isSelfMuted == desiredMute && link.isSelfDeaf == desiredDeaf)
+                        return@launch
+                }
+            }
     }
 
     private fun rememberSelfFlags() {
@@ -278,15 +298,36 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         action(19, state.value.registrationOf(target))
     }
 
-    /** Sends to your channel, or only to the person named [direct]. */
-    fun sendText(html: String, direct: String? = null): Boolean {
+    /** Sends to your channel, or only to the person named [direct]. Returns why it could not. */
+    fun sendText(html: String, direct: String? = null): String? =
+        post(html, direct, state.value.self?.channel ?: 0)
+
+    /** Sends a lost message again, as a new one to the same person or channel. */
+    fun retry(message: ChatMessage): String? {
+        // A second tap can come before the message has left the screen.
+        if (state.value.messages.none { it.id == message.id }) return null
+        val channel = message.channel ?: 0
+        val isStillThere = state.value.channels[channel]?.goesBy(message.channelName) == true
+        if (message.recipient == null && !isStillThere) return "That channel is gone."
+        return post(message.html, message.recipient, channel, insteadOf = message.id)
+    }
+
+    private fun post(
+        html: String,
+        direct: String?,
+        channel: Int,
+        insteadOf: String? = null,
+    ): String? {
+        val link = active
         val current = state.value
-        val channel = current.self?.channel ?: 0
-        val recipient = direct?.let { (current.someone(it) ?: return false).session }
-        val message = Proto().text(5, html)
-        if (recipient != null) message.number(2, recipient) else message.number(3, channel)
-        if (!action(11, message)) return false
-        addMessage(
+        if (link == null || !current.connected) return "Not connected. The message was not sent."
+        val recipient = direct?.let { current.someone(it)?.session ?: return "Recipient left" }
+        // The last one is kept for a mute change.
+        if (!link.pace.spend(keeping = 1))
+            return "The server takes about one message a second. Try again in a moment."
+        val text = Proto().text(5, html)
+        if (recipient != null) text.number(2, recipient) else text.number(3, channel)
+        val message =
             ChatMessage(
                 sender = current.me,
                 name = current.self?.name ?: "Me",
@@ -294,9 +335,31 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 channel = if (recipient == null) channel else null,
                 direct = recipient,
                 own = true,
+                recipient = direct,
+                channelName = current.channels[channel]?.name,
             )
-        )
-        return true
+        link.unconfirmed[message.id] = Long.MAX_VALUE
+        addMessage(message, insteadOf)
+        scope.launch(controlSends) {
+            runCatching { link.sendText(message.id, text.build()) }
+                .onFailure {
+                    link.close()
+                    markLostTexts(link)
+                }
+        }
+        return null
+    }
+
+    /** For a closed [link]: what the server has not confirmed may never have reached it. */
+    private fun markLostTexts(link: Link) {
+        val lost = link.unconfirmed.keys.toSet()
+        if (lost.isEmpty()) return
+        mutableState.update { current ->
+            current.copy(
+                messages =
+                    current.messages.map { if (it.id in lost) it.copy(isLost = true) else it }
+            )
+        }
     }
 
     fun sendPlugin(receivers: List<Int>, data: ByteArray) {
@@ -482,15 +545,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     delay(5000)
                     runCatching {
                         val now = monotonicMillis()
-                        link.send(
-                            3,
-                            Proto()
-                                .number(1, now * 1000)
-                                .number(2, link.crypt.good)
-                                .number(3, link.crypt.late)
-                                .number(4, link.crypt.lost)
-                                .build(),
-                        )
+                        link.ping()
                         if (link.crypt.valid) {
                             val pinged =
                                 runCatching {
@@ -582,10 +637,13 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         }
     }
 
-    private fun addMessage(message: ChatMessage) {
+    private fun addMessage(message: ChatMessage, insteadOf: String? = null) {
         mutableState.update {
+            val others =
+                if (insteadOf == null) it.messages
+                else it.messages.filter { other -> other.id != insteadOf }
             it.copy(
-                messages = SessionLimits.messagesWith(it.messages, message),
+                messages = SessionLimits.messagesWith(others, message),
                 unread = it.unread + if (!message.own && message.sender != null) 1 else 0,
             )
         }
@@ -601,10 +659,12 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 mutableState.update { it.copy(version = f.text(2)) }
             }
             3 ->
-                if (f.has(1))
+                if (f.has(1)) {
+                    link.unconfirmed.values.removeIf { it <= f.long(1) }
                     mutableState.update {
                         it.copy(ping = (monotonicMillis() - f.long(1) / 1000).coerceIn(0, 60000))
                     }
+                }
             4 -> throw Rejected(f.int(1), rejectionText(f.int(1), f.text(2)).take(2000))
             5 -> {
                 val session = f.int(1)
@@ -617,7 +677,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     it.copy(
                         status = "connected",
                         me = session,
-                        channels = freshRoster.channels,
+                        channels = freshRoster.channels.rememberingNames(it.channels),
                         permissions = f.long(4),
                         maxBandwidth = f.int(2),
                         welcome = SessionLimits.messageHtml(f.text(3)),
@@ -632,7 +692,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     )
                 }
                 link.roster = SessionState()
-                if (desiredMute || desiredDeaf)
+                if (desiredMute || desiredDeaf) {
+                    link.pace.spend()
                     link.send(
                         9,
                         Proto()
@@ -641,9 +702,13 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                             .bool(10, desiredDeaf)
                             .build(),
                     )
+                }
                 val returnTo = state.value.returnTo(lostChannel)
                 if (returnTo == null) lostChannel = null
-                else link.send(9, Proto().number(1, session).number(5, returnTo).build())
+                else {
+                    link.pace.spend()
+                    link.send(9, Proto().number(1, session).number(5, returnTo).build())
+                }
                 state.value.server?.let { server ->
                     store.servers.value
                         .find { it.id == server.id }
@@ -686,12 +751,19 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             }
             9 -> {
                 val session = f.int(1)
-                if (link.synced && session == state.value.me && f.has(5)) lostChannel = null
+                val isMe = link.synced && session == state.value.me
+                if (isMe && f.has(5)) lostChannel = null
+                if (isMe && f.has(9)) link.isSelfMuted = f.bool(9)
+                if (isMe && f.has(10)) link.isSelfDeaf = f.bool(10)
                 updateRoster(link) { s ->
                     if (session !in s.users && s.users.size >= SessionLimits.USERS) s
                     else {
                         val old = s.users[session]
-                        val user = (old ?: User(session)).updatedBy(f)
+                        val told = (old ?: User(session)).updatedBy(f)
+                        // The answer to an earlier tap must not open the microphone again.
+                        val user =
+                            if (isMe) told.copy(selfMute = desiredMute, selfDeaf = desiredDeaf)
+                            else told
                         val choice = if (old == null) s.localChoices[user.name] else null
                         s.copy(users = s.users + (session to user.with(choice)))
                     }
@@ -817,16 +889,48 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         @Volatile var authType: String? = null
         @Volatile var modern = true
         @Volatile var synced = false
+        /** What the server last said about you. */
+        @Volatile var isSelfMuted = false
+        @Volatile var isSelfDeaf = false
         @Volatile var lastUdp = 0L
         @Volatile var askedForTunnel = false
         val sequence = AtomicLong()
         val crypt = CryptState()
         val missingComments = mutableSetOf<Int>()
         val missingDescriptions = mutableSetOf<Int>()
+        val pace = ServerPace()
+        /** Your messages by id, with the time of the ping whose answer confirms them. */
+        val unconfirmed = ConcurrentHashMap<String, Long>()
+        private var lastPing = 0L
 
         @Synchronized
         fun send(type: Int, data: ByteArray) {
             (output ?: error("Connection is closed")).writeFrame(type, data)
+        }
+
+        /**
+         * Mumble confirms no message. It handles what we send in order, so its answer to a ping
+         * right after a text means that it had the text.
+         */
+        @Synchronized
+        fun sendText(id: String, data: ByteArray) {
+            send(11, data)
+            ping(confirming = id)
+        }
+
+        @Synchronized
+        fun ping(confirming: String? = null) {
+            lastPing = maxOf(monotonicMillis() * 1000, lastPing + 1)
+            if (confirming != null) unconfirmed[confirming] = lastPing
+            send(
+                3,
+                Proto()
+                    .number(1, lastPing)
+                    .number(2, crypt.good)
+                    .number(3, crypt.late)
+                    .number(4, crypt.lost)
+                    .build(),
+            )
         }
 
         fun attach(raw: Socket) {
@@ -866,5 +970,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         private const val MAX_DATAGRAM = 2048
         private const val REJECT_USERNAME_IN_USE = 5
         private const val USERNAME_RETRIES_BEFORE_RENAME = 2
+        private const val SELF_FLAGS_CHECK_MILLIS = 2000L
+        private const val SELF_FLAGS_TRIES = 5
     }
 }

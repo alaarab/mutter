@@ -59,7 +59,13 @@ public final class MumbleClient {
     private var isSynced = false
     /// Your messages the server has not yet confirmed, oldest first, with
     /// the timestamp of the ping sent after each.
-    private var undeliveredTexts: [(id: UUID, pingStamp: UInt64)] = []
+    private(set) var undeliveredTexts: [(id: UUID, pingStamp: UInt64)] = []
+    private(set) var waitingTexts: [(message: ChatMessage, text: TextMessageMessage)] = []
+    private var waitingTextsWorkItem: DispatchWorkItem?
+    private var selfFlagsWorkItem: DispatchWorkItem?
+    private(set) var pace = ServerPace()
+    /// From before a dropout, until the server has sent the channels again.
+    private var channelsBefore: [UInt32: Channel] = [:]
     private var lastPingStamp: UInt64 = 0
     private var intentionalDisconnect = false
     private(set) var reconnectAttempt = 0
@@ -125,6 +131,7 @@ public final class MumbleClient {
             self.listening = [:]
             self.voiceTargets = [:]
             self.lostChannel = nil
+            self.channelsBefore = [:]
             self.usernameOverride = nil
             self.usernameInUseRetries = 0
             self.ui { session in
@@ -243,6 +250,9 @@ public final class MumbleClient {
         hasAskedForTunnel = false
         lastUDPReply = nil
         isSynced = false
+        pace = ServerPace()
+        undeliveredTexts += waitingTexts.map { ($0.message.id, 0) }
+        waitingTexts = []
         while !undeliveredTexts.isEmpty {
             failOldestUndeliveredText("connection lost before the server confirmed it", canRetry: true)
         }
@@ -251,6 +261,8 @@ public final class MumbleClient {
         talkers = [:]
         users = [:]
         registeredTargets = [:]
+        // Added to, because the connection can break again before every channel is back.
+        channelsBefore.merge(channels) { $1 }
         channels = [:]
         frameNumber = 0
         tcpPingSamples = []
@@ -516,6 +528,7 @@ public final class MumbleClient {
     private func handleServerSync(_ sync: ServerSyncMessage) {
         mySession = sync.session
         isSynced = true
+        channelsBefore = [:]
         pauseHandshakeTimeout()
         reconnectAttempt = 0
         usernameInUseRetries = 0
@@ -547,7 +560,7 @@ public final class MumbleClient {
             }
         }
         if let certificate, let endpoint { didAcceptCertificate?(endpoint, certificate) }
-        if let session = sync.session { restoreRememberedSelfState(session: session) }
+        if options?.selfMute == true || options?.selfDeaf == true { sendSelfFlags() }
         registerVoiceTargets()
         returnToLostChannel()
         startTimers()
@@ -583,6 +596,9 @@ public final class MumbleClient {
         guard let channelID = state.channelId else { return }
         let isKnown = channels[channelID] != nil
         var channel = channels[channelID] ?? Channel(id: channelID, parentID: nil, name: state.name ?? "")
+        if let before = channelsBefore.removeValue(forKey: channelID), before.name == channel.name {
+            channel.formerNames = before.formerNames
+        }
         if let parent = state.parent {
             if channelID == Channel.rootID {
                 channel.parentID = nil
@@ -957,6 +973,7 @@ public final class MumbleClient {
         var state = UserStateMessage()
         state.session = session
         configure(&state)
+        pace.spend()
         send(state)
     }
 
@@ -987,10 +1004,7 @@ public final class MumbleClient {
         queue.async {
             self.options?.selfMute = muted
             if !muted { self.options?.selfDeaf = false }
-        }
-        updateSelf { state in
-            state.selfMute = muted
-            if !muted { state.selfDeaf = false }
+            self.sendSelfFlags()
         }
     }
 
@@ -998,19 +1012,32 @@ public final class MumbleClient {
         queue.async {
             self.options?.selfDeaf = deaf
             if deaf { self.options?.selfMute = true }
-        }
-        updateSelf { state in
-            state.selfDeaf = deaf
-            if deaf { state.selfMute = true }
+            self.sendSelfFlags()
         }
     }
 
-    private func restoreRememberedSelfState(session: UInt32) {
-        guard let options, options.selfMute || options.selfDeaf else { return }
-        sendUserState(session: session) { state in
-            state.selfMute = options.selfMute || options.selfDeaf
-            state.selfDeaf = options.selfDeaf
+    /// Until the server has answered with the change. Someone who unmutes and stays muted there talks to nobody.
+    private func sendSelfFlags(tries: Int = 5) {
+        selfFlagsWorkItem?.cancel()
+        guard let options, let mySession else { return }
+        let isSent = pace.left() > 0
+        if isSent {
+            sendUserState(session: mySession) { state in
+                state.selfMute = options.selfMute || options.selfDeaf
+                state.selfDeaf = options.selfDeaf
+            }
         }
+        let work = DispatchWorkItem { [weak self] in
+            if isSent { self?.confirmSelfFlags(tries: tries - 1) } else { self?.sendSelfFlags(tries: tries) }
+        }
+        selfFlagsWorkItem = work
+        queue.asyncAfter(deadline: .now() + (isSent ? 2 : ServerPace.interval), execute: work)
+    }
+
+    func confirmSelfFlags(tries: Int) {
+        guard tries > 0, let options, let me = mySession.flatMap({ users[$0] }) else { return }
+        guard me.isSelfMuted != (options.selfMute || options.selfDeaf) || me.isSelfDeafened != options.selfDeaf else { return }
+        sendSelfFlags(tries: tries)
     }
 
     /// After a dropout the server puts anyone it has not registered in its default channel, where they
@@ -1129,22 +1156,55 @@ public final class MumbleClient {
         }
         guard isSynced, control != nil else { return .notConnected }
         if let expectedConnectionNumber, expectedConnectionNumber != connectionNumber { return .destinationChanged }
-        if expectedChannelName != nil, channel?.goes(by: expectedChannelName) != true { return .destinationChanged }
-        var deliveredRecipientArrivalNumber: Int?
-        if case .user(let recipientSession) = scope {
-            guard let recipientArrivalNumber, let recipient = users[recipientSession],
-                  recipient.arrivalNumber == recipientArrivalNumber else { return .destinationChanged }
-            deliveredRecipientArrivalNumber = recipient.arrivalNumber
+        guard isStillThere(scope, channelName: expectedChannelName, recipientArrivalNumber: recipientArrivalNumber) else {
+            return .destinationChanged
         }
         let myName = mySession.flatMap { users[$0]?.name } ?? "Me"
         var message = ChatMessage(senderSession: mySession, senderName: myName, html: html, scope: scope, isOwn: true)
         message.delivery = .sending
-        message.recipientArrivalNumber = deliveredRecipientArrivalNumber
+        if case .user = scope { message.recipientArrivalNumber = recipientArrivalNumber }
         message.channelName = channel?.name
         message.senderArrivalNumber = mySession.flatMap { users[$0]?.arrivalNumber }
         message.serverNumber = serverNumber
-        let id = message.id
         ui { $0.appendMessage(message) }
+        waitingTexts.append((message, text))
+        sendWaitingTexts()
+        return .posted
+    }
+
+    private func isStillThere(_ scope: MessageScope, channelName: String?, recipientArrivalNumber: Int?) -> Bool {
+        switch scope {
+        case .channel(let id), .tree(let id):
+            return channelName == nil || channels[id]?.goes(by: channelName) == true
+        case .user(let id):
+            guard let recipientArrivalNumber, let recipient = users[id] else { return false }
+            return recipient.arrivalNumber == recipientArrivalNumber
+        case .system:
+            return true
+        }
+    }
+
+    func sendWaitingTexts() {
+        waitingTextsWorkItem?.cancel()
+        while let (message, text) = waitingTexts.first {
+            // It may have waited, and the channel or the person can be gone by now.
+            guard isStillThere(message.scope, channelName: message.channelName, recipientArrivalNumber: message.recipientArrivalNumber) else {
+                waitingTexts.removeFirst()
+                ui { $0.updateDelivery(of: message.id, to: .failed(reason: "no longer there", canRetry: false)) }
+                continue
+            }
+            // The last one is kept for a mute change.
+            guard pace.spend(keeping: 1) else { break }
+            waitingTexts.removeFirst()
+            sendNow(text, id: message.id)
+        }
+        guard !waitingTexts.isEmpty else { return }
+        let work = DispatchWorkItem { [weak self] in self?.sendWaitingTexts() }
+        waitingTextsWorkItem = work
+        queue.asyncAfter(deadline: .now() + ServerPace.interval, execute: work)
+    }
+
+    private func sendNow(_ text: TextMessageMessage, id: UUID) {
         send(text) { [weak self] in
             guard let self, self.undeliveredTexts.contains(where: { $0.id == id }) else { return }
             self.ui { session in
@@ -1159,7 +1219,6 @@ public final class MumbleClient {
         let ping = makePing()
         undeliveredTexts.append((id, ping.timestamp ?? 0))
         send(ping)
-        return .posted
     }
 
     public func createChannel(name: String, parent: UInt32, temporary: Bool) {

@@ -18,6 +18,7 @@ import {
 } from '../src/mumble.js';
 import { encodeAudio, decodeVoice, wireFormatFor } from '../src/voice.js';
 import { escapeHtml } from './chat.js';
+import { SERVER_PACE_MS, ServerPace } from './server-pace.js';
 
 const REJECT_USERNAME_IN_USE = 5;
 const USERNAME_RETRIES_BEFORE_RENAME = 2;
@@ -42,11 +43,6 @@ const TEXT_MESSAGE_PERMISSION = 0x200;
 const DELIVERY_RANK = { sending: 0, sent: 1, delivered: 2 };
 const SENT_CHECK_MS = 50;
 
-// A server drops texts and mute changes without a word when they come faster
-// than this. The last of the burst is kept for a mute change. The server gives
-// one back for each whole second, so a text that comes a little early gets none.
-const SERVER_BURST = 5;
-const SERVER_PACE_MS = 1100;
 const SELF_STATE_CHECK_MS = 2000;
 const SELF_STATE_TRIES = 5;
 
@@ -122,11 +118,12 @@ export class MumbleClient extends EventTarget {
   #usernameOverride = null;
   #frameNumber = 0;
   #talkers = new Map();
+  #channelsBefore = new Map();
   #lastPacket = new Map();
   #lastReceivedAt = 0;
   #undelivered = [];
   #waitingTexts = [];
-  #allowance = { left: SERVER_BURST, since: 0 };
+  #pace = new ServerPace();
   #lastPingStamp = 0;
   #timers = {};
   #blobs = new Map();
@@ -147,6 +144,7 @@ export class MumbleClient extends EventTarget {
     this.#rosterIsStale = false;
     this.#lostChannel = null;
     this.#resetRoster();
+    this.#channelsBefore.clear();
     this.#open();
   }
 
@@ -301,7 +299,8 @@ export class MumbleClient extends EventTarget {
 
   #sendWaitingTexts() {
     clearTimeout(this.#timers.texts);
-    while (this.#waitingTexts.length && this.#allowanceLeft() > 1) {
+    // The last one is kept for a mute change.
+    while (this.#waitingTexts.length && this.#pace.left > 1) {
       this.#sendNow(this.#waitingTexts.shift());
     }
     if (this.#waitingTexts.length) {
@@ -317,7 +316,7 @@ export class MumbleClient extends EventTarget {
       this.#markFailed(message, problem);
       return;
     }
-    this.#allowance.left--;
+    this.#pace.spend();
     this.#send(
       textMessage({
         html,
@@ -333,18 +332,6 @@ export class MumbleClient extends EventTarget {
     this.#send(pingMessage(ackStamp));
     this.#undelivered.push({ message, ackStamp });
     this.#markSentOnceFlushed(message);
-  }
-
-  #allowanceLeft() {
-    const now = Date.now();
-    const { left, since } = this.#allowance;
-    const regained = Math.floor((now - since) / SERVER_PACE_MS);
-    if (left + regained >= SERVER_BURST) {
-      this.#allowance = { left: SERVER_BURST, since: now };
-    } else if (regained > 0) {
-      this.#allowance = { left: left + regained, since: since + regained * SERVER_PACE_MS };
-    }
-    return this.#allowance.left;
   }
 
   #pingStamp() {
@@ -403,6 +390,7 @@ export class MumbleClient extends EventTarget {
   }
 
   joinChannel(channelId) {
+    this.#pace.spend();
     this.#send(userStateMessage({ session: this.me, channelId }));
   }
 
@@ -426,7 +414,7 @@ export class MumbleClient extends EventTarget {
   // Someone who unmutes and stays muted on the server talks to nobody, so this
   // goes on until the server has answered with the change.
   #setSelf(change, tries = SELF_STATE_TRIES) {
-    this.#allowance.left = Math.max(0, this.#allowanceLeft() - 1);
+    this.#pace.spend();
     this.#send(userStateMessage({ session: this.me, ...change }));
     clearTimeout(this.#timers.selfState);
     this.#timers.selfState = setTimeout(() => {
@@ -598,7 +586,7 @@ export class MumbleClient extends EventTarget {
     for (const message of this.#waitingTexts.splice(0)) {
       this.#markFailed(message, 'connection lost before it was sent', true);
     }
-    this.#allowance.left = SERVER_BURST;
+    this.#pace = new ServerPace();
     for (const timer of Object.values(this.#timers)) {
       clearInterval(timer);
       clearTimeout(timer);
@@ -657,6 +645,8 @@ export class MumbleClient extends EventTarget {
   }
 
   #resetRoster() {
+    // Added to, because the connection can break again before every channel is back.
+    this.#channelsBefore = new Map([...this.#channelsBefore, ...this.channels]);
     this.channels.clear();
     this.users.clear();
     this.me = null;
@@ -795,6 +785,11 @@ export class MumbleClient extends EventTarget {
     if (previous.name !== undefined && previous.name !== channel.name) {
       channel.formerNames = [...(previous.formerNames ?? []), previous.name];
     }
+    const before = this.#channelsBefore.get(message.channelId);
+    this.#channelsBefore.delete(message.channelId);
+    if (before?.formerNames && before.name === channel.name) {
+      channel.formerNames = before.formerNames;
+    }
     this.#resolveBlob(channel, previous, message, { kind: 'description', id: message.channelId, text: 'description', hash: 'descriptionHash' });
     this.channels.set(message.channelId, channel);
     this.#emit('channels');
@@ -840,6 +835,7 @@ export class MumbleClient extends EventTarget {
 
   #onServerSync(message) {
     this.#forgetStaleRoster();
+    this.#channelsBefore.clear();
     clearTimeout(this.#timers.handshake);
     delete this.#timers.handshake;
     this.me = message.session;

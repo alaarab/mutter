@@ -19,7 +19,7 @@ public struct Channel: Identifiable, Hashable, Sendable {
     public var id: UInt32
     public var parentID: UInt32?
     public var name: String { didSet { if name != oldValue { formerNames.insert(oldValue) } } }
-    private var formerNames: Set<String> = []
+    var formerNames: Set<String> = []
     public var description: String?
     public var descriptionHash: Data?
     public var position: Int32 = 0

@@ -515,7 +515,7 @@ test('a dropped connection leaves nobody shown as talking and keeps who is muted
     await speaker.eval(`mutter.settings.transmitMode = 'continuous'`);
   }
   await page.click('#muteBtn');
-  await page.waitFor(`${findUser('Bravo')}?.talking && ${findUser('Charlie')}?.talking`);
+  await page.waitFor(`!mutter.audio.isTransmitting && ${findUser('Bravo')}?.talking && ${findUser('Charlie')}?.talking`);
   await page.eval(`mutter.audio.setUserLocalMute(${findUser('Bravo')}.session, true)`);
   await page.eval(`mutter.audio.setUserVolume(${findUser('Charlie')}.session, 0.3)`);
   const chosen = `({ bravo: ${findUser('Bravo')}?.localMute, charlie: ${findUser('Charlie')}?.localVolume })`;

@@ -16,6 +16,7 @@ const userState = (channelId) => frame(MessageType.userState, new Writer().uint(
 
 function connectedClient(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  t.mock.method(performance, 'now', () => Date.now());
   const sockets = [];
   const joins = [];
   const sent = [];
@@ -194,6 +195,48 @@ test('texts go no faster than the server takes them, and a mute does not wait fo
   client.disconnect();
 });
 
+// Mumble's own rule. It takes five at once and gives one back for each whole second.
+function takenByServer() {
+  let taken = 0;
+  let since = Date.now();
+  return () => {
+    const regained = Math.floor((Date.now() - since) / 1000);
+    if (regained > 0) {
+      since = Date.now();
+      taken = Math.max(0, taken - regained);
+    }
+    return taken < 5 && ++taken > 0;
+  };
+}
+
+for (const pause of [0.2, 0.7, 0.9, 1]) {
+  test(`every text arrives when one is typed each ${pause} s, also after changing channels`, async (t) => {
+    const { client, sockets, sent, pass } = connectedClient(t);
+    await settle();
+    const isTaken = takenByServer();
+    const arrived = [];
+    const { push } = sent;
+    sent.push = (message) => {
+      if (isTaken()) arrived.push(message.message);
+      return push.call(sent, message);
+    };
+    client.joinChannel(2);
+    client.joinChannel(0);
+    const lines = Array.from({ length: 30 }, (_, index) => `line ${index}`);
+    for (const line of lines) {
+      client.sendText(line);
+      await pass(pause);
+      sockets.at(-1).say(channelState(0, 'Root'));
+    }
+    for (let i = 0; i < 4; i++) {
+      await pass(10);
+      sockets.at(-1).say(channelState(0, 'Root'));
+    }
+    assert.deepEqual(arrived.filter(Boolean), lines);
+    client.disconnect();
+  });
+}
+
 test('a mute change is sent again until the server has made it', async (t) => {
   const { client, sockets, sent, pass } = connectedClient(t);
   await settle();
@@ -241,5 +284,32 @@ test('a channel that gets another name is still the one that was chosen', async 
   assert.equal(client.sendText('7', chosen), true);
   say(channelRemove(2), channelState(2, 'Strangers'));
   assert.equal(client.sendText('8', chosen), false);
+  client.disconnect();
+});
+
+test('a channel that got another name is still the one that was chosen after a dropout', async (t) => {
+  const { client, sockets, sent, pass, goDown, comeUp } = connectedClient(t);
+  await settle();
+  sockets.at(-1).say(channelState(2, 'Play'));
+  const chosen = client.withChannelName({ channelId: 2 });
+  sockets.at(-1).say(channelState(2, 'Games'));
+  for (const breaksOff of [false, true]) {
+    goDown();
+    comeUp();
+    await pass(1.9);
+    if (breaksOff) {
+      goDown();
+      await pass(0.1);
+      sockets.at(-1).say(channelState(0, 'Root'));
+      goDown();
+      comeUp();
+    }
+    await pass(5);
+    assert.equal(client.state, 'connected');
+    assert.equal(client.sendText('hello', chosen), true);
+    assert.equal(sent.at(-1).message, 'hello');
+  }
+  sockets.at(-1).say(channelRemove(2), channelState(2, 'Games'));
+  assert.equal(client.sendText('for Play only', chosen), false);
   client.disconnect();
 });

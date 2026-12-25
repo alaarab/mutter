@@ -54,6 +54,13 @@ fun Channel.updatedBy(f: Fields): Channel {
     )
 }
 
+/** These channels with the names they had [before] a dropout too, if they are still the same ones. */
+fun Map<Int, Channel>.rememberingNames(before: Map<Int, Channel>) = mapValues { (id, channel) ->
+    val earlier = before[id]?.takeIf { it.name == channel.name }
+    if (earlier == null) channel
+    else channel.copy(formerNames = channel.formerNames + earlier.formerNames)
+}
+
 /**
  * The channel to go back to after a dropout from [lost]. The server puts anyone it has not registered
  * in its default channel, where they would go on talking to other people. It reuses the numbers of
