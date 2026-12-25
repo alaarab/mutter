@@ -270,6 +270,13 @@ export class MessageList {
     if (!row) {
       return;
     }
+    const group = presenceGroups.get(row);
+    if (group?.messages.length > 1) {
+      group.messages.shift();
+      row.dataset.id = group.messages[0].id;
+      renderPresence(row, group);
+      return;
+    }
     const before = row.previousElementSibling;
     const after = row.nextElementSibling;
     this.sizeWatcher.unobserve(row);

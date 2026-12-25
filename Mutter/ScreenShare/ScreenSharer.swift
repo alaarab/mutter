@@ -188,7 +188,7 @@ final class ScreenSharer: NSObject {
     }
 
     private func channelMembers() -> [UInt32] {
-        guard let me = client.session.mySession, let channel = client.session.users[me]?.channelID else { return [] }
+        guard client.session.mediaState == .ready, let me = client.session.mySession, let channel = client.session.users[me]?.channelID else { return [] }
         return client.session.users.values
             .filter { $0.session != me && $0.channelID == channel }
             .map(\.session)

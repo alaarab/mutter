@@ -360,6 +360,32 @@ test('a file dropped anywhere stays in Mutter, and an image dropped on the chat 
   assert.deepEqual(page.errors(), []);
 });
 
+test('an image still being converted cannot cross servers with identical Root channels', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const second = await startFakeServer({ port: 0, quiet: true });
+  t.after(() => second.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.eval(`{
+    const canvas = new OffscreenCanvas(4, 4);
+    canvas.getContext('2d').fillRect(0, 0, 4, 4);
+    const bitmap = createImageBitmap(canvas);
+    window.createImageBitmap = () => new Promise(resolve => { window.finishImage = () => resolve(bitmap); });
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['photo'], 'photo.png', {type: 'image/png'}));
+    document.querySelector('#chatInput').dispatchEvent(new DragEvent('drop', {dataTransfer, bubbles: true}));
+  }`);
+  await page.waitFor('!!window.finishImage');
+  await page.click('#railAdd');
+  await fillConnectForm(page, { server: second }, 'Alpha');
+  await page.click('#connectBtn');
+  await trustIfAsked(page, { server: second });
+  await page.waitFor("mutter.client.isConnected && document.getElementById('connect').hidden");
+  await page.eval('window.finishImage()');
+  await page.waitFor(`${LAST_TOAST}?.includes('Photo not sent')`);
+  assert.equal(await page.eval('mutter.client.messages.some(message => message.own)'), false);
+});
+
 test('another server can be added and joined without leaving the first', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
@@ -390,6 +416,37 @@ test('another server can be added and joined without leaving the first', { timeo
   while (environment.server.users.size) await sleep(50);
   assert.equal(await page.eval(`document.getElementById('app').inert`), false);
   assert.deepEqual(page.errors(), []);
+});
+
+test('switching servers keeps a private draft with its recipient', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const second = await startFakeServer({ port: 0, quiet: true });
+  t.after(() => second.close());
+  const page = await openClient(environment, 'Alpha');
+  const peer = await openClient(environment, 'Bravo');
+  await page.waitFor("mutter.client.users.size === 2");
+  await page.eval(`[...document.querySelectorAll('.member')].find(row => row.textContent.includes('Bravo')).click()`);
+  await page.eval(`[...document.querySelectorAll('#popover button')].find(button => button.textContent.includes('Message')).click()`);
+  await page.type('#chatInput', 'private draft');
+  await peer.close();
+  await page.waitFor('mutter.client.users.size === 1');
+
+  await page.click('#railAdd');
+  await fillConnectForm(page, { server: second }, 'Alpha');
+  await page.click('#connectBtn');
+  await trustIfAsked(page, { server: second });
+  await page.waitFor("mutter.client.state === 'connected' && document.getElementById('connect').hidden");
+  assert.equal(await page.eval("document.getElementById('chatInput').value"), '');
+  // The other tab can have saved a different username for this endpoint.
+  await page.click('#railAdd');
+  await fillConnectForm(page, environment, 'Alpha');
+  await page.click('#connectBtn');
+  await trustIfAsked(page, environment);
+  await page.waitFor("document.getElementById('chatInput').value === 'private draft'");
+  await page.waitFor("document.getElementById('chatInput').placeholder === 'Bravo is no longer connected'");
+  await page.click('#sendBtn');
+  assert.equal(await page.eval("document.getElementById('chatInput').value"), 'private draft');
 });
 
 test('the server view stays where it was read while the server is busy', { timeout: 60_000 }, async (t) => {
@@ -526,6 +583,16 @@ test('a number that passes to someone else brings nothing of the person before',
   change((writer) => writer.string(3, 'Zoe'));
   await alpha.waitFor(`${faces}.join() === 'A,Z'`);
   assert.deepEqual(alpha.errors(), []);
+});
+
+test('channel capacity counts only direct occupants', { timeout: 30_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const peer = await openClient(environment, 'Bravo');
+  await peer.eval('mutter.client.joinChannel(1)');
+  environment.server.broadcast(frame(MessageType.channelState, new Writer().uint(1, 0).uint(11, 1).finish()));
+  await page.waitFor("document.querySelector('#tree .ch.current .count')?.textContent === '1/1 · 2 total'");
 });
 
 test('a chosen channel is shown by the name it has now', { timeout: 60_000 }, async (t) => {

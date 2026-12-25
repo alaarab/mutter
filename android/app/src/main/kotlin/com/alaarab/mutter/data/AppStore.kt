@@ -17,32 +17,40 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
-class AppStore(private val context: Context) {
-    private val key: SecretKey by lazy {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey("mutter-storage", null) as? SecretKey)
-            ?: KeyGenerator.getInstance("AES", "AndroidKeyStore")
-                .apply {
-                    init(
-                        KeyGenParameterSpec.Builder(
-                                "mutter-storage",
-                                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                            )
-                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                            .build()
-                    )
-                }
-                .generateKey()
-    }
+private fun storageKey(): SecretKey {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    return (store.getKey("mutter-storage", null) as? SecretKey)
+        ?: KeyGenerator.getInstance("AES", "AndroidKeyStore")
+            .apply {
+                init(
+                    KeyGenParameterSpec.Builder(
+                            "mutter-storage",
+                            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                        )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build()
+                )
+            }
+            .generateKey()
+}
+
+class AppStore internal constructor(private val context: Context, keyProvider: () -> SecretKey) {
+    constructor(context: Context) : this(context, ::storageKey)
+
+    private val key by lazy(keyProvider)
+    @Volatile var readOnly = false
+        private set
     private val mutableRecoveryNotice = MutableStateFlow<String?>(null)
     val recoveryNotice = mutableRecoveryNotice.asStateFlow()
     private val saved = loadSaved()
     private var data = saved.data
     private val mutableSettings = MutableStateFlow(saved.settings)
     val settings = mutableSettings.asStateFlow()
+    var onVoiceModeChange: () -> Unit = {}
     private val mutableServers = MutableStateFlow(saved.servers)
     val servers = mutableServers.asStateFlow()
     private val mutableIdentities = MutableStateFlow(saved.identities)
@@ -69,16 +77,47 @@ class AppStore(private val context: Context) {
         try {
             parseSaved(
                 read("settings")?.let { JSONObject(it.toString(Charsets.UTF_8)) } ?: JSONObject()
-            )
+            ).also { readOnly = false }
         } catch (error: Exception) {
-            setAsideUnreadable("settings")
-            // Without its key, the old default identity would fail every connection from here on.
-            if (runCatching { identity("default") }.exceptionOrNull() is AEADBadTagException)
-                setAsideUnreadable("identity-default")
-            mutableRecoveryNotice.value =
-                "Mutter couldn't read its saved servers and settings, so it started fresh. The unreadable copy is kept on this device."
+            if (error is AEADBadTagException || error is IncompleteFile || error is JSONException) {
+                readOnly = false
+                setAsideUnreadable("settings")
+                // Without its key, the old default identity would fail every connection.
+                if (runCatching { identity("default") }.exceptionOrNull() is AEADBadTagException)
+                    setAsideUnreadable("identity-default")
+                mutableRecoveryNotice.value =
+                    "Mutter couldn't read its saved servers and settings, so it started fresh. The unreadable copy is kept on this device."
+            } else {
+                readOnly = true
+                mutableRecoveryNotice.value =
+                    "Saved data is temporarily unavailable. Unlock your device and try again. Your files have been kept."
+            }
             parseSaved(JSONObject())
         }
+
+    @Synchronized
+    fun retryLoad(): Boolean {
+        if (!readOnly) return true
+        val previousNotice = mutableRecoveryNotice.value
+        val restored = loadSaved()
+        if (readOnly) return false
+        data = restored.data
+        mutableSettings.value = restored.settings
+        mutableServers.value = restored.servers
+        mutableIdentities.value = restored.identities
+        if (mutableRecoveryNotice.value == previousNotice) mutableRecoveryNotice.value = null
+        return true
+    }
+
+    /** For a device whose secure storage never recovers. The saved files stay on it. */
+    @Synchronized
+    fun startFresh() {
+        if (!readOnly) return
+        setAsideUnreadable("settings")
+        setAsideUnreadable("identity-default")
+        readOnly = false
+        mutableRecoveryNotice.value = null
+    }
 
     private fun setAsideUnreadable(name: String) {
         val stamp = System.currentTimeMillis()
@@ -109,6 +148,12 @@ class AppStore(private val context: Context) {
         // Joining a saved server changes nothing, and must work when storage is full.
         if (value in servers.value) return
         persist(nextServers = servers.value.filterNot { it.id == value.id } + value)
+    }
+
+    @Synchronized
+    fun markUsed(server: Server) {
+        val saved = servers.value.find { it.id == server.id && it.sameEndpoint(server) } ?: return
+        saveServer(saved.copy(lastUsed = System.currentTimeMillis()))
     }
 
     @Synchronized
@@ -159,16 +204,19 @@ class AppStore(private val context: Context) {
         )
         write("settings", updated.toString().toByteArray(Charsets.UTF_8))
         data = updated
+        if (nextSettings.voiceMode != settings.value.voiceMode) onVoiceModeChange()
         mutableSettings.value = nextSettings
         mutableServers.value = nextServers
         mutableIdentities.value = nextIdentities
     }
 
+    private class IncompleteFile : IOException("Stored data is incomplete")
+
     private fun read(name: String): ByteArray? {
         val file = AtomicFile(File(context.filesDir, "$name.enc"))
         if (!file.baseFile.exists() && !File(file.baseFile.path + ".bak").exists()) return null
         val bytes = file.readFully()
-        require(bytes.size >= 29) { "Stored data is incomplete" }
+        if (bytes.size < 29) throw IncompleteFile()
         return retryingKeystore {
             Cipher.getInstance("AES/GCM/NoPadding").run {
                 init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
@@ -190,6 +238,7 @@ class AppStore(private val context: Context) {
         }
 
     private fun write(name: String, bytes: ByteArray) {
+        if (readOnly) throw IOException("Saved data is temporarily unavailable.")
         val encrypted = encrypted(bytes)
         val file = AtomicFile(File(context.filesDir, "$name.enc"))
         val output = file.startWrite()

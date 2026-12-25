@@ -83,11 +83,25 @@ data class User(
     val localMute: Boolean = false,
     val volume: Float = 1f,
     val listening: Set<Int> = emptySet(),
-)
+    val arrival: Long = 0,
+) {
+    val recipient
+        get() = Recipient(name, registered, hash, arrival)
+}
+
+data class Recipient(val name: String, val account: Int, val hash: String, val arrival: Long) {
+    fun matches(user: User): Boolean =
+        name == user.name && when {
+            account >= 0 -> account == user.registered
+            hash.isNotBlank() -> hash == user.hash
+            else -> arrival != 0L && arrival == user.arrival
+        }
+}
 
 /** Who hears a whisper: people by name, or a channel by number and name. Numbers are reused. */
 data class WhisperTarget(
     val people: Set<String> = emptySet(),
+    val recipients: Set<Recipient> = emptySet(),
     val channel: Int? = null,
     val channelName: String = "",
     val children: Boolean = false,
@@ -107,9 +121,11 @@ data class ChatMessage(
     val time: Long = System.currentTimeMillis(),
     /** Who your own message is for, by name, to send it again. Numbers are reused. */
     val recipient: String? = null,
+    val destination: Recipient? = null,
     val channelName: String? = null,
     /** The connection was lost before the server had it. */
     val isLost: Boolean = false,
+    val refusal: String? = null,
 )
 
 data class CertificatePrompt(
@@ -120,6 +136,8 @@ data class CertificatePrompt(
 )
 
 data class IdentityInfo(val id: String, val name: String, val fingerprint: String)
+
+enum class MediaState { Ready, Restoring, Paused }
 
 data class SessionState(
     val status: String = "disconnected",
@@ -146,9 +164,14 @@ data class SessionState(
     val log: List<String> = emptyList(),
     val reconnectAttempt: Int = 0,
     val unread: Int = 0,
+    val media: MediaState = MediaState.Ready,
+    val restoring: Channel? = null,
 ) {
     val connected
         get() = status == "connected"
+
+    val mediaReady
+        get() = connected && media == MediaState.Ready
 
     /** Also while a lost connection is being restored. */
     val inCall
@@ -159,6 +182,13 @@ data class SessionState(
 
     val channel
         get() = channels[self?.channel ?: 0]
+
+    fun currentUser(selected: User?): User? {
+        if (!connected || selected == null) return null
+        return users[selected.session]?.takeIf {
+            it.arrival == selected.arrival && it.name == selected.name
+        }
+    }
 
     /** Someone else by their name, which is theirs alone here. Session numbers pass to other people. */
     fun someone(name: String): User? = users.values.firstOrNull { it.name == name && it.session != me }

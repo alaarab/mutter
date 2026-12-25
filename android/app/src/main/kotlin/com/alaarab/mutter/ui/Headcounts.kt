@@ -16,3 +16,10 @@ fun headcounts(channels: Map<Int, Channel>, users: Collection<User>): Map<Int, I
     }
     return counts
 }
+
+fun occupancyLabel(direct: Int, capacity: Int, total: Int): String =
+    when {
+        capacity > 0 && total > direct -> "$direct/$capacity · $total total"
+        capacity > 0 -> "$direct/$capacity"
+        else -> total.toString()
+    }

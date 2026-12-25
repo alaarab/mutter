@@ -48,10 +48,10 @@ fun ChannelsScreen(
     var collapsed by rememberSaveable { mutableStateOf(emptyList<Int>()) }
     val counts =
         remember(state.channels, state.users) { headcounts(state.channels, state.users.values) }
+    val users = remember(state.users) { state.users.values.groupBy { it.channel } }
     val rows =
         remember(state.channels, state.users, query, collapsed, hideEmpty) {
             val result = mutableListOf<TreeRow>()
-            val users = state.users.values.groupBy { it.channel }
             val children = state.channels.values.filter { it.id != it.parent }.groupBy { it.parent }
             if (query.isNotBlank()) {
                 val search = query.trim()
@@ -204,8 +204,7 @@ fun ChannelsScreen(
                             )
                         if (count > 0 || channel.maxUsers > 0)
                             StatusPill(
-                                if (channel.maxUsers > 0) "$count/${channel.maxUsers}"
-                                else count.toString(),
+                                occupancyLabel(users[channel.id].orEmpty().size, channel.maxUsers, count),
                                 p.muted,
                             )
                         if (!mine)

@@ -167,10 +167,11 @@ function channelCount(channel, count, ctx) {
   if (ctx.isCurrent(channel) && ctx.unread) {
     return { className: 'count unread', text: ctx.unread > 99 ? '99+' : String(ctx.unread) };
   }
-  if (count) {
-    return { className: 'count', text: channel.maxUsers ? `${count}/${channel.maxUsers}` : String(count) };
-  }
-  return null;
+  if (!count && !channel.maxUsers) return null;
+  const direct = ctx.roster.users(channel.channelId).length;
+  if (!channel.maxUsers) return { className: 'count', text: String(count) };
+  const capacity = `${direct}/${channel.maxUsers}`;
+  return { className: 'count', text: count > direct ? `${capacity} · ${count} total` : capacity };
 }
 
 function addChannelRow(channel, depth, ctx, { flat = false, collapsed = false, hasChildren = true } = {}) {

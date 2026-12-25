@@ -26,7 +26,7 @@ jobs:
       - run: node web/test/ocb2.test.mjs
       - run: node web/test/voice.test.mjs
       - run: node web/test/signal.test.mjs
-      - run: node --test web/test/share-lifecycle.test.mjs web/test/signal-security.test.mjs web/test/reconnect.test.mjs
+      - run: node --test web/test/share-lifecycle.test.mjs web/test/signal-security.test.mjs web/test/reconnect.test.mjs web/test/desktop-store.test.mjs
       - run: node web/test/jitter.test.mjs
       - run: node web/test/dsp.test.mjs
       - run: node web/test/rnnoise.test.mjs

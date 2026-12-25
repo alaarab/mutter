@@ -171,9 +171,9 @@ struct ChannelRow: View {
                 Image(systemName: "ear").font(.caption).foregroundStyle(Theme.whisper)
             }
             if channel.maxUsers > 0 {
-                Text("\(treeCount)/\(channel.maxUsers)").font(.caption2).foregroundStyle(Theme.muted)
+                Text(session.occupancyLabel(for: channel)).font(.caption2).foregroundStyle(Theme.muted)
             } else if treeCount > 0 {
-                Text("\(treeCount)")
+                Text(session.occupancyLabel(for: channel))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.muted)
                     .padding(.horizontal, 7)

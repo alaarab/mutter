@@ -13,6 +13,13 @@ class HeadcountsTest {
         channels.mapIndexed { session, channel -> User(session, channel = channel) }
 
     @Test
+    fun onlyDirectOccupantsUseCapacity() {
+        assertEquals("1/2 · 4 total", occupancyLabel(1, 2, 4))
+        assertEquals("0/2", occupancyLabel(0, 2, 0))
+        assertEquals("4", occupancyLabel(1, 0, 4))
+    }
+
+    @Test
     fun peopleCountTowardsEveryChannelAboveThem() {
         val channels = tree(0 to -1, 1 to 0, 2 to 1, 3 to 0)
         val counts = headcounts(channels, people(0, 1, 2, 2))

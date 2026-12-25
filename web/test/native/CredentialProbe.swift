@@ -6,6 +6,7 @@ final class MemoryCredentials: CredentialStore {
     var failReads = false
     var failWrites = false
     var writes = 0
+    var afterWrite: (() -> Void)?
     struct Unavailable: Error {}
     func data(for key: String) throws -> Data? {
         if failReads { throw Unavailable() }
@@ -15,6 +16,7 @@ final class MemoryCredentials: CredentialStore {
         if failWrites { throw Unavailable() }
         values[key] = data
         writes += 1
+        afterWrite?()
     }
 }
 
@@ -54,6 +56,20 @@ struct CredentialProbe {
         try check(!reopened.save(legacy, password: "replacement"))
         passwords.failWrites = false
         try check(reopened.password(for: legacy) == "original-password")
+        var replacement = legacy
+        replacement.host = "replacement.invalid"
+        replacement.tokens = ["other-token"]
+        passwords.afterWrite = {
+            let snapshot = ServerStore(directory: directory, credentials: secrets, passwords: passwords)
+            if snapshot.servers.first?.host == legacy.host {
+                precondition(snapshot.password(for: legacy) == "original-password")
+            }
+        }
+        try check(reopened.save(replacement, password: "replacement"))
+        passwords.afterWrite = nil
+        try check(reopened.password(for: legacy) == nil)
+        try check(reopened.password(for: replacement) == "replacement")
+        try check(reopened.save(legacy, password: "original-password"))
         let secureMetadata = try Data(contentsOf: file)
         let originalServers = reopened.servers
         let originalTokens = secrets.values

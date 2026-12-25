@@ -2,6 +2,7 @@ package com.alaarab.mutter.protocol
 
 import com.alaarab.mutter.data.Channel
 import com.alaarab.mutter.data.LocalChoice
+import com.alaarab.mutter.data.MediaState
 import com.alaarab.mutter.data.SessionLimits
 import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.data.User
@@ -69,17 +70,43 @@ fun Map<Int, Channel>.rememberingNames(before: Map<Int, Channel>) = mapValues { 
 fun SessionState.returnTo(lost: Channel?): Int? =
     lost?.id?.takeIf { it != self?.channel && isStillThere(it, lost.name) }
 
+internal fun SessionState.restoreMedia(previous: SessionState): SessionState {
+    if (previous.media == MediaState.Paused) return copy(media = MediaState.Paused)
+    val lost = previous.restoring ?: previous.channel ?: return this
+    return when {
+        !isStillThere(lost.id, lost.name) -> copy(media = MediaState.Paused)
+        self?.channel == lost.id -> copy(media = MediaState.Ready, restoring = null)
+        else -> copy(media = MediaState.Restoring, restoring = lost)
+    }
+}
+
+internal fun SessionState.confirmReturn(): SessionState {
+    val lost = restoring ?: return this
+    return if (self?.channel == lost.id && isStillThere(lost.id, lost.name))
+        copy(media = MediaState.Ready, restoring = null)
+    else this
+}
+
+internal fun SessionState.pauseReturn(): SessionState =
+    if (restoring == null) this else copy(media = MediaState.Paused, restoring = null)
+
 private fun SessionState.isStillThere(channel: Int, name: String) =
     channels[channel]?.goesBy(name) == true
 
+private fun SessionState.listeners(target: WhisperTarget): List<Int> =
+    if (target.recipients.isEmpty()) target.people.mapNotNull { someone(it)?.session }
+    else target.recipients.mapNotNull { person ->
+        someone(person.name)?.takeIf(person::matches)?.session
+    }
+
 /** Whether [target] has anyone to hear it now. */
 fun SessionState.canHear(target: WhisperTarget): Boolean =
-    target.people.any { someone(it) != null } ||
+    listeners(target).isNotEmpty() ||
         target.channel?.let { isStillThere(it, target.channelName) } == true
 
 /** The VoiceTarget message that points target 1 at [target], or at nobody when they are all gone. */
 fun SessionState.registrationOf(target: WhisperTarget): Proto {
-    val people = target.people.mapNotNull { someone(it)?.session }
+    val people = listeners(target)
     val receivers = Proto()
     people.forEach { receivers.number(1, it) }
     if (target.channel != null && isStillThere(target.channel, target.channelName))

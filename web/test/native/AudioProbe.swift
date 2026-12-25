@@ -307,6 +307,14 @@ func userStreamChecks() throws {
 
 @main struct AudioProbe {
     static func main() throws {
+        var capture = CaptureFrame()
+        for target in [VoiceTargetID(1), VoiceTargetID(1), .normal] {
+            _ = capture.select(target)
+            capture.samples += [Float](repeating: target == .normal ? 0 : 1, count: 960)
+        }
+        check(capture.target == .normal && capture.samples == [Float](repeating: 0, count: 960),
+              "partial 60 ms whisper reached the channel")
+        check(!capture.select(.normal) && capture.samples.count == 960, "discarded same-target audio")
         jitterBufferChecks()
         try userStreamChecks()
     }

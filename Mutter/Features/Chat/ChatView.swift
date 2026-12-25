@@ -17,6 +17,7 @@ struct ChatView: View {
     }
     @State private var photoItem: PhotosPickerItem?
     @State private var pendingPhoto: PendingPhoto?
+    @State private var sendingText = false
     @State private var sendingImage = false
     @State private var imageError: String?
     @FocusState private var composerFocused: Bool
@@ -330,7 +331,7 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.isConnected && !destinationGone
+        !sendingText && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.isConnected && !destinationGone
     }
 
     private var scopeTitle: String {
@@ -372,16 +373,24 @@ struct ChatView: View {
     }
 
     private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
+        let original = draft
+        let destination = scope
+        let arrival = directRecipientArrivalNumber(for: destination)
+        let connection = session.connectionNumber
+        sendingText = true
         model.client.sendText(
-            html: ChatMarkdown.html(from: text),
-            to: scope,
-            recipientArrivalNumber: directRecipientArrivalNumber(for: scope),
-            connectionNumber: session.connectionNumber
-        )
-        draft = ""
-        Haptics.impact(.light)
+            html: ChatMarkdown.html(from: original.trimmingCharacters(in: .whitespacesAndNewlines)),
+            to: destination,
+            recipientArrivalNumber: arrival,
+            connectionNumber: connection
+        ) { accepted in
+            sendingText = false
+            guard accepted, draft == original, scope == destination, session.connectionNumber == connection,
+                  directRecipientArrivalNumber(for: scope) == arrival else { return }
+            draft = ""
+            Haptics.impact(.light)
+        }
     }
 }
 
@@ -515,6 +524,19 @@ struct MessageRow: View {
         if case .failed(let reason, _) = message.delivery { return reason }
         return nil
     }
+    @State private var retryCandidate: User?
+    @State private var confirmingRetry = false
+
+    private func tryAgain() {
+        guard case .user(let id) = message.scope,
+              model.session.users[id]?.arrivalNumber != message.recipientArrivalNumber else {
+            model.client.retry(message)
+            return
+        }
+        retryCandidate = model.client.retryRecipient(for: message)
+        confirmingRetry = true
+    }
+
     private var canRetry: Bool { message.delivery?.canRetry == true }
 
     /// A message that is one run of prose is selected in place; anything
@@ -557,7 +579,7 @@ struct MessageRow: View {
                             Label("Not delivered · \(failure)", systemImage: "exclamationmark.circle.fill")
                                 .accessibilityIdentifier("chat-message-failed")
                             if canRetry {
-                                Button("Try Again") { model.client.retry(message) }
+                                Button("Try Again") { tryAgain() }
                                     .buttonStyle(.borderless)
                                     .disabled(!model.session.isConnected)
                                     .accessibilityLabel("Try again, message not delivered")
@@ -572,6 +594,18 @@ struct MessageRow: View {
                 if !message.isOwn { Spacer(minLength: 48) }
             }
             .padding(.top, continuesGroup ? 0 : 8)
+            .alert("Retry private message", isPresented: $confirmingRetry) {
+                if let recipient = retryCandidate {
+                    Button("Send to \(recipient.name)") { model.client.retry(message, confirming: recipient) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                if let recipient = retryCandidate {
+                    Text("\(recipient.name) is connected in a new session. Confirm this is the intended recipient before sending.")
+                } else {
+                    Text("The original recipient is unavailable. Try again when they return.")
+                }
+            }
         }
     }
 
@@ -628,7 +662,7 @@ struct MessageRow: View {
         .contentShape(.contextMenuPreview, bubbleShape)
         .contextMenu {
             if canRetry {
-                Button("Try Again", systemImage: "arrow.clockwise") { model.client.retry(message) }
+                Button("Try Again", systemImage: "arrow.clockwise") { tryAgain() }
                     .disabled(!model.session.isConnected)
                     .accessibilityLabel("Try again, message not delivered")
             }

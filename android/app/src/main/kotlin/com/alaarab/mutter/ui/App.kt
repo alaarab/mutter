@@ -23,7 +23,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PersonOff
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,6 +48,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
     val session by app.client.state.collectAsStateWithLifecycle()
     val servers by app.store.servers.collectAsStateWithLifecycle()
     val transmitting by app.audio.transmitting.collectAsStateWithLifecycle()
+    val flagsUnsaved by app.client.flagsUnsaved.collectAsStateWithLifecycle()
     val recoveryNotice by app.store.recoveryNotice.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf("servers") }
@@ -86,9 +86,9 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
             },
         )
     var draft by rememberSaveable(stateSaver = draftSaver) { mutableStateOf(Server()) }
-    var user by rememberSaveable { mutableStateOf<Int?>(null) }
+    var user by remember { mutableStateOf<User?>(null) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
-    var direct by rememberSaveable(session.server?.id) { mutableStateOf<String?>(null) }
+    var requestedRecipient by rememberSaveable(session.server?.id) { mutableStateOf<String?>(null) }
     var pendingServer by rememberSaveable { mutableStateOf<String?>(null) }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -109,7 +109,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
         }
 
     fun showUser(id: Int) {
-        user = id
+        user = session.users[id] ?: return
         sheet = "user"
         session.users[id]?.channel?.let { app.client.action(20, Proto().number(1, it)) }
     }
@@ -196,6 +196,16 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                 Brush.linearGradient(listOf(p["surfaceHighlight"], p.surface))
                             )
                     ) {
+                        if (!session.mediaReady) {
+                            val channel = session.channel
+                            if (session.restoring != null || channel == null) {
+                                Text("Media paused while returning to your channel")
+                            } else {
+                                TextButton(onClick = { app.client.resumeMedia(channel) }) {
+                                    Text("Resume voice and sharing in ${channel.name}")
+                                }
+                            }
+                        }
                         SectionDivider()
                         VoiceControls(
                             app,
@@ -230,6 +240,12 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                         )
                     else SessionHeader(session) { page = "servers" }
                 }
+                if (flagsUnsaved) {
+                    TextButton(onClick = app.client::retrySavingFlags) {
+                        Text("Mute settings not saved. Your mic may open after restart. Tap to retry.",
+                            color = p.danger)
+                    }
+                }
                 if (page != "servers") ShareBanner(app)
 
                 AnimatedContent(
@@ -246,7 +262,11 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                     label = "page",
                 ) { current ->
                     savedPages.SaveableStateProvider(
-                        if (current == "servers") current else "$current ${session.server?.id}"
+                        when (current) {
+                            "servers" -> current
+                            "chat" -> session.server?.let { "chat ${it.id} ${it.host}:${it.port} ${it.username}" } ?: current
+                            else -> "$current ${session.server?.id}"
+                        }
                     ) {
                         when (current) {
                             "info" -> ServerInfo(app, session)
@@ -296,7 +316,15 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                         sheet = "channel"
                                     },
                                 )
-                            "chat" ->
+                            "chat" -> {
+                                // The destination belongs to the same saved page as the draft.
+                                var direct by rememberSaveable { mutableStateOf<String?>(null) }
+                                requestedRecipient?.let { name ->
+                                    LaunchedEffect(name) {
+                                        direct = name
+                                        requestedRecipient = null
+                                    }
+                                }
                                 ChatScreen(
                                     app,
                                     session,
@@ -305,6 +333,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                     onDirect = { direct = it },
                                     onUser = ::showUser,
                                 )
+                            }
                         }
                     }
                 }
@@ -402,25 +431,22 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                 sheet = "server"
                             }
                         "user" -> {
-                            val selected = session.users[user]
-                            if (selected == null)
-                                EmptyState(
-                                    Icons.Rounded.PersonOff,
-                                    "Gone",
-                                    "This person has left the server.",
-                                )
-                            else
+                            val selected = session.currentUser(user)
+                            if (selected == null) {
+                                LaunchedEffect(Unit) { sheet = null }
+                            } else key(selected.arrival) {
                                 UserSheet(
                                     app,
                                     session,
                                     selected,
                                     message = {
-                                        direct = selected.name
+                                        requestedRecipient = selected.name
                                         page = "chat"
                                         sheet = null
                                     },
                                     dismiss = { sheet = null },
                                 )
+                            }
                         }
                         "channel" -> {
                             val selected = session.channels[channel]
@@ -448,11 +474,17 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
         }
         recoveryNotice?.let { notice ->
             AlertDialog(
-                onDismissRequest = app.store::dismissRecoveryNotice,
-                title = { Text("Saved data reset") },
+                onDismissRequest = { if (!app.store.readOnly) app.store.dismissRecoveryNotice() },
+                title = { Text(if (app.store.readOnly) "Saved data unavailable" else "Saved data reset") },
                 text = { Text(notice) },
                 confirmButton = {
-                    TextButton(onClick = app.store::dismissRecoveryNotice) { Text("OK") }
+                    if (app.store.readOnly)
+                        TextButton(onClick = app.client::retryStorage) { Text("Retry") }
+                    else TextButton(onClick = app.store::dismissRecoveryNotice) { Text("OK") }
+                },
+                dismissButton = {
+                    if (app.store.readOnly)
+                        TextButton(onClick = app.store::startFresh) { Text("Start without saved data") }
                 },
             )
         }
