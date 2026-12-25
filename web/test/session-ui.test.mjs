@@ -554,3 +554,89 @@ test('two open tabs keep what the other one saved', { timeout: 60_000 }, async (
   assert.deepEqual(saved[0].map(({ host }) => host), ['third.example', 'other.example', '127.0.0.1']);
   assert.deepEqual([saved[1].pttKey, saved[1].textSize], ['F13', 17]);
 });
+
+test('busy rooms keep tiles, channel counts and chat controls in their own space', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Jamie');
+  await page.eval(`{
+    const { client } = mutter;
+    client.myChannel.name = 'Planning'.repeat(12);
+    for (let session = 100; session < 111; session++) {
+      client.users.set(session, { session, name: 'Guest ' + session, channelId: client.myChannel.channelId });
+    }
+    client.dispatchEvent(new Event('users'));
+    document.querySelector('#membersBtn').click();
+  }`);
+  await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  for (const width of [1180, 900, 390, 320]) {
+    await page.send('Emulation.setDeviceMetricsOverride', { width, height: 640, deviceScaleFactor: 1, mobile: false });
+    await page.eval("mutter.showTab('chat')");
+    await page.waitFor(`document.body.dataset.layout === '${width >= 880 ? 'desktop' : 'phone'}'`);
+    await page.waitFor("!document.querySelector('#voiceStrip').getAnimations().length");
+    const fits = await page.eval(`(() => {
+      const list = document.querySelector('#memberList');
+      const input = document.querySelector('#chatInput');
+      const strip = document.querySelector('#voiceStrip').getBoundingClientRect();
+      const messages = document.querySelector('#messages').getBoundingClientRect();
+      return {
+        members: innerWidth < 880 || (list.clientWidth > 0 && list.scrollWidth === list.clientWidth),
+        placeholder: input.clientHeight > 0 && input.scrollHeight === input.clientHeight,
+        voice: innerWidth >= 880 || (strip.height > 0 && strip.bottom <= messages.top),
+      };
+    })()`);
+    assert.deepEqual(fits, { members: true, placeholder: true, voice: true }, 'chat at ' + width);
+    await page.eval("mutter.showTab('voice')");
+    await page.waitFor("!document.querySelector('.room-grid').getAnimations({ subtree: true }).length");
+    const layout = await page.eval(`(() => {
+      const grid = document.querySelector('.room-grid');
+      const tiles = [...grid.querySelectorAll('.room-tile')].map(tile => tile.getBoundingClientRect());
+      const overlaps = tiles.some((a, i) => tiles.slice(i + 1).some(b =>
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+      return [tiles.length, overlaps, tiles[0].top >= grid.getBoundingClientRect().top,
+        tiles.at(-1).bottom <= grid.getBoundingClientRect().top + grid.scrollHeight + 1];
+    })()`);
+    assert.deepEqual(layout, [12, false, true, true], 'every tile reachable at ' + width);
+  }
+  assert.deepEqual(page.errors(), []);
+});
+
+test('speaking and unread badges update without rebuilding the room or the rosters', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Jamie');
+  const result = await page.eval(`(async () => {
+    const { client, showTab } = mutter;
+    const user = { session: 100, name: 'Robin', channelId: client.myChannel.channelId };
+    client.myChannel.maxUsers = 20;
+    client.users.set(user.session, user);
+    let scans = 0;
+    const roster = client.roster.bind(client);
+    client.roster = () => { scans++; return roster(); };
+    client.dispatchEvent(new Event('users'));
+    await Promise.resolve();
+    const initialScans = scans;
+    showTab('voice');
+    const badge = document.querySelector('.ch.current .count');
+    let mutations = 0;
+    const observer = new MutationObserver(records => { mutations += records.length; });
+    observer.observe(document.querySelector('.room-tile.me'), { childList: true, subtree: true, attributes: true });
+    user.talking = true;
+    client.dispatchEvent(new CustomEvent('talking', { detail: user }));
+    const speaking = document.querySelector('.room-tile.speaking:not(.me) .text')?.textContent;
+    const status = document.querySelector('.member[data-session="100"] .status')?.textContent;
+    for (let i = 0; i < 101; i++) {
+      const detail = { id: String(i), date: new Date(), senderSession: 100, senderName: 'Robin', html: 'Hello' };
+      client.dispatchEvent(new CustomEvent('text', { detail }));
+    }
+    await Promise.resolve();
+    const unread = badge.textContent;
+    mutations += observer.takeRecords().length;
+    observer.disconnect();
+    showTab('chat');
+    await Promise.resolve();
+    return { initialScans, scans, speaking, status, unread, occupancy: badge.textContent, mutations };
+  })()`);
+  assert.deepEqual(result, { initialScans: 1, scans: 1, speaking: 'Robin', status: 'Speaking', unread: '99+', occupancy: '2/20', mutations: 0 });
+  assert.deepEqual(page.errors(), []);
+});

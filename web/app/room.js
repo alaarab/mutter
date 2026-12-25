@@ -78,7 +78,7 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     return tile;
   }
 
-  function updateTile(tile, user) {
+  function updatePresence(tile, user) {
     const isMe = user.session === client.me;
     const [, statusClass] = presence(user, context);
     tile.classList.remove(...STATUS_CLASSES);
@@ -88,6 +88,11 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     picture.classList.remove(...STATUS_CLASSES);
     picture.classList.add('presence', statusClass);
     tile.querySelector('.room-name .glyph').innerHTML = statusGlyph(statusClass);
+  }
+
+  function updateTile(tile, user) {
+    const isMe = user.session === client.me;
+    updatePresence(tile, user);
     tile.querySelector('.room-name .text').textContent = isMe ? `${user.name} (you)` : user.name;
     tile.querySelector('.room-profile').setAttribute('aria-label', user.name);
     tile.querySelector('.room-live').hidden = !isMe || !share.sharing;
@@ -176,6 +181,10 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     grid.dataset.count = String(users.length);
     hint.hidden = users.length !== 1;
     hint.textContent = channel ? `Only you in #${channel.name} so far.` : '';
+    renderControls();
+  }
+
+  function renderControls() {
     talk.hidden = settings.transmitMode !== 'ptt';
     talk.classList.toggle('active', audio.pttPressed);
     mute.innerHTML = ICON[audio.muted ? 'micOff' : 'mic'];
@@ -200,5 +209,10 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     keyHint.textContent = hint;
   }
 
-  return { render, updateTalk };
+  function refreshSpeaker(user) {
+    const tile = tiles.get(user.session);
+    if (tile) updatePresence(tile, user);
+  }
+
+  return { render, renderControls, updateTalk, refreshSpeaker };
 }

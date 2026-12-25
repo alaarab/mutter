@@ -23,6 +23,8 @@ export class MessageList {
     this.pendingUnread = false;
     this.atBottom = true;
     this.settledLayout = '';
+    this.pendingPresence = new Set();
+    this.layoutQueued = false;
     this.box.addEventListener(
       'scroll',
       () => {
@@ -67,6 +69,7 @@ export class MessageList {
   }
 
   reset() {
+    this.pendingPresence.clear();
     this.sizeWatcher.disconnect();
     this.sizeWatcher.observe(this.box);
     this.box.replaceChildren();
@@ -85,7 +88,7 @@ export class MessageList {
   }
 
   append(message) {
-    const stick = this.atBottom || message.own;
+    if (message.own) this.atBottom = true;
     const previous = this.previous;
     if (!previous || dayKey(previous.date) !== dayKey(message.date)) {
       this.box.append(divider(dayLabel(message.date), 'day'));
@@ -98,7 +101,7 @@ export class MessageList {
     const group = presenceGroups.get(lastRow);
     if (group && canGroupPresence(group.messages[0], message)) {
       group.messages.push(message);
-      renderPresence(lastRow, group);
+      this.pendingPresence.add(group);
     } else {
       const row = message.scope?.system ? systemRow(message, () => this.settleLayout()) : this.row(message, previous);
       if (Date.now() - message.date.getTime() < FRESH_MS) {
@@ -106,7 +109,7 @@ export class MessageList {
       }
       this.box.append(row);
       const presence = presenceGroups.get(row);
-      if (presence) renderPresence(row, presence);
+      if (presence) this.pendingPresence.add(presence);
       else this.sizeWatcher.observe(row);
     }
     this.previous = message;
@@ -116,10 +119,18 @@ export class MessageList {
         oldest.remove();
       }
     }
-    if (stick) {
-      this.box.scrollTop = this.box.scrollHeight;
-    }
-    this.settledLayout = this.currentLayout();
+    // Keep rows available for immediate delivery/failure events, but measure
+    // them together after this burst (including history replay on connect).
+    if (this.layoutQueued) return;
+    this.layoutQueued = true;
+    queueMicrotask(() => {
+      this.layoutQueued = false;
+      const groups = [...this.pendingPresence].filter(group => group.row.parentNode === this.box);
+      this.pendingPresence.clear();
+      groups.forEach(renderPresence);
+      fitPresence(groups.filter(group => !group.expanded && group.body.clientWidth));
+      this.settleLayout();
+    });
   }
 
   row(message, previous) {
@@ -449,12 +460,11 @@ function presenceAction({ kind, channelName, how }, count) {
   return count === 1 ? how : how.replace(/^was /, 'were ');
 }
 
-function renderPresence(row, group) {
-  const { messages } = group;
+function renderPresence(group) {
+  const { row, messages } = group;
   row.querySelector('time').textContent = shortTime(messages.at(-1).date);
   row.title = messages.map(({ presence, date }) => `${presence.name} · ${date.toLocaleTimeString()}`).join('\n');
   showAllNames(group);
-  if (!group.expanded && group.body.clientWidth) fitPresence([group]);
 }
 
 function presenceName(message) {

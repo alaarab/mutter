@@ -5,7 +5,7 @@ import { compareChannels } from './client.js';
 export function renderMembers(container, countElement, ctx) {
   const { client } = ctx;
   const focusedRow = focusedTreeRow(container);
-  const roster = client.roster();
+  const roster = ctx.roster ?? client.roster();
   const rows = keyedRows(container);
   const myChannelId = client.myChannel?.channelId ?? 0;
   const channels = [...client.channels.values()].sort((a, b) => {
@@ -25,7 +25,7 @@ export function renderMembers(container, countElement, ctx) {
     const heading = channel.channelId === myChannelId ? `In #${channel.name}` : `#${channel.name}`;
     const count = String(users.length);
     rows.add(`heading:${channel.channelId}`, JSON.stringify([heading, count]), () =>
-      el('div', { className: 'mcat' }, el('span', { textContent: heading }), el('span', { className: 'n', textContent: count }))
+      el('div', { className: 'mcat' }, el('span', { textContent: heading, title: heading }), el('span', { className: 'n', textContent: count }))
     );
     for (const user of users) {
       addMemberRow(user, ctx, rows);
@@ -50,16 +50,14 @@ function addMemberRow(user, ctx, rows) {
   rows.add(`member:${user.session}`, JSON.stringify(state), () => memberRow(state, ctx));
 }
 
-function memberRow(state, ctx) {
+function memberRow(state, { client, onUser }) {
   const { isMe, statusText, statusClass } = state;
   const row = el('div', { className: `member${isMe ? ' me' : ''}${statusClass === 'speaking' ? ' talking' : ''}`, role: 'treeitem', tabIndex: -1 });
   row.setAttribute('aria-level', '1');
   row.dataset.session = state.session;
   const column = el('span', { className: 'col' }, el('span', { className: 'name', textContent: state.name }));
-  if (statusText) {
-    column.append(el('span', { className: `status ${statusClass}`, textContent: statusText }));
-  }
+  column.append(el('span', { className: `status ${statusClass}`, textContent: statusText }));
   row.append(presenceAvatar(state.name, statusClass, 'm'), column);
-  activate(row, () => ctx.onUser(row, ctx.client.users.get(state.session) ?? { session: state.session, name: state.name }));
+  activate(row, () => onUser(row, client.users.get(state.session) ?? { session: state.session, name: state.name }));
   return row;
 }
