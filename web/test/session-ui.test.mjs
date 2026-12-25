@@ -360,6 +360,32 @@ test('a file dropped anywhere stays in Mutter, and an image dropped on the chat 
   assert.deepEqual(page.errors(), []);
 });
 
+test('an image still being converted cannot cross servers with identical Root channels', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const second = await startFakeServer({ port: 0, quiet: true });
+  t.after(() => second.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.eval(`{
+    const canvas = new OffscreenCanvas(4, 4);
+    canvas.getContext('2d').fillRect(0, 0, 4, 4);
+    const bitmap = createImageBitmap(canvas);
+    window.createImageBitmap = () => new Promise(resolve => { window.finishImage = () => resolve(bitmap); });
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['photo'], 'photo.png', {type: 'image/png'}));
+    document.querySelector('#chatInput').dispatchEvent(new DragEvent('drop', {dataTransfer, bubbles: true}));
+  }`);
+  await page.waitFor('!!window.finishImage');
+  await page.click('#railAdd');
+  await fillConnectForm(page, { server: second }, 'Alpha');
+  await page.click('#connectBtn');
+  await trustIfAsked(page, { server: second });
+  await page.waitFor("mutter.client.isConnected && document.getElementById('connect').hidden");
+  await page.eval('window.finishImage()');
+  await page.waitFor(`${LAST_TOAST}?.includes('Photo not sent')`);
+  assert.equal(await page.eval('mutter.client.messages.some(message => message.own)'), false);
+});
+
 test('another server can be added and joined without leaving the first', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

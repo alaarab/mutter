@@ -35,6 +35,26 @@ test('browser migrates legacy passwords into memory and never persists replaceme
   assert.deepEqual(page.errors(), []);
 });
 
+test('a remembered password is cleared on edits and forgetting', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  for (const change of ['host', 'port', 'forget']) {
+    await page.eval(`localStorage.setItem('mutter.servers', JSON.stringify([
+      {host:'one.invalid', port:64738, username:'Guest', password:'first'}
+    ]))`);
+    await page.goto(environment.bridge.url);
+    await page.waitFor("document.getElementById('password').value === 'first'");
+    if (change === 'forget') await page.click('#savedServers [data-tip="Forget"]');
+    else await page.eval(`{
+      const field = document.getElementById('${change}');
+      field.value = '${change === 'port' ? '1234' : 'two.invalid'}';
+      field.dispatchEvent(new Event('input'));
+    }`);
+    assert.deepEqual(await page.eval(`[document.getElementById('password').value, document.getElementById('remember').checked]`), ['', false]);
+  }
+});
+
 test('browser recovers malformed saved data and treats server hostnames consistently', { timeout: 60_000 }, async t => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

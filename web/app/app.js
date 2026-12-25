@@ -132,7 +132,8 @@ const messages = new MessageList($('messages'), {
   onQuote: (message) => {
     // A private message must not be quoted to the whole channel.
     if (message.scope?.sessions) {
-      setScope(message.own ? message.scope : { sessions: [message.senderSession], name: message.senderName });
+      if (!message.own && !message.senderScope) return;
+      setScope(message.own ? message.scope : message.senderScope);
     }
     const input = $('chatInput');
     input.value = `> ${plainText(message.html).slice(0, QUOTE_MAX_CHARS)}\n${input.value}`;
@@ -140,7 +141,7 @@ const messages = new MessageList($('messages'), {
     autoGrowComposer();
   },
   onAuthor: (anchor, message) => withSender(message, (user) => openProfile(anchor, user)),
-  onMessageUser: (message) => withSender(message, messageUser),
+  onMessageUser: (message) => withSender(message, messageUser, message.senderScope),
   onMuteFor: (message) => withSender(message, (user) => {
     audio.setUserLocalMute(user.session, !user.localMute);
     toast(user.localMute ? `${user.name} muted for you` : `${user.name} unmuted`);
@@ -148,8 +149,8 @@ const messages = new MessageList($('messages'), {
   }),
 });
 
-function withSender({ senderSession, senderName }, action) {
-  const user = client.recipient({ sessions: [senderSession], name: senderName });
+function withSender({ senderSession, senderName }, action, scope = { sessions: [senderSession], name: senderName }) {
+  const user = client.recipient(scope);
   if (user) {
     action(user);
   } else {
@@ -283,6 +284,7 @@ function renderSavedServers() {
     const forget = el('button', { type: 'button', className: 'icon small', innerHTML: ICON.trash });
     forget.dataset.tip = 'Forget';
     forget.onclick = () => {
+      if (sameServer(server, formEndpoint())) fillForm({});
       forgetServer(server.host, server.port);
       renderSavedServers();
       renderRail();
@@ -320,18 +322,33 @@ function renderRail() {
   }
 }
 
+const formEndpoint = () => ({ host: $('host').value.trim(), port: Number($('port').value) || DEFAULT_PORT });
+let passwordEndpoint;
+
+function clearMovedPassword() {
+  if (passwordEndpoint && !sameServer(passwordEndpoint, formEndpoint())) {
+    $('password').value = '';
+    $('remember').checked = false;
+    passwordEndpoint = null;
+  }
+}
+
+for (const id of ['host', 'port']) $(id).addEventListener('input', clearMovedPassword);
+$('password').addEventListener('input', () => { passwordEndpoint = null; });
+
 function fillForm(server) {
   $('host').value = server.host ?? '';
   $('port').value = server.port ?? DEFAULT_PORT;
   $('username').value = server.username ?? '';
   $('password').value = server.password ?? '';
   $('remember').checked = server.password !== undefined;
+  passwordEndpoint = server.password !== undefined ? formEndpoint() : null;
 }
 
 function readForm() {
+  clearMovedPassword();
   return {
-    host: $('host').value.trim(),
-    port: Number($('port').value) || DEFAULT_PORT,
+    ...formEndpoint(),
     username: $('username').value.trim(),
     password: $('password').value || undefined,
     remember: $('remember').checked,
@@ -429,8 +446,20 @@ function renderConnectionState() {
   const voiceState = document.querySelector('.vp-state');
   voiceState.className = `vp-state${connected ? '' : waiting ? ' wait' : ' off'}`;
   voiceState.querySelector('.dot').className = `dot${dotClass ? ` ${dotClass}` : ''}`;
-  $('vpState').textContent = connected ? 'Voice connected' : waiting ? 'Connecting…' : 'Not connected';
+  $('vpState').textContent = connected ? (client.mediaState === 'ready' ? 'Voice connected' : 'Media paused')
+    : waiting ? 'Connecting…' : 'Not connected';
+  const channel = client.myChannel;
+  const resume = $('resumeMedia');
+  resume.hidden = client.mediaState !== 'paused' || !channel;
+  if (!resume.hidden) {
+    resume.textContent = `Resume in ${channel.name}`;
+    resume.onclick = () => client.resumeMedia(channel);
+  }
 }
+
+client.addEventListener('media', renderConnectionState);
+client.addEventListener('users', renderConnectionState);
+client.addEventListener('channels', renderConnectionState);
 
 function enterSession() {
   if (!ui.inSession) {
@@ -452,6 +481,11 @@ function exitSession() {
   audio.stop();
   if (ui.inSession) {
     ui.inSession = false;
+    if (ui.scope?.sessions) {
+      composer.value = '';
+      autoGrowComposer();
+    }
+    ui.scope = null;
     $('pingPill').hidden = true;
     closePopover();
   }
@@ -534,7 +568,7 @@ function messageChannel(scope) {
 }
 
 function messageUser(user) {
-  messageChannel({ sessions: [user.session], name: user.name });
+  messageChannel(user.hash || user.userId != null ? client.directScope(user) : { sessions: [user.session], name: user.name });
   $('chatInput').focus();
 }
 
@@ -853,9 +887,14 @@ async function sendImage(file) {
     return;
   }
   // Preparing the image takes a moment, and it belongs to whoever was chosen when it began.
+  const connection = client.connectionSignal;
   const scope = sendScope();
   try {
     const html = await imageToHtml(file, client.serverInfo.imageMessageLength || DEFAULT_IMAGE_LIMIT);
+    if (!connection || connection.aborted) {
+      toast('Connection changed. Photo not sent.', 'warn');
+      return;
+    }
     client.sendText(html, scope);
   } catch (error) {
     toast(error.message, 'warn');

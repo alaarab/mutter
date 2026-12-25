@@ -138,3 +138,18 @@ test('a direct message reaches that person or nobody', { timeout: 90_000 }, asyn
   assert.deepEqual(writer.errors(), []);
   assert.deepEqual(other.errors(), []);
 });
+
+test('leaving clears a private quote with its destination', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const reader = await openClient(environment, 'Reader');
+  const writer = await openClient(environment, 'Writer');
+  await writer.waitFor('mutter.client.users.size === 2');
+  await writer.eval(`mutter.client.sendText('private quote', { sessions: [${environment.server.userNamed('Reader').session}] })`);
+  await reader.waitFor(`${rowsWith('private quote')} === 1`);
+  await reader.eval(`[...document.querySelectorAll('#messages [data-tip="Quote"]')].at(-1).click()`);
+  const draft = "document.getElementById('chatInput').value";
+  assert.match(await reader.eval(draft), /private quote/);
+  await reader.eval('mutter.client.disconnect()');
+  assert.equal(await reader.eval(draft), '');
+});
