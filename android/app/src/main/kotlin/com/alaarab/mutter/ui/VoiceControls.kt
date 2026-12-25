@@ -241,7 +241,6 @@ fun VoiceControls(
                                         Icon(Icons.Rounded.Check, null)
                                 },
                                 onClick = {
-                                    app.audio.held = false
                                     app.saving {
                                         app.store.updateSettings { it.copy(voiceMode = mode) }
                                     }

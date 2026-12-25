@@ -125,6 +125,7 @@ data class ChatMessage(
     val channelName: String? = null,
     /** The connection was lost before the server had it. */
     val isLost: Boolean = false,
+    val refusal: String? = null,
 )
 
 data class CertificatePrompt(
@@ -181,6 +182,13 @@ data class SessionState(
 
     val channel
         get() = channels[self?.channel ?: 0]
+
+    fun currentUser(selected: User?): User? {
+        if (!connected || selected == null) return null
+        return users[selected.session]?.takeIf {
+            it.arrival == selected.arrival && it.name == selected.name
+        }
+    }
 
     /** Someone else by their name, which is theirs alone here. Session numbers pass to other people. */
     fun someone(name: String): User? = users.values.firstOrNull { it.name == name && it.session != me }

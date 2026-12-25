@@ -24,6 +24,7 @@ fun UserSheet(
     message: () -> Unit,
     dismiss: () -> Unit,
 ) {
+    fun act(type: Int, message: Proto) = app.client.action(type, message, subject = user)
     var moderation by remember { mutableStateOf<String?>(null) }
     var reason by rememberSaveable { mutableStateOf("") }
     var move by remember { mutableStateOf(false) }
@@ -71,14 +72,14 @@ fun UserSheet(
                     ToggleRow(
                         "Mute for me",
                         user.localMute,
-                        { app.client.localUser(user.session, mute = it) },
+                        { app.client.localUser(user.session, subject = user, mute = it) },
                     )
                     SectionDivider()
                     Text("Volume ${(user.volume * 100).toInt()}%")
                     AppSlider(
                         "Volume",
                         user.volume,
-                        { app.client.localUser(user.session, volume = it) },
+                        { app.client.localUser(user.session, subject = user, volume = it) },
                         valueRange = 0f..1f,
                     )
                     SectionDivider()
@@ -96,13 +97,13 @@ fun UserSheet(
                     "User information",
                     "Connection and client details",
                 ) {
-                    app.client.action(22, Proto().number(1, user.session).bool(2, false))
+                    act(22, Proto().number(1, user.session).bool(2, false))
                 }
             }
         }
         if (isSelf && user.registered < 0 && state.can(0x80000))
             item {
-                Button({ app.client.action(9, Proto().number(1, user.session).number(4, 0)) }) {
+                Button({ act(9, Proto().number(1, user.session).number(4, 0)) }) {
                     Text("Register my identity")
                 }
             }
@@ -113,17 +114,17 @@ fun UserSheet(
                     ToggleRow(
                         "Server mute",
                         user.mute,
-                        { app.client.action(9, Proto().number(1, user.session).bool(6, it)) },
+                        { act(9, Proto().number(1, user.session).bool(6, it)) },
                     )
                     ToggleRow(
                         "Server deafen",
                         user.deaf,
-                        { app.client.action(9, Proto().number(1, user.session).bool(7, it)) },
+                        { act(9, Proto().number(1, user.session).bool(7, it)) },
                     )
                     ToggleRow(
                         "Priority speaker",
                         user.priority,
-                        { app.client.action(9, Proto().number(1, user.session).bool(18, it)) },
+                        { act(9, Proto().number(1, user.session).bool(18, it)) },
                     )
                 }
             }
@@ -132,7 +133,7 @@ fun UserSheet(
         if (move)
             items(state.channels.values.sortedBy { it.name }) { channel ->
                 TextButton({
-                    app.client.action(9, Proto().number(1, user.session).number(5, channel.id))
+                    act(9, Proto().number(1, user.session).number(5, channel.id))
                     dismiss()
                 }) {
                     Text(channel.name)
@@ -158,7 +159,7 @@ fun UserSheet(
             text = { OutlinedTextField(reason, { reason = it }, label = { Text("Reason") }) },
             confirmButton = {
                 TextButton({
-                    app.client.action(
+                    act(
                         8,
                         Proto().number(1, user.session).text(3, reason).bool(4, action == "Ban"),
                     )

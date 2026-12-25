@@ -36,6 +36,10 @@ class VoiceAudio(
             if (value) reclaimFocus()
         }
 
+    init {
+        store.onVoiceModeChange = { held = false }
+    }
+
     /** Only the button that sets this may clear it, or the rest goes to the whole channel. */
     @Volatile
     var whisperHeld = false
@@ -218,7 +222,7 @@ class VoiceAudio(
                 val open =
                     allowed &&
                         (whisperHeld ||
-                            held ||
+                            (settings.voiceMode == "ptt" && held) ||
                             settings.voiceMode == "continuous" ||
                             (settings.voiceMode == "vad" && now < hangover))
                 val target = if (!open) null else if (whisperHeld) 1 else 0

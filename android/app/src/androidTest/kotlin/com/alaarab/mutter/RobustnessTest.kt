@@ -118,6 +118,24 @@ class RobustnessTest {
     }
 
     @Test
+    fun aLatchedTalkButtonDoesNotSurviveVoiceModeChanges() {
+        ui.runOnIdle {
+            val previous = app.store.settings.value.voiceMode
+            try {
+                app.store.updateSettings { it.copy(voiceMode = "ptt") }
+                app.audio.held = true
+                app.store.updateSettings { it.copy(voiceMode = "vad") }
+                assertFalse(app.audio.held)
+                app.store.updateSettings { it.copy(voiceMode = "ptt") }
+                assertFalse(app.audio.held)
+            } finally {
+                app.audio.held = false
+                app.store.updateSettings { it.copy(voiceMode = previous) }
+            }
+        }
+    }
+
+    @Test
     fun droppedConnectionsReconnectWithoutUnmuting() {
         connect()
         ui.runOnIdle { app.client.deafen(true) }
@@ -224,6 +242,39 @@ class RobustnessTest {
                 app.disconnect()
                 app.store.deleteServer(other.id)
             }
+        }
+    }
+
+    @Test
+    fun privateDraftKeepsItsRecipientWhenReturningToAServer() {
+        connect()
+        val peer = com.alaarab.mutter.protocol.MumbleConnection(app.store, app.identities)
+        val other = server.copy(id = "$name-other", port = 64742)
+        try {
+            peer.connect(server.copy(id = "$name-peer", username = "Peer"))
+            ui.waitUntil(15000) { app.client.state.value.someone("Peer") != null }
+            ui.onNodeWithTag("tab-chat").performClick()
+            ui.onNode(hasContentDescription("Send to ", substring = true)).performClick()
+            ui.onNodeWithText("Peer").performClick()
+            ui.onNodeWithText("Message").performTextInput("private draft")
+            ui.dismissKeyboard()
+            ui.onNodeWithTag("tab-channels").performClick()
+            peer.disconnect()
+            ui.runOnIdle { app.connect(other) }
+            ui.waitUntil(15000) {
+                app.client.state.value.certificate != null || app.client.state.value.connected
+            }
+            ui.runOnIdle { app.client.answerTrust(true) }
+            ui.waitUntil(15000) { app.client.state.value.connected }
+            ui.runOnIdle { app.connect(app.store.servers.value.first { it.id == name }) }
+            ui.waitUntil(15000) { app.client.state.value.connected }
+            ui.onNodeWithTag("tab-chat").performClick()
+            ui.onNodeWithText("private draft").assertExists()
+            ui.onNodeWithContentDescription("Send to Recipient left").assertExists()
+            ui.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+        } finally {
+            peer.disconnect()
+            ui.runOnIdle { app.store.deleteServer(other.id) }
         }
     }
 

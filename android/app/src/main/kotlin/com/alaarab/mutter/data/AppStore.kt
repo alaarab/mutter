@@ -50,6 +50,7 @@ class AppStore internal constructor(private val context: Context, keyProvider: (
     private var data = saved.data
     private val mutableSettings = MutableStateFlow(saved.settings)
     val settings = mutableSettings.asStateFlow()
+    var onVoiceModeChange: () -> Unit = {}
     private val mutableServers = MutableStateFlow(saved.servers)
     val servers = mutableServers.asStateFlow()
     private val mutableIdentities = MutableStateFlow(saved.identities)
@@ -203,6 +204,7 @@ class AppStore internal constructor(private val context: Context, keyProvider: (
         )
         write("settings", updated.toString().toByteArray(Charsets.UTF_8))
         data = updated
+        if (nextSettings.voiceMode != settings.value.voiceMode) onVoiceModeChange()
         mutableSettings.value = nextSettings
         mutableServers.value = nextServers
         mutableIdentities.value = nextIdentities

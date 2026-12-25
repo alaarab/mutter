@@ -216,8 +216,9 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         mutableState.update { it.copy(error = null, userStats = null) }
     }
 
-    fun localUser(session: Int, volume: Float? = null, mute: Boolean? = null) {
+    fun localUser(session: Int, volume: Float? = null, mute: Boolean? = null, subject: User? = null) {
         mutableState.update { s ->
+            if (subject != null && s.currentUser(subject) == null) return@update s
             val user = s.users[session] ?: return@update s
             val choice = LocalChoice(mute ?: user.localMute, volume ?: user.volume)
             s.copy(
@@ -227,11 +228,13 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         }
     }
 
-    fun action(type: Int, message: Proto): Boolean {
+    fun action(type: Int, message: Proto, subject: User? = null): Boolean {
         val link = active ?: return false
         if (!state.value.connected || (type == 26 && !state.value.mediaReady)) return false
         if (type == 9) link.pace.spend()
         scope.launch(controlSends) {
+            if (subject != null && (active !== link || state.value.currentUser(subject) == null))
+                return@launch
             runCatching { link.send(type, message.build()) }.onFailure { link.close() }
         }
         return true
@@ -843,10 +846,21 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 )
             }
             12 -> {
+                val reason = denialText(f.int(5), f.text(4)).take(2000)
+                // Let sendText finish assigning the ping stamp even on a very fast refusal.
+                val refused =
+                    if (f.refusesText()) synchronized(link) { link.unconfirmed.takeOldestSent() }
+                    else null
                 publish(link) {
-                    val refusesText = f.int(5) == 4 || f.int(5) == 1 && f.int(1) == 0x200
-                    val state = if (link.synced && !refusesText) it.pauseReturn() else it
-                    state.copy(error = denialText(f.int(5), f.text(4)).take(2000))
+                    val state = if (link.synced && !f.refusesText()) it.pauseReturn() else it
+                    state.copy(
+                        error = reason,
+                        messages =
+                            if (refused == null) state.messages
+                            else state.messages.map { message ->
+                                if (message.id == refused) message.copy(refusal = reason) else message
+                            },
+                    )
                 }
             }
             15 ->

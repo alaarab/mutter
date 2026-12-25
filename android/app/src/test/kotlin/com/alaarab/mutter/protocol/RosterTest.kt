@@ -12,6 +12,18 @@ class RosterTest {
     private fun Proto.fields() = Proto.parse(build())
 
     @Test
+    fun anOpenUserSheetCannotFollowAReusedSessionEvenWithTheSameName() {
+        val person = User(7, name = "Sam", arrival = 1)
+        val call = SessionState(status = "connected", users = mapOf(7 to person))
+        assertEquals(person, call.currentUser(person))
+        assertNull(call.copy(status = "reconnecting").currentUser(person))
+        val next = person.copy(arrival = 2)
+        assertNull(call.copy(users = mapOf(7 to next)).currentUser(person))
+        val muted = person.updatedBy(Proto().bool(6, true).fields())
+        assertEquals(muted, call.copy(users = mapOf(7 to muted)).currentUser(person))
+    }
+
+    @Test
     fun aPartialStateChangesOnlyWhatItCarries() {
         val user =
             User(7, name = "Sam", channel = 3, selfMute = true, comment = "a", listening = setOf(1))
