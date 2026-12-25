@@ -130,6 +130,9 @@ class VoiceService : Service() {
                     android.text.Html.FROM_HTML_MODE_COMPACT,
                 )
                 .toString()
+                // What is left of an image.
+                .replace("\uFFFC", "")
+                .ifBlank { "Photo" }
         val notice =
             NotificationCompat.Builder(this, "messages")
                 .setSmallIcon(R.drawable.notification_mark)
@@ -146,7 +149,7 @@ class VoiceService : Service() {
         when (intent?.action) {
             null -> startCallForeground()
             "microphone" -> {
-                if (app.client.state.value.connected) {
+                if (app.client.state.value.connected && !app.audio.hasMicrophone) {
                     startCallForeground()
                     app.audio.restart()
                 }

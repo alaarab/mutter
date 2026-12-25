@@ -715,8 +715,11 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     )
                 )
             }
-            12 ->
+            12 -> {
+                // If this refuses the way back, you stay where the server put you.
+                lostChannel = null
                 mutableState.update { it.copy(error = denialText(f.int(5), f.text(4)).take(2000)) }
+            }
             15 ->
                 when {
                     f.has(1) && f.has(2) && f.has(3) -> {

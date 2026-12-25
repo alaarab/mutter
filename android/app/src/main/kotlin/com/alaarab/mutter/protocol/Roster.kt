@@ -66,10 +66,6 @@ fun SessionState.canHear(target: WhisperTarget): Boolean =
     target.people.any { someone(it) != null } ||
         target.channel?.let { isStillThere(it, target.channelName) } == true
 
-/** Whether a message written during [then] would still go to the same channel. */
-fun SessionState.isInChannelOf(then: SessionState): Boolean =
-    channel?.id == then.channel?.id && channel?.name == then.channel?.name
-
 /** The VoiceTarget message that points target 1 at [target], or at nobody when they are all gone. */
 fun SessionState.registrationOf(target: WhisperTarget): Proto {
     val people = target.people.mapNotNull { someone(it)?.session }

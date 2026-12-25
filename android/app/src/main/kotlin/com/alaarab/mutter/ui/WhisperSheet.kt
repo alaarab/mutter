@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alaarab.mutter.MutterApplication
 import com.alaarab.mutter.data.*
 import com.alaarab.mutter.protocol.canHear
@@ -20,6 +21,8 @@ import com.alaarab.mutter.protocol.canHear
 @Composable
 fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Unit) {
     var held by remember { mutableStateOf(false) }
+    val transmitting by app.audio.transmitting.collectAsStateWithLifecycle()
+    val whispering = held && transmitting
     var selected by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
     var channelName by rememberSaveable { mutableStateOf("") }
@@ -107,7 +110,8 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                         role = Role.Button
                         contentDescription = "Hold to whisper"
                         stateDescription =
-                            if (held) "Whispering" else if (enabled) "Ready" else "Choose a target"
+                            if (whispering) "Whispering"
+                            else if (enabled) "Ready" else "Choose a target"
                         if (!enabled && !held) disabled()
                         onClick("Toggle whispering") {
                             val canToggle = canStart || held
@@ -119,7 +123,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    if (held) "Whispering" else "Hold to whisper",
+                    if (whispering) "Whispering" else "Hold to whisper",
                     color =
                         if (enabled) LocalPalette.current["onStatus"]
                         else LocalPalette.current.muted,

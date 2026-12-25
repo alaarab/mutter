@@ -63,7 +63,8 @@ fun VoiceControls(
         val granted =
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
-        if (granted && !microphoneGranted && state.connected)
+        // It may have been granted while this was off the screen.
+        if (granted && !app.audio.hasMicrophone && state.connected)
             context.startService(Intent(context, VoiceService::class.java).setAction("microphone"))
         microphoneGranted = granted
     }
@@ -379,10 +380,5 @@ fun VoiceControls(
             transmit(Modifier.fillMaxWidth())
         }
     }
-    DisposableEffect(Unit) {
-        onDispose {
-            app.audio.held = false
-            app.audio.whisperHeld = false
-        }
-    }
+    DisposableEffect(Unit) { onDispose { app.audio.held = false } }
 }

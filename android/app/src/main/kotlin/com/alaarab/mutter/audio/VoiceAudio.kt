@@ -36,6 +36,7 @@ class VoiceAudio(
             if (value) reclaimFocus()
         }
 
+    /** Only the button that sets this may clear it, or the rest goes to the whole channel. */
     @Volatile
     var whisperHeld = false
         set(value) {
@@ -46,6 +47,10 @@ class VoiceAudio(
     @Volatile var focusAvailable = true
     @Volatile private var started = false
     private var job: Job? = null
+    private var usesBluetoothSco = false
+    val hasMicrophone
+        get() = job != null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val streams = ConcurrentHashMap<Int, Playback>()
     private val manager = context.getSystemService(AudioManager::class.java)
@@ -78,7 +83,6 @@ class VoiceAudio(
             else -> {
                 focusAvailable = false
                 held = false
-                whisperHeld = false
             }
         }
         pausedByAnotherApp.value = started && !focusAvailable
@@ -237,7 +241,6 @@ class VoiceAudio(
     fun stop() {
         started = false
         held = false
-        whisperHeld = false
         pausedByAnotherApp.value = false
         job?.cancel()
         job = null
@@ -248,7 +251,7 @@ class VoiceAudio(
         manager.abandonAudioFocusRequest(focus)
         if (Build.VERSION.SDK_INT >= 31) manager.clearCommunicationDevice()
         else {
-            @Suppress("DEPRECATION") manager.stopBluetoothSco()
+            useBluetoothSco(false)
         }
         manager.mode = AudioManager.MODE_NORMAL
     }
@@ -285,19 +288,22 @@ class VoiceAudio(
             device?.let { manager.setCommunicationDevice(it) }
         } else {
             manager.isSpeakerphoneOn = speaker
-            if (
+            useBluetoothSco(
                 !speaker &&
                     manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
                         it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
                     }
-            ) {
-                manager.startBluetoothSco()
-                manager.isBluetoothScoOn = true
-            } else {
-                manager.stopBluetoothSco()
-                manager.isBluetoothScoOn = false
-            }
+            )
         }
+    }
+
+    /** Android 10 counts the starts, so a second one would keep the headset in call mode. */
+    @Suppress("DEPRECATION")
+    private fun useBluetoothSco(use: Boolean) {
+        if (use == usesBluetoothSco) return
+        usesBluetoothSco = use
+        if (use) manager.startBluetoothSco() else manager.stopBluetoothSco()
+        manager.isBluetoothScoOn = use
     }
 
     fun receive(packet: VoicePacket) {
