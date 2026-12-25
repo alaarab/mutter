@@ -100,17 +100,28 @@ final class ReconnectTests: XCTestCase {
         let client = MumbleClient()
         let removal = frame(.channelRemove) { $0.uint32(1, 4) }
         let (signIn, renamed, another) = (signIn, channel(4, "Secret"), channel(4, "Everyone"))
+        let signInAfterRename = [channel(0, "Root"), renamed, me(in: 0), frame(.serverSync) { $0.uint32(1, 1) }]
         client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
         client.setVoiceTarget(VoiceTargetID(1), channel: 4, named: "Private", links: false, children: false)
         // In one go, or the connection to nowhere fails in between and takes the channels with it.
         let reached = await inOneGo(client) {
             signIn.forEach(client.handleControl)
-            return [renamed, removal, another].reduce(into: [client.registeredTargets[VoiceTargetID(1)]?.channelId]) { reached, event in
+            var reached = [client.registeredTargets[VoiceTargetID(1)]?.channelId]
+            client.handleControl(renamed)
+            reached.append(client.registeredTargets[VoiceTargetID(1)]?.channelId)
+            // Dropping again in the middle of signing in must not forget the earlier name.
+            for events in [[signInAfterRename[0]], signInAfterRename] {
+                client.handleControl(.closed)
+                client.networkReturned()
+                events.forEach(client.handleControl)
+            }
+            for event in [renamed, removal, another] {
                 client.handleControl(event)
                 reached.append(client.registeredTargets[VoiceTargetID(1)]?.channelId)
             }
+            return reached
         }
-        XCTAssertEqual(reached, [4, 4, nil, nil])
+        XCTAssertEqual(reached, [4, 4, 4, nil, nil])
         client.disconnect()
     }
 
@@ -146,6 +157,32 @@ final class ReconnectTests: XCTestCase {
         }
         XCTAssertEqual(outcomes, [.posted, .posted, .destinationChanged, .destinationChanged, .destinationChanged, .posted])
         client.disconnect()
+    }
+
+    func testTextsWaitForTheServersPaceAndAreNotSentWhereNobodyChose() async {
+        let client = MumbleClient()
+        let (signIn, removal) = (signIn, frame(.channelRemove) { $0.uint32(1, 4) })
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
+        let counts = await inOneGo(client) {
+            signIn.forEach(client.handleControl)
+            var counts: [[Int]] = []
+            let count = { counts.append([client.undeliveredTexts.count, client.waitingTexts.count]) }
+            for _ in 0..<7 { _ = client.postText(html: "hello", to: .channel(4)) }
+            count()
+            Thread.sleep(forTimeInterval: ServerPace.interval + 0.05)
+            client.sendWaitingTexts()
+            count()
+            client.handleControl(removal)
+            client.sendWaitingTexts()
+            count()
+            return counts
+        }
+        XCTAssertEqual(counts, [[4, 3], [5, 2], [5, 0]])
+        client.disconnect()
+        for _ in 0..<100 where client.session.messages.contains(where: { $0.delivery == .sending || $0.delivery == .sent }) {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(client.session.messages.map { $0.delivery?.canRetry }, [true, true, true, true, true, false, false])
     }
 
     func testARegistrationThatIsTakenAwayIsGone() async {
