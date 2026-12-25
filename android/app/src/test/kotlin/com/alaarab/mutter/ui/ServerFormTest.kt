@@ -37,4 +37,13 @@ class ServerFormTest {
         assertEquals(saved.copy(username = "alex"), saved.withLogin(saved.host, "64738", "alex"))
         assertEquals("pin", saved.withLogin("Voice.Example.com", "64738", "sam")?.fingerprint)
     }
+
+    @Test
+    fun onlyAChangedLoginIsAnotherCall() {
+        val inCall = saved.copy(fingerprint = "", lastUsed = 5)
+        assertTrue(saved.copy(name = "Home", favorite = true, lastUsed = 9).joinsLike(inCall))
+        assertFalse(saved.copy(username = "alex").joinsLike(inCall))
+        assertFalse(saved.copy(id = "another").joinsLike(inCall))
+        assertFalse(saved.joinsLike(null))
+    }
 }

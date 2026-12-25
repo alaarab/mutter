@@ -100,15 +100,65 @@ final class ReconnectTests: XCTestCase {
         let removal = frame(.channelRemove) { $0.uint32(1, 4) }
         let (signIn, another) = (signIn, channel(4, "Everyone"))
         client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
-        await inOneGo(client) { signIn.forEach(client.handleControl) }
         client.setVoiceTarget(VoiceTargetID(1), channel: 4, named: "Private", links: false, children: false)
+        // In one go, or the connection to nowhere fails in between and takes the channels with it.
         let reached = await inOneGo(client) {
-            [removal, another].reduce(into: [client.registeredTargets[VoiceTargetID(1)]?.channelId]) { reached, event in
+            signIn.forEach(client.handleControl)
+            return [removal, another].reduce(into: [client.registeredTargets[VoiceTargetID(1)]?.channelId]) { reached, event in
                 client.handleControl(event)
                 reached.append(client.registeredTargets[VoiceTargetID(1)]?.channelId)
             }
         }
         XCTAssertEqual(reached, [4, nil, nil])
+        client.disconnect()
+    }
+
+    func testARefusedReturnIsNotTriedAgain() async {
+        let client = MumbleClient()
+        let refusal = frame(.permissionDenied) { $0.uint32(5, 9) }
+        let (signIn, inPrivate) = (signIn, me(in: 4))
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
+        let lost = await inOneGo(client) {
+            (signIn + [inPrivate, .closed]).forEach(client.handleControl)
+            client.networkReturned()
+            signIn.forEach(client.handleControl)
+            let before = client.lostChannel?.name
+            client.handleControl(refusal)
+            return [before, client.lostChannel?.name]
+        }
+        XCTAssertEqual(lost, ["Private", nil])
+        client.disconnect()
+    }
+
+    func testAMessageIsNotSentAgainToAnotherChannelWithTheNumber() async {
+        let client = MumbleClient()
+        let removal = frame(.channelRemove) { $0.uint32(1, 4) }
+        let (signIn, another, same) = (signIn, channel(4, "Everyone"), channel(4, "Private"))
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
+        let outcomes = await inOneGo(client) {
+            signIn.forEach(client.handleControl)
+            return [nil, removal, another, same].map { event in
+                if let event { client.handleControl(event) }
+                return client.postText(html: "for Private only", to: .channel(4), channelName: "Private")
+            }
+        }
+        XCTAssertEqual(outcomes, [.posted, .destinationChanged, .destinationChanged, .posted])
+        client.disconnect()
+    }
+
+    func testARegistrationThatIsTakenAwayIsGone() async {
+        let client = MumbleClient()
+        let changes = [7, UInt32.max].map { id in frame(.userState) { $0.uint32(1, 1); $0.uint32(4, id) } }
+        let signIn = signIn
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
+        let registered = await inOneGo(client) {
+            signIn.forEach(client.handleControl)
+            return changes.map { change in
+                client.handleControl(change)
+                return client.users[1]?.isRegistered
+            }
+        }
+        XCTAssertEqual(registered, [true, false])
         client.disconnect()
     }
 }

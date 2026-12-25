@@ -764,6 +764,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 mutableState.update {
                     it.copy(
                         maxBandwidth = f.int(1, it.maxBandwidth),
+                        allowHtml = if (f.has(3)) f.bool(3) else it.allowHtml,
                         maxText = f.int(4, it.maxText),
                         maxImage = f.int(5, it.maxImage),
                     )

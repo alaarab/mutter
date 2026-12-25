@@ -135,6 +135,8 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     /// Set on your own messages only.
     public var delivery: MessageDelivery?
     public var recipientArrivalNumber: Int?
+    /// The channel it was meant for. The server can give its number to another one.
+    var channelName: String?
     public var senderArrivalNumber: Int?
     public var serverNumber: Int?
 

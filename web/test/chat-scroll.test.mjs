@@ -35,16 +35,18 @@ test('the latest message stays in view when the chat shrinks or a picture loads'
   t.after(() => environment.close());
   const reader = await openClient(environment, 'Reader');
   const writer = await openClient(environment, 'Writer');
-  const messageCount = 40;
+  // A server takes a few messages at once, so few and tall ones fill the chat.
+  const messageCount = 4;
 
   await writer.eval(`(() => {
     for (let line = 1; line <= ${messageCount}; line++) {
-      mutter.client.sendText('Scroll check ' + line);
+      mutter.client.sendText(('Scroll check ' + line + '<br>').repeat(20));
     }
   })()`);
   await reader.waitFor(`${ROW_COUNT} >= ${messageCount}`, { label: 'every message arrived' });
   await reader.send('Page.bringToFront');
   await sleep(300);
+  assert.ok((await reader.eval(`document.getElementById('messages').scrollTop`)) > 0, 'there is more than fits');
   assert.ok((await reader.eval(DISTANCE_FROM_BOTTOM)) < 2, 'the reader starts at the latest message');
 
   await reader.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 420, deviceScaleFactor: 1, mobile: false });

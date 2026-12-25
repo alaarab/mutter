@@ -254,7 +254,11 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                 HomeScreen(
                                     servers,
                                     session,
-                                    onConnect = ::connect,
+                                    onConnect = {
+                                        if (session.connected && it.joinsLike(session.server))
+                                            page = "channels"
+                                        else connect(it)
+                                    },
                                     onEdit = {
                                         draft = it
                                         sheet = "server"

@@ -293,10 +293,12 @@ fun ChatScreen(
         ) {
             IconButton(
                 onClick = {
-                    photoCall = app.client.generation
-                    photoChannel = state.channel?.id
-                    photoChannelName = state.channel?.name
-                    photo.launch("image/*")
+                    if (state.allowHtml) {
+                        photoCall = app.client.generation
+                        photoChannel = state.channel?.id
+                        photoChannelName = state.channel?.name
+                        photo.launch("image/*")
+                    } else error = "This server does not allow images."
                 },
                 enabled = !processing && state.connected && !recipientLeft,
                 modifier = Modifier.size(40.dp),

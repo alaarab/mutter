@@ -81,7 +81,7 @@ final class AudioEngine: VoiceSink {
     private(set) var noiseFloorDb: Float = -60
     private(set) var effectiveThresholdDb: Float = -38
 
-    var transmitMode: TransmitMode = .voiceActivity
+    var transmitMode: TransmitMode = .voiceActivity { didSet { if oldValue != transmitMode { isPushToTalkPressed = false } } }
     var vadThresholdDb: Float = -38
     var autoSensitivity = true
     var useVoiceProcessing = true { didSet { if oldValue != useVoiceProcessing { rebuildIfRunning() } } }
@@ -115,6 +115,12 @@ final class AudioEngine: VoiceSink {
     @ObservationIgnored private var gateOpen = false
     @ObservationIgnored private var lastVoiceAt: TimeInterval = 0
     @ObservationIgnored private var sendTerminator = false
+    /// The target as each buffer arrived. A buffer holds sound from before that, so the one during which a
+    /// whisper ended still belongs to the whisper.
+    @ObservationIgnored private var bufferTarget: VoiceTargetID = .normal
+    @ObservationIgnored private var captureTarget: VoiceTargetID = .normal
+    /// Where the last packet went. The one that ends the talk goes there too.
+    @ObservationIgnored private var sentTarget: VoiceTargetID = .normal
     @ObservationIgnored private var streams: [UInt32: UserStream] = [:]
     @ObservationIgnored private var renderedStreams: [UserStream] = []
     @ObservationIgnored private let streamsLock = OSAllocatedUnfairLock()
@@ -126,6 +132,8 @@ final class AudioEngine: VoiceSink {
     @ObservationIgnored private var floorDb: Float = -60
     @ObservationIgnored private var openFrames = 0
     @ObservationIgnored private var isRebuilding = false
+    /// True from start to stop, also when the sound could not be started, so that it is tried again.
+    @ObservationIgnored private var isWanted = false
     /// The headset chosen for this call; nil means `route`.
     @ObservationIgnored private var selectedDeviceUID: String?
     @ObservationIgnored private var knownDeviceUIDs: Set<String> = []
@@ -164,6 +172,7 @@ final class AudioEngine: VoiceSink {
     }
 
     func start() {
+        isWanted = true
         guard !isRunning else { return }
         do {
             try configureSession()
@@ -185,6 +194,7 @@ final class AudioEngine: VoiceSink {
     }
 
     func stop() {
+        isWanted = false
         guard isRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
@@ -255,7 +265,8 @@ final class AudioEngine: VoiceSink {
     }
 
     func ensureRunning() {
-        guard isRunning, !isRebuilding else { return }
+        guard isWanted, !isRebuilding else { return }
+        guard isRunning else { return start() }
         let session = AVAudioSession.sharedInstance()
         if !session.isOtherAudioPlaying || !engine.isRunning {
             try? session.setActive(true)
@@ -386,6 +397,8 @@ final class AudioEngine: VoiceSink {
             self.render(into: output, frames: frames)
             return noErr
         }
+        // A start that failed leaves its own behind.
+        if let sourceNode { engine.detach(sourceNode) }
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: AudioEngine.format48kMono)
         engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
@@ -410,10 +423,13 @@ final class AudioEngine: VoiceSink {
         }
         guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else { return }
         let samples = Array(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
-        processingQueue.async { [weak self] in self?.process(samples) }
+        let target = bufferTarget == .normal ? transmitTarget : bufferTarget
+        bufferTarget = transmitTarget
+        processingQueue.async { [weak self] in self?.process(samples, for: target) }
     }
 
-    private func process(_ samples: [Float]) {
+    private func process(_ samples: [Float], for target: VoiceTargetID) {
+        captureTarget = target
         let cleaned = suppressor?.process(samples) ?? samples
         pending.append(contentsOf: cleaned)
         let frameSize = 48 * frameMilliseconds
@@ -486,7 +502,8 @@ final class AudioEngine: VoiceSink {
         } catch {
             return
         }
-        onEncodedPacket?(packet, frame.count / 480, terminator, transmitTarget)
+        if !terminator { sentTarget = captureTarget }
+        onEncodedPacket?(packet, frame.count / 480, terminator, sentTarget)
         if terminator { encoder.reset() }
     }
 
@@ -595,11 +612,12 @@ final class AudioEngine: VoiceSink {
             DiagnosticsLog.shared.add("audio", "interruption began (another app took the audio session)")
             engine.pause()
         case .ended:
-            guard isRunning else { return }
+            guard isWanted else { return }
             let optionsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
             DiagnosticsLog.shared.add("audio", "interruption ended (shouldResume: \(options.contains(.shouldResume)))")
             guard options.contains(.shouldResume) else { return }
+            guard isRunning else { return start() }
             try? AVAudioSession.sharedInstance().setActive(true)
             scheduleRebuild(reason: "interruption ended")
         @unknown default:

@@ -40,6 +40,13 @@ public final class ServerSession {
         return channels[me.channelID]
     }
 
+    public func channelName(of scope: MessageScope) -> String? {
+        switch scope {
+        case .channel(let id), .tree(let id): return channels[id]?.name
+        case .user, .system: return nil
+        }
+    }
+
     public var isConnected: Bool { state == .connected }
 
     public var rootChannel: Channel? { channels[Channel.rootID] }

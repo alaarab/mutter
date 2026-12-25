@@ -14,7 +14,18 @@ data class Server(
     val identity: String = "default",
     val favorite: Boolean = false,
     val lastUsed: Long = 0,
-)
+) {
+    /** Whether connecting would only repeat the call to [other]. */
+    fun joinsLike(other: Server?) =
+        other != null &&
+            this ==
+                other.copy(
+                    name = name,
+                    fingerprint = fingerprint,
+                    favorite = favorite,
+                    lastUsed = lastUsed,
+                )
+}
 
 data class Settings(
     val theme: String = "carbon",
@@ -114,6 +125,7 @@ data class SessionState(
     val ping: Long = 0,
     val error: String? = null,
     val certificate: CertificatePrompt? = null,
+    val allowHtml: Boolean = true,
     val maxImage: Int = 131072,
     val maxText: Int = 5000,
     val maxBandwidth: Int = 0,

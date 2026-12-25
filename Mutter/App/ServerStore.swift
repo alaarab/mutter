@@ -18,6 +18,12 @@ struct SavedServer: Identifiable, Codable, Hashable {
     var endpoint: ServerEndpoint { ServerEndpoint(host: host, port: port) }
 
     var displayName: String { name.isEmpty ? host : name }
+
+    /// Whether connecting would only repeat the call to `other`.
+    func joinsLike(_ other: SavedServer) -> Bool {
+        id == other.id && endpoint.matches(other.endpoint) && username == other.username
+            && identityID == other.identityID && tokens == other.tokens
+    }
 }
 
 extension ServerEndpoint {

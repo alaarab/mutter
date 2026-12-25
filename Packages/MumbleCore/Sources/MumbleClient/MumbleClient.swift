@@ -82,7 +82,7 @@ public final class MumbleClient {
     private var tcpPacketsSent: UInt32 = 0
     private var frameNumber: UInt64 = 0
     private var talkers: [UInt32: Date] = [:]
-    private var users: [UInt32: User] = [:]
+    var users: [UInt32: User] = [:]
     /// How loud people are for you alone, by name, for when they or you reconnect.
     private var listening: [String: (isMuted: Bool, volume: Float)] = [:]
     /// Who hears a whisper, by name too: the server gives their numbers to other people and channels.
@@ -443,6 +443,8 @@ public final class MumbleClient {
             handlePermissionQuery(query)
 
         case .permissionDenied(let denial):
+            // If this refuses the way back to your channel, you stay where the server put you.
+            lostChannel = nil
             let text = denial.userMessage
             ui { $0.appendNotice(.permissionDenied(text)) }
             if denial.type == .textTooLong || (denial.type == .permission && denial.permission == Permissions.textMessage.rawValue) {
@@ -533,6 +535,7 @@ public final class MumbleClient {
             session.serverInfo.permissions = permissions
             session.serverCertificate = certificate
             session.state = .connected
+            session.lastError = nil
             session.appendNotice(.connected)
             if let welcome = sync.welcomeText, !welcome.isEmpty {
                 session.appendMessage(ChatMessage(senderSession: nil, senderName: "Server", html: welcome, scope: .system))
@@ -624,7 +627,8 @@ public final class MumbleClient {
         }
         let previousChannel = user.channelID
         if let name = state.name { user.name = name }
-        if let userID = state.userId { user.userID = userID }
+        // Someone whose registration is taken away gets -1.
+        if let userID = state.userId { user.userID = userID == .max ? nil : userID }
         if let channelID = state.channelId { user.channelID = channelID }
         if let muted = state.mute { user.isMuted = muted }
         if let deafened = state.deaf { user.isDeafened = deafened }
@@ -1085,33 +1089,42 @@ public final class MumbleClient {
               let index = session.removeMessage(id: message.id) else { return }
         queue.async {
             guard message.serverNumber == self.serverNumber else { return }
-            let outcome = self.postText(html: message.html, to: message.scope, recipientArrivalNumber: message.recipientArrivalNumber)
+            let outcome = self.postText(html: message.html, to: message.scope, recipientArrivalNumber: message.recipientArrivalNumber, channelName: message.channelName)
             guard outcome != .posted else { return }
             self.ui { session in
                 session.messages.insert(message, at: min(index, session.messages.count))
-                if outcome == .destinationChanged {
+                guard outcome == .destinationChanged else { return }
+                if case .user = message.scope {
                     session.appendNotice(.info("That person left — choose them again to send this."))
+                } else {
+                    session.appendNotice(.info("That channel is gone — message not sent."))
                 }
             }
         }
     }
 
-    private enum TextPostOutcome {
+    enum TextPostOutcome {
         case posted
         case notConnected
         case destinationChanged
     }
 
-    private func postText(html: String, to scope: MessageScope, recipientArrivalNumber: Int? = nil, connectionNumber expectedConnectionNumber: Int? = nil) -> TextPostOutcome {
+    func postText(html: String, to scope: MessageScope, recipientArrivalNumber: Int? = nil, channelName expectedChannelName: String? = nil, connectionNumber expectedConnectionNumber: Int? = nil) -> TextPostOutcome {
         let text: TextMessageMessage
+        var channelName: String?
         switch scope {
-        case .channel(let id): text = TextMessageMessage(message: html, channelIds: [id])
-        case .tree(let id): text = TextMessageMessage(message: html, treeIds: [id])
+        case .channel(let id):
+            text = TextMessageMessage(message: html, channelIds: [id])
+            channelName = channels[id]?.name
+        case .tree(let id):
+            text = TextMessageMessage(message: html, treeIds: [id])
+            channelName = channels[id]?.name
         case .user(let id): text = TextMessageMessage(message: html, sessions: [id])
         case .system: return .posted
         }
         guard isSynced, control != nil else { return .notConnected }
         if let expectedConnectionNumber, expectedConnectionNumber != connectionNumber { return .destinationChanged }
+        if let expectedChannelName, expectedChannelName != channelName { return .destinationChanged }
         var deliveredRecipientArrivalNumber: Int?
         if case .user(let recipientSession) = scope {
             guard let recipientArrivalNumber, let recipient = users[recipientSession],
@@ -1122,6 +1135,7 @@ public final class MumbleClient {
         var message = ChatMessage(senderSession: mySession, senderName: myName, html: html, scope: scope, isOwn: true)
         message.delivery = .sending
         message.recipientArrivalNumber = deliveredRecipientArrivalNumber
+        message.channelName = channelName
         message.senderArrivalNumber = mySession.flatMap { users[$0]?.arrivalNumber }
         message.serverNumber = serverNumber
         let id = message.id

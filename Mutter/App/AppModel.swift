@@ -41,6 +41,8 @@ final class AppModel {
     var chatDraft = ""
     private(set) var chatScope: MessageScope?
     private(set) var chatDirectRecipientArrivalNumber: Int?
+    /// The server can give a channel's number to another one.
+    private(set) var chatScopeChannelName: String?
     private(set) var chatScopeConnectionNumber = 0
     var collapsedChannels: [UUID: Set<UInt32>] = [:]
     var connectionProblem: String?
@@ -135,6 +137,10 @@ final class AppModel {
     func connect(_ server: SavedServer) {
         var target = server
         if target.username.isEmpty { target.username = settings.defaultUsername.isEmpty ? "Mutter" : settings.defaultUsername }
+        if session.state.isActive, activeServer?.joinsLike(target) == true {
+            isSessionMinimized = false
+            return
+        }
         var options = ConnectionOptions(username: target.username, password: servers.password(for: target))
         options.tokens = target.tokens
         options.expectedFingerprint = target.certificateFingerprint ?? servers.pinnedFingerprint(for: target.endpoint)
@@ -150,6 +156,9 @@ final class AppModel {
                 return
             }
             options.identity = secIdentity
+        } else if target.identityID != nil {
+            connectionProblem = "The certificate chosen for this server was deleted. Edit the server to choose another one."
+            return
         }
         let isSameServer = activeServer?.id == target.id && activeServer?.endpoint.matches(target.endpoint) == true
         if !isSameServer {
@@ -162,6 +171,7 @@ final class AppModel {
         activeServer = target
         collapsedChannels[target.id] = collapsedChannels[target.id] ?? []
         isSessionMinimized = false
+        stopTalking()
         endShares()
         client.connect(to: target.endpoint, options: options)
     }
@@ -215,6 +225,7 @@ final class AppModel {
         case .connecting, .reconnecting:
             endShares()
         case .disconnected:
+            stopTalking()
             audio.stop()
             screenSharer.shutDown()
             screenShare.reset()
@@ -251,6 +262,7 @@ final class AppModel {
         } else {
             chatDirectRecipientArrivalNumber = nil
         }
+        chatScopeChannelName = scope.flatMap { session.channelName(of: $0) }
         chatScopeConnectionNumber = session.connectionNumber
     }
 
@@ -260,8 +272,11 @@ final class AppModel {
         return recipient.arrivalNumber == arrivalNumber
     }
 
-    var isChatDirectRecipientAvailable: Bool {
-        guard case .user(let recipientSession) = chatScope else { return true }
+    var isChatDestinationAvailable: Bool {
+        guard let chatScope else { return true }
+        guard case .user(let recipientSession) = chatScope else {
+            return chatScopeChannelName != nil && session.channelName(of: chatScope) == chatScopeChannelName
+        }
         return isDirectRecipientPresent(session: recipientSession, arrivalNumber: chatDirectRecipientArrivalNumber, connectionNumber: chatScopeConnectionNumber)
     }
 
@@ -363,6 +378,12 @@ final class AppModel {
         if settings.hapticsOnTransmit { Haptics.impact(.soft) }
     }
 
+    /// Push to talk can be left on with a tap. The next call starts with the microphone closed.
+    private func stopTalking() {
+        releaseHeldControls()
+        audio.isPushToTalkPressed = false
+    }
+
     func releaseHeldControls() {
         endHoldToTalk()
         if isWhisperHeld { setWhisperHeld(false) }
@@ -375,10 +396,12 @@ final class AppModel {
             guard isWhisperHeld else { return }
         }
         isWhisperHeld = held
-        syncTransmitTarget()
+        // Aim before opening the microphone, and close it before aiming elsewhere.
+        if held { syncTransmitTarget() }
         if settings.transmitMode == .pushToTalk {
             audio.isPushToTalkPressed = held
         }
+        if !held { syncTransmitTarget() }
     }
 
     private func syncTransmitTarget() {

@@ -76,7 +76,7 @@ struct UserSheet: View {
                         .themedRows()
                     } else {
                         Section {
-                            Button { commentDraft = user.comment ?? ""; showComment = true } label: {
+                            Button { commentDraft = HTMLText.plainText(user.comment ?? ""); showComment = true } label: {
                                 Label("Set your comment", systemImage: "text.quote")
                             }
                             if !user.isRegistered && (perms.contains(.selfRegister) || perms.contains(.register)) {
