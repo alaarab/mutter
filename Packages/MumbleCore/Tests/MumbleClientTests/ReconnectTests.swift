@@ -125,6 +125,29 @@ final class ReconnectTests: XCTestCase {
         client.disconnect()
     }
 
+    func testMediaWaitsForTheRequestedChannelOrConsent() async {
+        let client = MumbleClient()
+        let (signIn, inPrivate, inRoot) = (signIn, me(in: 4), me(in: 0))
+        let refusal = frame(.permissionDenied) { $0.uint32(5, 9) }
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
+        let ready = await inOneGo(client) {
+            (signIn + [inPrivate, .closed]).forEach(client.handleControl)
+            var result: [Bool] = []
+            for event in [inPrivate, refusal, inRoot] {
+                client.networkReturned()
+                signIn.forEach(client.handleControl)
+                client.handleControl(inRoot)
+                result.append(client.mediaReady)
+                client.handleControl(event)
+                result.append(client.mediaReady)
+                client.handleControl(.closed)
+            }
+            return result
+        }
+        XCTAssertEqual(ready, [false, true, false, false, false, false])
+        client.disconnect()
+    }
+
     func testARefusedReturnIsNotTriedAgain() async {
         let client = MumbleClient()
         let refusal = frame(.permissionDenied) { $0.uint32(5, 9) }

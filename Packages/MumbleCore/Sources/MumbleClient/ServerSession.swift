@@ -3,9 +3,12 @@ import Foundation
 import Observation
 import MumbleProtocol
 
+public enum MediaState: Sendable { case ready, restoring, paused }
+
 @MainActor
 @Observable
 public final class ServerSession {
+    public internal(set) var mediaState: MediaState = .ready
     public internal(set) var state: ConnectionState = .disconnected
     public internal(set) var lastError: ConnectionError?
     public internal(set) var endpoint: ServerEndpoint?

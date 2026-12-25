@@ -45,6 +45,21 @@ final class ListeningTests: XCTestCase {
         XCTAssertEqual(sink.volumes, [5: 0.25, 9: 0.25, 10: 1])
     }
 
+    func testPrivateRecipientRejectsAReplacementGuestEvenWithTheSameNameAndNumber() {
+        var guest = User(session: 5, name: "Guest")
+        guest.arrivalNumber = 1
+        let anonymous = Recipient(guest)
+        guest.hash = "first"
+        let selected = Recipient(guest)
+        guest.arrivalNumber = 2
+        guest.hash = "other"
+        XCTAssertFalse(selected.matches(guest))
+        XCTAssertFalse(anonymous.matches(guest))
+        guest.hash = "first"
+        guest.session = 9
+        XCTAssertTrue(selected.matches(guest))
+    }
+
     func testAWhisperFollowsTheNameAndNeverTheNumber() {
         let client = MumbleClient()
         client.applyUserState(arrival(5, "Alice"))

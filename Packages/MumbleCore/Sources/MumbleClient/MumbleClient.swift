@@ -91,15 +91,22 @@ public final class MumbleClient {
     var users: [UInt32: User] = [:]
     /// How loud people are for you alone, by name, for when they or you reconnect.
     private var listening: [String: (isMuted: Bool, volume: Float)] = [:]
-    /// Who hears a whisper, by name too: the server gives their numbers to other people and channels.
+    /// A server can give a new arrival both the same number and the same name.
     private enum Listeners {
-        case people(Set<String>)
+        case people(Set<Recipient>)
         case channel(VoiceTargetEntry, name: String)
     }
     private var voiceTargets: [VoiceTargetID: Listeners] = [:]
     private(set) var registeredTargets: [VoiceTargetID: VoiceTargetEntry] = [:]
     /// Where you were when the connection dropped, until the server confirms the return.
     private(set) var lostChannel: Channel?
+    private(set) var mediaState: MediaState = .ready {
+        didSet {
+            let state = mediaState
+            ui { $0.mediaState = state }
+        }
+    }
+    var mediaReady: Bool { isSynced && mediaState == .ready }
     private(set) var connectionNumber = 0
     private var serverNumber = 0
     private var nextUserArrivalNumber = 0
@@ -131,6 +138,7 @@ public final class MumbleClient {
             self.listening = [:]
             self.voiceTargets = [:]
             self.lostChannel = nil
+            self.mediaState = .ready
             self.channelsBefore = [:]
             self.usernameOverride = nil
             self.usernameInUseRetries = 0
@@ -256,7 +264,7 @@ public final class MumbleClient {
         while !undeliveredTexts.isEmpty {
             failOldestUndeliveredText("connection lost before the server confirmed it", canRetry: true)
         }
-        if lostChannel == nil, let me = mySession.flatMap({ users[$0] }) { lostChannel = channels[me.channelID] }
+        if mediaState == .ready, lostChannel == nil, let me = mySession.flatMap({ users[$0] }) { lostChannel = channels[me.channelID] }
         mySession = nil
         talkers = [:]
         users = [:]
@@ -460,11 +468,12 @@ public final class MumbleClient {
             handlePermissionQuery(query)
 
         case .permissionDenied(let denial):
-            // If this refuses the way back to your channel, you stay where the server put you.
-            lostChannel = nil
             let text = denial.userMessage
             ui { $0.appendNotice(.permissionDenied(text)) }
-            if denial.type == .textTooLong || (denial.type == .permission && denial.permission == Permissions.textMessage.rawValue) {
+            let refusesText = denial.type == .textTooLong
+                || (denial.type == .permission && denial.permission == Permissions.textMessage.rawValue)
+            if isSynced, lostChannel != nil, !refusesText { finishReturn(success: false) }
+            if refusesText {
                 failOldestUndeliveredText(text)
             }
 
@@ -541,6 +550,7 @@ public final class MumbleClient {
         let restoredUsers: [UInt32: User]? = isRestoringRoster ? users : nil
         let syncedConnectionNumber = connectionNumber
         isRestoringRoster = false
+        returnToLostChannel()
         ui { session in
             session.connectionNumber = syncedConnectionNumber
             if let restoredChannels, let restoredUsers {
@@ -562,7 +572,6 @@ public final class MumbleClient {
         if let certificate, let endpoint { didAcceptCertificate?(endpoint, certificate) }
         if options?.selfMute == true || options?.selfDeaf == true { sendSelfFlags() }
         registerVoiceTargets()
-        returnToLostChannel()
         startTimers()
         requestMissingBlobs()
     }
@@ -672,8 +681,11 @@ public final class MumbleClient {
         for channelID in state.listeningChannelAdd { user.listeningChannels.insert(channelID) }
         for channelID in state.listeningChannelRemove { user.listeningChannels.remove(channelID) }
         users[sessionID] = user
-        if isNew || state.name != nil { registerVoiceTargets() }
-        if isSynced, sessionID == mySession, state.channelId != nil { lostChannel = nil }
+        if isNew || state.name != nil || state.hash != nil || state.userId != nil { registerVoiceTargets() }
+        if isSynced, sessionID == mySession, let lostChannel, state.channelId == lostChannel.id,
+           channels[lostChannel.id]?.name == lostChannel.name {
+            finishReturn(success: true)
+        }
 
         let synced = isSynced
         let me = mySession
@@ -833,7 +845,7 @@ public final class MumbleClient {
 
     public func sendAudio(opus: Data, frameCount: Int, isTerminator: Bool, target: VoiceTargetID = .normal) {
         queue.async {
-            guard self.isSynced else { return }
+            guard self.mediaReady else { return }
             var packet = AudioPacket()
             packet.target = target
             packet.frameNumber = self.frameNumber
@@ -852,7 +864,7 @@ public final class MumbleClient {
     public func sendPluginData(to receivers: [UInt32], dataId: String, data: Data) {
         guard !receivers.isEmpty, data.count <= PluginDataTransmissionMessage.maxDataLength else { return }
         queue.async {
-            guard self.isSynced else { return }
+            guard self.mediaReady else { return }
             self.send(PluginDataTransmissionMessage(receiverSessions: receivers, dataId: dataId, data: data))
         }
     }
@@ -1043,12 +1055,36 @@ public final class MumbleClient {
     /// After a dropout the server puts anyone it has not registered in its default channel, where they
     /// would go on talking to other people. It reuses the numbers of channels that are gone.
     private func returnToLostChannel() {
-        guard let lostChannel, let mySession, users[mySession]?.channelID != lostChannel.id,
-              channels[lostChannel.id]?.name == lostChannel.name else {
-            lostChannel = nil
+        guard let lostChannel else { return }
+        guard let mySession, channels[lostChannel.id]?.name == lostChannel.name else {
+            finishReturn(success: false)
             return
         }
+        if users[mySession]?.channelID == lostChannel.id {
+            finishReturn(success: true)
+            return
+        }
+        mediaState = .restoring
         sendUserState(session: mySession) { $0.channelId = lostChannel.id }
+        let attempt = connectionNumber
+        queue.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.isSynced, self.connectionNumber == attempt, self.mediaState == .restoring else { return }
+            self.finishReturn(success: false)
+        }
+    }
+
+    private func finishReturn(success: Bool) {
+        lostChannel = nil
+        mediaState = success ? .ready : .paused
+    }
+
+    public func resumeMedia(in channel: Channel, connection: Int) {
+        queue.async {
+            guard self.isSynced, self.connectionNumber == connection, self.mediaState == .paused,
+                  let me = self.mySession, self.users[me]?.channelID == channel.id,
+                  self.channels[channel.id]?.name == channel.name else { return }
+            self.mediaState = .ready
+        }
     }
 
     public func setComment(_ comment: String) {
@@ -1280,7 +1316,15 @@ public final class MumbleClient {
     /// Follows these people as they leave and come back, until the target is set again.
     public func setVoiceTarget(_ id: VoiceTargetID, people: Set<String>) {
         queue.async {
-            self.voiceTargets[id] = .people(people)
+            let targets = self.sessions(of: people).compactMap { self.users[$0].map(Recipient.init) }
+            self.voiceTargets[id] = .people(Set(targets))
+            self.registerVoiceTargets()
+        }
+    }
+
+    public func setVoiceTarget(_ id: VoiceTargetID, recipients: Set<Recipient>) {
+        queue.async {
+            self.voiceTargets[id] = .people(recipients)
             self.registerVoiceTargets()
         }
     }
@@ -1294,7 +1338,11 @@ public final class MumbleClient {
         for (id, listeners) in voiceTargets {
             let entry: VoiceTargetEntry
             switch listeners {
-            case .people(let people): entry = VoiceTargetEntry(sessions: sessions(of: people))
+            case .people(let people):
+                let selected = users.values.filter { user in
+                    user.session != mySession && people.contains { $0.matches(user) }
+                }
+                entry = VoiceTargetEntry(sessions: selected.map(\.session).sorted())
             case .channel(let channel, let name):
                 let isStillThere = channel.channelId.flatMap { channels[$0] }?.goes(by: name)
                 entry = isStillThere == true ? channel : VoiceTargetEntry()
