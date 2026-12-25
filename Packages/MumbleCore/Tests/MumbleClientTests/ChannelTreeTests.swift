@@ -45,6 +45,31 @@ final class ChannelTreeTests: XCTestCase {
         XCTAssertEqual(session.path(to: 1).map(\.id), [2, 1])
         XCTAssertEqual(session.userCount(inTree: 1), 1)
         XCTAssertEqual(session.userCount(inTree: 0), 1)
+        var root = cyclicChannels[0]!
+        root.maxUsers = 2
+        XCTAssertEqual(session.occupancyLabel(for: root), "0/2 · 1 total")
+    }
+
+    @MainActor
+    func testExpandedTreeSharesOneIndexUntilTheRosterChanges() {
+        let session = ServerSession()
+        for id in UInt32(0)..<1000 {
+            session.channels[id] = channel(id, parent: id == 0 ? nil : id - 1)
+            var user = User(session: id, name: "Member \(id)")
+            user.channelID = id
+            session.users[id] = user
+        }
+        let first = session.roster
+        for id in UInt32(0)..<1000 {
+            XCTAssertEqual(session.userCount(inTree: id), 1000 - Int(id))
+            XCTAssertEqual(session.users(in: id).map(\.session), [id])
+            XCTAssertTrue(first === session.roster)
+        }
+        session.users[999]?.channelID = 0
+        XCTAssertEqual(session.userCount(inTree: 1), 998)
+        session.channels[2]?.parentID = 0
+        XCTAssertEqual(session.children(of: 1), [])
+        XCTAssertEqual(session.userCount(inTree: 1), 1)
     }
 
     @MainActor

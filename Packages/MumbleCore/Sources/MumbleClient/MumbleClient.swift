@@ -144,7 +144,7 @@ public final class MumbleClient {
             self.usernameInUseRetries = 0
             self.ui { session in
                 session.reset()
-                session.messages = []
+                session.clearMessages()
                 session.unreadCount = 0
                 session.notices = []
                 session.lastError = nil
@@ -1134,17 +1134,31 @@ public final class MumbleClient {
         }
     }
 
-    public func sendText(html: String, to scope: MessageScope, recipientArrivalNumber: Int?, connectionNumber expectedConnectionNumber: Int? = nil) {
+    public func sendText(html: String, to scope: MessageScope, recipientArrivalNumber: Int?,
+                         connectionNumber expectedConnectionNumber: Int? = nil,
+                         completion: (@MainActor (Bool) -> Void)? = nil) {
         queue.async {
-            switch self.postText(html: html, to: scope, recipientArrivalNumber: recipientArrivalNumber, connectionNumber: expectedConnectionNumber) {
-            case .posted:
-                break
-            case .notConnected:
-                self.ui { $0.appendNotice(.info("Not connected — message not sent.")) }
-            case .destinationChanged:
-                self.ui { $0.appendNotice(.info("That person left or the connection changed — message not sent.")) }
+            let outcome = self.postText(html: html, to: scope, recipientArrivalNumber: recipientArrivalNumber,
+                                        connectionNumber: expectedConnectionNumber)
+            self.ui { session in
+                switch outcome {
+                case .posted: break
+                case .notConnected:
+                    session.appendNotice(.info("Not connected — message not sent."))
+                case .destinationChanged:
+                    session.appendNotice(.info("That person left or the connection changed — message not sent."))
+                }
+                completion?(outcome == .posted)
             }
         }
+    }
+
+    /// A fresh arrival with the same name is only a candidate. The sender must confirm it.
+    @MainActor
+    public func retryRecipient(for message: ChatMessage) -> User? {
+        guard case .user = message.scope, let name = message.recipientName else { return nil }
+        let matches = session.users.values.filter { $0.name == name && $0.session != session.mySession }
+        return matches.count == 1 ? matches.first : nil
     }
 
     /// Sends a message the connection lost again, as a new message at the
@@ -1152,15 +1166,25 @@ public final class MumbleClient {
     /// second tap finds nothing to send. If the connection has gone again by
     /// the time it would be sent, the failed message goes back where it was.
     @MainActor
-    public func retry(_ message: ChatMessage) {
+    public func retry(_ message: ChatMessage, confirming recipient: User? = nil) {
+        if let recipient {
+            guard let current = retryRecipient(for: message), current.session == recipient.session,
+                  current.arrivalNumber == recipient.arrivalNumber else {
+                session.appendNotice(.info("That person left. Try again when they return."))
+                return
+            }
+        }
         guard message.delivery?.canRetry == true, session.isConnected,
               let index = session.removeMessage(id: message.id) else { return }
         queue.async {
             guard message.serverNumber == self.serverNumber else { return }
-            let outcome = self.postText(html: message.html, to: message.scope, recipientArrivalNumber: message.recipientArrivalNumber, channelName: message.channelName)
+            let destination = recipient.map { MessageScope.user($0.session) } ?? message.scope
+            let outcome = self.postText(html: message.html, to: destination,
+                                        recipientArrivalNumber: recipient?.arrivalNumber ?? message.recipientArrivalNumber,
+                                        channelName: message.channelName)
             guard outcome != .posted else { return }
             self.ui { session in
-                session.messages.insert(message, at: min(index, session.messages.count))
+                session.insertMessage(message, at: index)
                 guard outcome == .destinationChanged else { return }
                 if case .user = message.scope {
                     session.appendNotice(.info("That person left — choose them again to send this."))
@@ -1198,7 +1222,10 @@ public final class MumbleClient {
         let myName = mySession.flatMap { users[$0]?.name } ?? "Me"
         var message = ChatMessage(senderSession: mySession, senderName: myName, html: html, scope: scope, isOwn: true)
         message.delivery = .sending
-        if case .user = scope { message.recipientArrivalNumber = recipientArrivalNumber }
+        if case .user(let id) = scope {
+            message.recipientArrivalNumber = recipientArrivalNumber
+            message.recipientName = users[id]?.name
+        }
         message.channelName = channel?.name
         message.senderArrivalNumber = mySession.flatMap { users[$0]?.arrivalNumber }
         message.serverNumber = serverNumber

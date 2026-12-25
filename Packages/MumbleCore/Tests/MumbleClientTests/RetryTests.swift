@@ -10,11 +10,58 @@ final class RetryTests: XCTestCase {
         return message
     }
 
+    func testARejectedDraftIsNotAcknowledgedAsQueued() async {
+        let client = MumbleClient()
+        client.session.state = .connected  // The UI has not heard about the dropout yet.
+        let answered = expectation(description: "send decision")
+        client.sendText(html: "keep this", to: .user(2), recipientArrivalNumber: 3) { accepted in
+            XCTAssertFalse(accepted)
+            XCTAssertTrue(client.session.messages.isEmpty)
+            answered.fulfill()
+        }
+        await fulfillment(of: [answered], timeout: 2)
+    }
+
+    func testHistoryUsesUTF8BytesAndAccountsForRemovingAndRestoringARetry() {
+        let session = ServerSession()
+        var message = ownMessage(.delivered)
+        message.html = String(repeating: "é", count: 50_000)
+        session.appendMessage(message)
+        for _ in 0..<79 { session.appendMessage(message) }
+        XCTAssertEqual(session.messages.count, 80)
+        XCTAssertEqual(session.removeMessage(id: message.id), 0)
+        session.insertMessage(message, at: 0)
+        session.appendMessage(ownMessage(.sent))
+        XCTAssertEqual(session.messages.count, 80)
+        XCTAssertEqual(session.messages.last?.html, "hello")
+    }
+
     func testOnlyALostMessageCanBeRetried() {
         XCTAssertTrue(MessageDelivery.failed(reason: "connection lost", canRetry: true).canRetry)
         XCTAssertFalse(MessageDelivery.failed(reason: "Message too long", canRetry: false).canRetry)
         XCTAssertFalse(MessageDelivery.delivered.canRetry)
         XCTAssertFalse(MessageDelivery.sending.canRetry)
+    }
+
+    func testRetryRequiresConfirmationOfTheCurrentArrivalNotTheReusedNumber() {
+        let client = MumbleClient()
+        var lost = ownMessage(.failed(reason: "connection lost", canRetry: true))
+        lost.scope = .user(2)
+        lost.recipientName = "Sam"
+        lost.recipientArrivalNumber = 1
+        client.session.state = .connected
+        client.session.messages = [lost]
+        client.session.users = [2: User(session: 2, name: "Someone else")]
+        XCTAssertNil(client.retryRecipient(for: lost))
+        var back = User(session: 8, name: "Sam")
+        back.arrivalNumber = 4
+        client.session.users[8] = back
+        XCTAssertEqual(client.retryRecipient(for: lost), back)
+        client.session.users[8]?.arrivalNumber = 5
+        client.retry(lost, confirming: back)
+        XCTAssertEqual(client.session.messages, [lost], "confirmation expired before the tap")
+        client.retry(lost, confirming: client.retryRecipient(for: lost))
+        XCTAssertTrue(client.session.messages.isEmpty)
     }
 
     func testARefusedMessageStaysWhereItIs() {
