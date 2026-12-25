@@ -110,8 +110,10 @@ class ScreenSharer(
         title: String,
     ): Boolean {
         if (capture != null) return true
-        if (!client.state.value.connected) {
-            problem.value = "Connect to a server before sharing your screen."
+        if (!client.state.value.mediaReady) {
+            problem.value =
+                if (client.state.value.connected) "Sharing is paused until you are back in your channel."
+                else "Connect to a server before sharing your screen."
             capturer.dispose()
             return false
         }
@@ -179,7 +181,7 @@ class ScreenSharer(
 
     private fun followSession(state: SessionState) {
         val current = capture ?: return
-        if (!state.connected) {
+        if (!state.mediaReady) {
             if (state.status == "disconnected") return stop()
             // Everyone saw us leave and dropped the share. Announce it again once reconnected.
             current.viewers.keys.toList().forEach { closeViewer(current, it) }
@@ -200,6 +202,7 @@ class ScreenSharer(
     }
 
     private fun channelMembers(state: SessionState): List<Int> {
+        if (!state.mediaReady) return emptyList()
         val me = state.self ?: return emptyList()
         return state.users.values
             .filter { it.session != me.session && it.channel == me.channel }

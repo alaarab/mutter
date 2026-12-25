@@ -12,6 +12,9 @@ import java.io.File
 import java.security.KeyStore
 import java.util.UUID
 import javax.net.ssl.X509KeyManager
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -67,6 +70,28 @@ class StorageTest {
     }
 
     @Test
+    fun keystoreOutageKeepsSettingsReadOnlyUntilRetry() {
+        val server = Server(host = "saved.invalid", username = "Guest")
+        AppStore(context).saveServer(server)
+        val file = File(directory, "settings.enc")
+        val original = file.readBytes()
+        var locked = true
+        val store = AppStore(context) {
+            if (locked) throw java.security.ProviderException("busy")
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                .getKey("mutter-storage", null) as javax.crypto.SecretKey
+        }
+        assertTrue(store.readOnly)
+        locked = false
+        assertTrue(runCatching { store.saveServer(server.copy(host = "other.invalid")) }.isFailure)
+        assertArrayEquals(original, file.readBytes())
+        assertTrue(store.retryLoad())
+        assertNull(store.recoveryNotice.value)
+        assertEquals(listOf(server), store.servers.value)
+        assertArrayEquals(original, file.readBytes())
+    }
+
+    @Test
     fun losingTheStorageKeyLeavesAWorkingDefaultIdentity() {
         Identities(AppStore(context)).create("Mutter", "default")
         for (name in listOf("settings.enc", "identity-default.enc")) {
@@ -99,6 +124,21 @@ class StorageTest {
         while (AppStore(context).settings.value.selfMute && System.currentTimeMillis() < deadline) Thread.sleep(50)
         assertFalse(AppStore(context).settings.value.selfMute)
         assertFalse(AppStore(context).settings.value.selfDeaf)
+    }
+
+    @Test
+    fun muteWriteFailureIsVisibleUntilStorageRecovers() = runBlocking {
+        val store = AppStore(context)
+        store.updateSettings { it.copy(voiceMode = "continuous") }
+        val client = MumbleConnection(store, Identities(store))
+        val obstruction = File(directory, "settings.enc.new")
+        assertTrue(obstruction.mkdir())
+        client.mute(true)
+        withTimeout(5000) { client.flagsUnsaved.first { it } }
+        assertFalse(AppStore(context).settings.value.selfMute)
+        assertTrue(obstruction.delete())
+        withTimeout(5000) { client.flagsUnsaved.first { !it } }
+        assertTrue(AppStore(context).settings.value.selfMute)
     }
 
     @Test

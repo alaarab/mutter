@@ -209,6 +209,7 @@ class VoiceAudio(
                 val self = client.state.value.self
                 val allowed =
                     focusAvailable &&
+                        client.state.value.mediaReady &&
                         self != null &&
                         !self.selfMute &&
                         !self.selfDeaf &&

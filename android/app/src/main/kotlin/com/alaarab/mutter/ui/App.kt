@@ -49,6 +49,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
     val session by app.client.state.collectAsStateWithLifecycle()
     val servers by app.store.servers.collectAsStateWithLifecycle()
     val transmitting by app.audio.transmitting.collectAsStateWithLifecycle()
+    val flagsUnsaved by app.client.flagsUnsaved.collectAsStateWithLifecycle()
     val recoveryNotice by app.store.recoveryNotice.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf("servers") }
@@ -196,6 +197,16 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                 Brush.linearGradient(listOf(p["surfaceHighlight"], p.surface))
                             )
                     ) {
+                        if (!session.mediaReady) {
+                            val channel = session.channel
+                            if (session.restoring != null || channel == null) {
+                                Text("Media paused while returning to your channel")
+                            } else {
+                                TextButton(onClick = { app.client.resumeMedia(channel) }) {
+                                    Text("Resume voice and sharing in ${channel.name}")
+                                }
+                            }
+                        }
                         SectionDivider()
                         VoiceControls(
                             app,
@@ -229,6 +240,12 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                             },
                         )
                     else SessionHeader(session) { page = "servers" }
+                }
+                if (flagsUnsaved) {
+                    TextButton(onClick = app.client::retrySavingFlags) {
+                        Text("Mute settings not saved. Your mic may open after restart. Tap to retry.",
+                            color = p.danger)
+                    }
                 }
                 if (page != "servers") ShareBanner(app)
 
@@ -448,11 +465,17 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
         }
         recoveryNotice?.let { notice ->
             AlertDialog(
-                onDismissRequest = app.store::dismissRecoveryNotice,
-                title = { Text("Saved data reset") },
+                onDismissRequest = { if (!app.store.readOnly) app.store.dismissRecoveryNotice() },
+                title = { Text(if (app.store.readOnly) "Saved data unavailable" else "Saved data reset") },
                 text = { Text(notice) },
                 confirmButton = {
-                    TextButton(onClick = app.store::dismissRecoveryNotice) { Text("OK") }
+                    if (app.store.readOnly)
+                        TextButton(onClick = app.client::retryStorage) { Text("Retry") }
+                    else TextButton(onClick = app.store::dismissRecoveryNotice) { Text("OK") }
+                },
+                dismissButton = {
+                    if (app.store.readOnly)
+                        TextButton(onClick = app.store::startFresh) { Text("Start without saved data") }
                 },
             )
         }

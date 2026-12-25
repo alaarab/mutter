@@ -191,6 +191,18 @@ class RobustnessTest {
     }
 
     @Test
+    fun editingASavedServerDoesNotChangeTheActiveCall() {
+        connect()
+        val edited = server.copy(port = 64742, username = "$name-other", fingerprint = "")
+        ui.runOnIdle { app.store.saveServer(edited) }
+        control("drop")
+        ui.waitUntil(15000) { control("stats").getInt("authentications") == 2 }
+        ui.waitUntil(5000) { app.client.state.value.connected }
+        assertEquals(name, app.client.state.value.self?.name)
+        assertEquals(edited, app.store.servers.value.single { it.id == name })
+    }
+
+    @Test
     fun switchingServersWhileConnectedLandsOnTheNewServer() {
         connect()
         val other = server.copy(id = "$name-other", port = 64742)

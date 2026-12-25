@@ -65,6 +65,17 @@ class CertificatePinsTest {
     }
 
     @Test
+    fun editingABookmarkCannotRedirectACallOrCarryPinsAcrossEndpoints() {
+        val edited = favorite.copy(host = "other.example.org", password = "different", fingerprint = "BB")
+        assertEquals(favorite, favorite.withCurrentPin(listOf(edited)))
+        assertEquals(listOf(edited), withTrustedFingerprint(listOf(edited), favorite, "NEW"))
+        assertEquals(
+            favorite.copy(fingerprint = "BB"),
+            favorite.withCurrentPin(listOf(edited.copy(host = favorite.host))),
+        )
+    }
+
+    @Test
     fun trustingACertificateUpdatesEveryEntryForThatEndpoint() {
         val copy = favorite.copy(id = "copy", fingerprint = "")
         val unrelated = Server(host = "other.example.org", username = "Ala", fingerprint = "ZZ")

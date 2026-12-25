@@ -65,6 +65,32 @@ class EditorTest {
     }
 
     @Test
+    fun replacingTheLoginSurvivesRotationWithoutRestoringTheOriginalSecrets() {
+        val original = Server(name = name, host = "first.invalid", username = "Guest",
+            password = "first", tokens = listOf("one"))
+        ui.runOnIdle { app.store.saveServer(original) }
+        scrollTo(hasContentDescription("Options for $name")).performClick()
+        ui.onNodeWithText("Edit").performClick()
+        fun replace(field: String, value: String) =
+            scrollTo(hasContentDescription(field) and hasSetTextAction()).performTextReplacement(value)
+        replace("Address", "second.invalid")
+        replace("Password (optional)", "second")
+        replace("Access tokens (comma separated)", "two")
+        ui.activityRule.scenario.recreate()
+        ui.onNodeWithText("Save").performClick()
+        ui.waitUntil(5000) {
+            app.store.servers.value.any { it.id == original.id && it.host == "second.invalid" }
+        }
+        val saved = app.store.servers.value.single { it.id == original.id }
+        assertEquals("second", saved.password)
+        assertEquals(listOf("two"), saved.tokens)
+        val restarted = com.alaarab.mutter.ui.EditorSecrets().open("restored", original, true)
+        assertTrue(restarted.needsReview)
+        assertTrue(restarted.password.text.isEmpty())
+        assertTrue(restarted.tokens.text.isEmpty())
+    }
+
+    @Test
     fun invalidPortIsRejectedAndCorrectedServerCanBeSaved() {
         ui.onNodeWithContentDescription("Add server").performClick()
         scrollTo(hasContentDescription("Name") and hasSetTextAction()).performTextReplacement(name)
