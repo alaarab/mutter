@@ -31,6 +31,12 @@ class SpeechFramesTest {
             listOf(SpeechFrame(0, end = true, silent = true), SpeechFrame(1)),
             speech.next(1, allowed = true),
         )
+    }
+
+    @Test
+    fun whatTheMicrophoneDeliversLateStaysAWhisper() {
+        speech.next(1, allowed = true)
+        repeat(5) { assertEquals(listOf(SpeechFrame(1)), speech.next(0, allowed = true)) }
         assertEquals(
             listOf(SpeechFrame(1, end = true, silent = true), SpeechFrame(0)),
             speech.next(0, allowed = true),

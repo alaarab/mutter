@@ -115,6 +115,7 @@ export class AudioEngine extends EventTarget {
   #captureResolve = null;
   #generation = 0;
   #starting = null;
+  #isHeldBack = false;
   #microphoneRequest = 0;
 
   constructor(client, settings) {
@@ -213,6 +214,7 @@ export class AudioEngine extends EventTarget {
 
   // A page that opened by itself, with #auto, stays silent until its first click or key.
   async #resume(context) {
+    this.#isHeldBack = true;
     const waiting = new AbortController();
     const retry = () => context.resume().catch(() => waiting.abort());
     for (const eventName of ['pointerup', 'keydown']) {
@@ -230,6 +232,7 @@ export class AudioEngine extends EventTarget {
     } finally {
       waiting.abort();
       clearTimeout(notice);
+      if (this.#context === context) this.#isHeldBack = false;
       say(null);
     }
   }
@@ -305,10 +308,7 @@ export class AudioEngine extends EventTarget {
   }
 
   applySink(element) {
-    const id = this.settings.outputDeviceId;
-    if (id && element?.setSinkId) {
-      element.setSinkId(id).catch(() => {});
-    }
+    element.setSinkId?.(this.settings.outputDeviceId || '').catch(() => {});
   }
 
   setBitrate(bitsPerSecond) {
@@ -614,7 +614,7 @@ export class AudioEngine extends EventTarget {
 
   // Goes back to the chosen devices when they are plugged in again.
   async #onDeviceChange() {
-    if (!this.running) {
+    if (!this.running || this.#isHeldBack) {
       return;
     }
     const devices = await this.devices();

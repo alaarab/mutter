@@ -76,7 +76,7 @@ struct UserSheet: View {
                         .themedRows()
                     } else {
                         Section {
-                            Button { commentDraft = user.comment ?? ""; showComment = true } label: {
+                            Button { commentDraft = HTMLText.plainText(user.comment ?? ""); showComment = true } label: {
                                 Label("Set your comment", systemImage: "text.quote")
                             }
                             if !user.isRegistered && (perms.contains(.selfRegister) || perms.contains(.register)) {
@@ -174,10 +174,10 @@ struct UserSheet: View {
         if let idle = stats.idleSeconds, idle > 60 {
             LabeledContent("Idle for", value: Duration.seconds(Double(idle)).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))
         }
-        if let ping = stats.udpPingAvg, ping > 0 {
-            LabeledContent("Ping (UDP)", value: "\(Int(ping)) ms")
-        } else if let ping = stats.tcpPingAvg, ping > 0 {
-            LabeledContent("Ping (TCP)", value: "\(Int(ping)) ms")
+        if let ping = stats.udpPingMilliseconds {
+            LabeledContent("Ping (UDP)", value: "\(ping) ms")
+        } else if let ping = stats.tcpPingMilliseconds {
+            LabeledContent("Ping (TCP)", value: "\(ping) ms")
         }
         if let addr = stats.addressString {
             LabeledContent("Address", value: addr)

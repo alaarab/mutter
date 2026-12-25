@@ -130,6 +130,10 @@ const messages = new MessageList($('messages'), {
   onImage: openViewer,
   onCopy: (message) => copy(messageText(message.html), 'Message copied'),
   onQuote: (message) => {
+    // A private message must not be quoted to the whole channel.
+    if (message.scope?.sessions) {
+      setScope(message.own ? message.scope : { sessions: [message.senderSession], name: message.senderName });
+    }
     const input = $('chatInput');
     input.value = `> ${plainText(message.html).slice(0, QUOTE_MAX_CHARS)}\n${input.value}`;
     input.focus();
@@ -145,9 +149,8 @@ const messages = new MessageList($('messages'), {
 });
 
 function withSender({ senderSession, senderName }, action) {
-  // Sessions are reused, so the name has to match as well.
-  const user = client.users.get(senderSession);
-  if (user?.name === senderName) {
+  const user = client.recipient({ sessions: [senderSession], name: senderName });
+  if (user) {
     action(user);
   } else {
     toast(`${senderName} is no longer connected`);
@@ -194,11 +197,13 @@ function showTab(name) {
   if (name === 'channels' && wide.matches) {
     name = 'chat';
   }
-  if (document.body.dataset.tab === 'voice' && name !== 'voice') {
-    share.unwatchAllCameras();
-  }
+  const previous = document.body.dataset.tab;
   if (name !== 'screen') delete document.body.dataset.viewerChrome;
   document.body.dataset.tab = name;
+  // Only now, because the voice view would ask for the cameras again while it is open.
+  if (previous === 'voice' && name !== 'voice') {
+    share.unwatchAllCameras();
+  }
   $('serverBtn').classList.toggle('on', name === 'server');
   $('copyChatBtn').hidden = name !== 'chat';
   $('screenBtn').classList.toggle('on', name === 'screen');
@@ -207,7 +212,7 @@ function showTab(name) {
     room.render();
   }
   // The "New messages" line is there to be read, so it goes when the chat is left again.
-  if (name !== 'chat') messages.clearUnread();
+  if (name !== 'chat' && !ui.unread) messages.clearUnread();
   if (chatVisible()) {
     clearUnread();
     $('messages').scrollTop = $('messages').scrollHeight;
@@ -759,29 +764,29 @@ $('titleBtn').onclick = () => {
 };
 
 function sendScope() {
-  return ui.scope ?? { channelId: client.myChannel?.channelId ?? 0 };
+  return ui.scope ?? client.withChannelName({ channelId: client.myChannel?.channelId ?? 0 });
 }
 
 function setScope(scope) {
-  ui.scope = scope;
+  ui.scope = scope && client.withChannelName(scope);
   renderScope();
 }
 
 function renderScope() {
+  ui.scope &&= client.withChannelName(ui.scope);
   const scope = sendScope();
   const pill = $('scopePill');
-  let title = client.channels.get(scope.channelId)?.name ?? 'Chat';
+  let title = scope.name ?? 'Chat';
   let kind = '';
   if (scope.sessions) {
-    title = scope.name;
     kind = 'dm';
   } else if (scope.treeId !== undefined) {
-    title = `${client.channels.get(scope.treeId)?.name ?? 'Chat'} +`;
+    title += ' +';
     kind = 'tree';
   }
   $('scopeName').textContent = title;
   pill.className = `scope ${kind}`;
-  pill.hidden = !kind && scope.channelId === client.myChannel?.channelId;
+  pill.hidden = !kind && scope.channelId === client.myChannel?.channelId && scope.name === client.myChannel?.name;
   $('chatInput').placeholder = client.unreachable(scope) ?? (kind === 'dm' ? `Message ${title}` : `Message #${title}`);
 }
 
@@ -842,6 +847,10 @@ function sendComposer() {
 }
 
 async function sendImage(file) {
+  if (client.serverInfo.allowHtml === false) {
+    toast('This server does not allow images.', 'warn');
+    return;
+  }
   // Preparing the image takes a moment, and it belongs to whoever was chosen when it began.
   const scope = sendScope();
   try {
@@ -862,6 +871,8 @@ composer.addEventListener('keydown', (event) => {
   }
 });
 composer.addEventListener('paste', (event) => {
+  // Cells copied from a spreadsheet come with a picture of themselves.
+  if (event.clipboardData.types.includes('text/plain')) return;
   const file = [...event.clipboardData.items].find((item) => item.type.startsWith('image/'))?.getAsFile();
   if (file) {
     event.preventDefault();
@@ -1206,7 +1217,8 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
-  const blockedByTyping = isTypingIn(event) && isPlainKey(event.code);
+  const isStillTalking = event.repeat && audio.pttPressed;
+  const blockedByTyping = isTypingIn(event) && isPlainKey(event.code) && !isStillTalking;
   if (event.code === settings.pttKey && ui.inSession && !blockedByTyping) {
     event.preventDefault();
     if (!event.repeat) {
@@ -1233,8 +1245,10 @@ window.addEventListener('mousedown', (event) => {
   }
 });
 window.addEventListener('mouseup', (event) => {
-  if (`Mouse${event.button}` === settings.pttKey && audio.pttPressed) {
-    audio.setPTT(false);
+  if (`Mouse${event.button}` === settings.pttKey) {
+    // Otherwise a browser goes back a page, and the call ends.
+    event.preventDefault();
+    if (audio.pttPressed) audio.setPTT(false);
   }
 });
 window.addEventListener('contextmenu', (event) => {
@@ -1426,6 +1440,7 @@ $('micSelect').onchange = async () => {
 };
 $('outSelect').onchange = async () => {
   await audio.setOutputDevice($('outSelect').value);
+  document.querySelectorAll('video.remote').forEach((video) => audio.applySink(video));
   saveSettings();
 };
 for (const [id, key] of [

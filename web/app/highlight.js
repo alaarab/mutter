@@ -597,7 +597,7 @@ function detect(code) {
   let start = 0;
   while (start <= code.length && lines.length < DETECT_LINES) {
     const end = lineEnd(code, start);
-    lines.push(code.slice(start, end).replace(/[ \t\r]+$/, ''));
+    lines.push(code.slice(start, end).trimEnd());
     start = end + 1;
   }
   const trimmed = lines.map((line) => line.replace(/^[ \t]+/, '')).filter((line) => line);

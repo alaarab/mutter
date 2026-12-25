@@ -44,7 +44,7 @@ public final class MumbleClient {
     public var onPluginData: (@MainActor (PluginDataTransmissionMessage) -> Void)?
     public var prepareMessageForDisplay: ((String) -> Void)?
 
-    private let queue = DispatchQueue(label: "mutter.mumble.client", qos: .userInteractive)
+    let queue = DispatchQueue(label: "mutter.mumble.client", qos: .userInteractive)
     private let messagePreparationQueue = DispatchQueue(label: "mutter.mumble.messages", qos: .userInitiated)
     private static let handshakeTimeout: TimeInterval = 30
     private var control: ControlConnection?
@@ -62,7 +62,7 @@ public final class MumbleClient {
     private var undeliveredTexts: [(id: UUID, pingStamp: UInt64)] = []
     private var lastPingStamp: UInt64 = 0
     private var intentionalDisconnect = false
-    private var reconnectAttempt = 0
+    private(set) var reconnectAttempt = 0
     private var reconnectWorkItem: DispatchWorkItem?
     private var isRestoringRoster = false
     private var usernameOverride: String?
@@ -82,23 +82,35 @@ public final class MumbleClient {
     private var tcpPacketsSent: UInt32 = 0
     private var frameNumber: UInt64 = 0
     private var talkers: [UInt32: Date] = [:]
-    private var users: [UInt32: User] = [:]
+    var users: [UInt32: User] = [:]
     /// How loud people are for you alone, by name, for when they or you reconnect.
     private var listening: [String: (isMuted: Bool, volume: Float)] = [:]
-    /// Who hears a whisper, by name too: a restarted server gives their numbers to other people.
-    private var targetedPeople: [VoiceTargetID: Set<String>] = [:]
-    private var registeredSessions: [VoiceTargetID: [UInt32]] = [:]
-    /// Where you were when the connection dropped.
-    private var lostChannel: Channel?
-    private var connectionNumber = 0
+    /// Who hears a whisper, by name too: the server gives their numbers to other people and channels.
+    private enum Listeners {
+        case people(Set<String>)
+        case channel(VoiceTargetEntry, name: String)
+    }
+    private var voiceTargets: [VoiceTargetID: Listeners] = [:]
+    private(set) var registeredTargets: [VoiceTargetID: VoiceTargetEntry] = [:]
+    /// Where you were when the connection dropped, until the server confirms the return.
+    private(set) var lostChannel: Channel?
+    private(set) var connectionNumber = 0
     private var serverNumber = 0
     private var nextUserArrivalNumber = 0
     private var channels: [UInt32: Channel] = [:]
 
+    private let network = NWPathMonitor()
+
     @MainActor
     public init() {
         session = ServerSession()
+        network.pathUpdateHandler = { [weak self] path in
+            if path.status == .satisfied { self?.networkReturned() }
+        }
+        network.start(queue: queue)
     }
+
+    deinit { network.cancel() }
 
     public func connect(to endpoint: ServerEndpoint, options: ConnectionOptions) {
         queue.async {
@@ -111,7 +123,7 @@ public final class MumbleClient {
             self.reconnectAttempt = 0
             self.isRestoringRoster = false
             self.listening = [:]
-            self.targetedPeople = [:]
+            self.voiceTargets = [:]
             self.lostChannel = nil
             self.usernameOverride = nil
             self.usernameInUseRetries = 0
@@ -234,11 +246,11 @@ public final class MumbleClient {
         while !undeliveredTexts.isEmpty {
             failOldestUndeliveredText("connection lost before the server confirmed it", canRetry: true)
         }
-        if let me = mySession.flatMap({ users[$0] }) { lostChannel = channels[me.channelID] }
+        if lostChannel == nil, let me = mySession.flatMap({ users[$0] }) { lostChannel = channels[me.channelID] }
         mySession = nil
         talkers = [:]
         users = [:]
-        registeredSessions = [:]
+        registeredTargets = [:]
         channels = [:]
         frameNumber = 0
         tcpPingSamples = []
@@ -270,7 +282,7 @@ public final class MumbleClient {
     }
 
     private func scheduleReconnect(_ retry: Bool, error: ConnectionError) {
-        if retry && reconnectAttempt < 6 {
+        if retry {
             reconnectAttempt += 1
             let attempt = reconnectAttempt
             let delay = min(30.0, pow(2.0, Double(attempt)))
@@ -280,14 +292,9 @@ public final class MumbleClient {
                 session.lastError = error
                 session.isTransmitting = false
                 session.markEveryoneQuiet()
-                session.appendNotice(.disconnected(reason: error.errorDescription))
+                if attempt == 1 { session.appendNotice(.disconnected(reason: error.errorDescription)) }
             }
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, !self.intentionalDisconnect, self.control == nil else { return }
-                self.reconnectWorkItem = nil
-                self.ui { $0.state = .connecting }
-                self.openControl()
-            }
+            let work = DispatchWorkItem { [weak self] in self?.reconnect() }
             reconnectWorkItem = work
             queue.asyncAfter(deadline: .now() + delay, execute: work)
         } else {
@@ -301,7 +308,27 @@ public final class MumbleClient {
         }
     }
 
-    private func handleControl(_ event: ControlConnection.Event) {
+    private func reconnect() {
+        reconnectWorkItem?.cancel()
+        reconnectWorkItem = nil
+        guard !intentionalDisconnect, control == nil else { return }
+        ui { $0.state = .connecting }
+        openControl()
+    }
+
+    /// Someone is waiting for a lost connection.
+    public func reconnectNow() {
+        queue.async { self.networkReturned() }
+    }
+
+    /// The phone is on a network again: try now, and soon after that, whatever the delay was.
+    func networkReturned() {
+        guard reconnectAttempt > 0 else { return }
+        reconnectAttempt = 1
+        if reconnectWorkItem != nil { reconnect() }
+    }
+
+    func handleControl(_ event: ControlConnection.Event) {
         switch event {
         case .ready:
             startHandshakeTimeout()
@@ -387,6 +414,7 @@ public final class MumbleClient {
         case .channelRemove(let removal):
             channels[removal.channelId] = nil
             let removed = removal.channelId
+            registerVoiceTargets()
             guard !isRestoringRoster else { return }
             ui { $0.channels[removed] = nil }
 
@@ -420,6 +448,8 @@ public final class MumbleClient {
             handlePermissionQuery(query)
 
         case .permissionDenied(let denial):
+            // If this refuses the way back to your channel, you stay where the server put you.
+            lostChannel = nil
             let text = denial.userMessage
             ui { $0.appendNotice(.permissionDenied(text)) }
             if denial.type == .textTooLong || (denial.type == .permission && denial.permission == Permissions.textMessage.rawValue) {
@@ -465,7 +495,7 @@ public final class MumbleClient {
         let name = users[removal.session]?.name ?? "Someone"
         let actorName = removal.actor.flatMap { users[$0]?.name }
         users[removal.session] = nil
-        registerTargetedPeople()
+        registerVoiceTargets()
         talkers[removal.session] = nil
         let wasKicked = removal.actor != nil && actorName != nil
         if !isRestoringRoster {
@@ -510,6 +540,7 @@ public final class MumbleClient {
             session.serverInfo.permissions = permissions
             session.serverCertificate = certificate
             session.state = .connected
+            session.lastError = nil
             session.appendNotice(.connected)
             if let welcome = sync.welcomeText, !welcome.isEmpty {
                 session.appendMessage(ChatMessage(senderSession: nil, senderName: "Server", html: welcome, scope: .system))
@@ -517,7 +548,7 @@ public final class MumbleClient {
         }
         if let certificate, let endpoint { didAcceptCertificate?(endpoint, certificate) }
         if let session = sync.session { restoreRememberedSelfState(session: session) }
-        registerTargetedPeople()
+        registerVoiceTargets()
         returnToLostChannel()
         startTimers()
         requestMissingBlobs()
@@ -576,6 +607,7 @@ public final class MumbleClient {
         if let restricted = state.isEnterRestricted { channel.isEnterRestricted = restricted }
         if let canEnter = state.canEnter { channel.canEnter = canEnter }
         channels[channelID] = channel
+        if state.name != nil { registerVoiceTargets() }
         let snapshot = channel
         guard !isRestoringRoster else { return }
         ui { session in
@@ -600,7 +632,8 @@ public final class MumbleClient {
         }
         let previousChannel = user.channelID
         if let name = state.name { user.name = name }
-        if let userID = state.userId { user.userID = userID }
+        // Someone whose registration is taken away gets -1.
+        if let userID = state.userId { user.userID = userID == .max ? nil : userID }
         if let channelID = state.channelId { user.channelID = channelID }
         if let muted = state.mute { user.isMuted = muted }
         if let deafened = state.deaf { user.isDeafened = deafened }
@@ -623,7 +656,8 @@ public final class MumbleClient {
         for channelID in state.listeningChannelAdd { user.listeningChannels.insert(channelID) }
         for channelID in state.listeningChannelRemove { user.listeningChannels.remove(channelID) }
         users[sessionID] = user
-        if isNew || state.name != nil { registerTargetedPeople() }
+        if isNew || state.name != nil { registerVoiceTargets() }
+        if isSynced, sessionID == mySession, state.channelId != nil { lostChannel = nil }
 
         let synced = isSynced
         let me = mySession
@@ -712,6 +746,7 @@ public final class MumbleClient {
         connection.onDatagram = { [weak self] data in self?.handleDatagram(data) }
         connection.onFailure = { [weak self] _ in
             self?.udpAvailable = false
+            self?.lastUDPReply = nil
         }
         voice = connection
         connection.start()
@@ -820,6 +855,7 @@ public final class MumbleClient {
 
     private func startTimers() {
         lastControlReceiveAt = Date()
+        lastUDPReply = Date()
         pingTimer?.cancel()
         let pingSource = DispatchSource.makeTimerSource(queue: queue)
         pingSource.schedule(deadline: .now() + 1, repeating: 5.0)
@@ -861,15 +897,16 @@ public final class MumbleClient {
             return
         }
 
-        if udpAvailable, let last = lastUDPReply, Date().timeIntervalSince(last) > 10 {
-            udpAvailable = false
-            ui { session in
-                session.stats.isUsingUDP = false
-                session.appendNotice(.info("UDP is blocked on this network. Voice is tunnelled over TCP."))
+        if Date().timeIntervalSince(lastUDPReply ?? .distantPast) > 10 {
+            if udpAvailable {
+                udpAvailable = false
+                ui { session in
+                    session.stats.isUsingUDP = false
+                    session.appendNotice(.info("UDP is blocked on this network. Voice is tunnelled over TCP."))
+                }
             }
+            askForTunnel()
         }
-
-        if !udpAvailable { askForTunnel() }
 
         if crypt.isValid, udpAvailable,
            Date().timeIntervalSince(crypt.lastGood) > 5, Date().timeIntervalSince(crypt.lastRequest) > 5 {
@@ -881,7 +918,8 @@ public final class MumbleClient {
 
     /// The server keeps sending a client its voice over UDP until that client
     /// tunnels a packet itself. Someone who only listens would hear nothing, so
-    /// tunnel a ping, which the server does not pass on to anyone.
+    /// tunnel a ping, which the server does not pass on to anyone. It then stays
+    /// on TCP until that client speaks, so this waits until UDP is surely gone.
     private func askForTunnel() {
         guard isSynced, !hasAskedForTunnel else { return }
         hasAskedForTunnel = true
@@ -978,9 +1016,11 @@ public final class MumbleClient {
     /// After a dropout the server puts anyone it has not registered in its default channel, where they
     /// would go on talking to other people. It reuses the numbers of channels that are gone.
     private func returnToLostChannel() {
-        defer { lostChannel = nil }
         guard let lostChannel, let mySession, users[mySession]?.channelID != lostChannel.id,
-              channels[lostChannel.id]?.name == lostChannel.name else { return }
+              channels[lostChannel.id]?.name == lostChannel.name else {
+            lostChannel = nil
+            return
+        }
         sendUserState(session: mySession) { $0.channelId = lostChannel.id }
     }
 
@@ -1054,33 +1094,42 @@ public final class MumbleClient {
               let index = session.removeMessage(id: message.id) else { return }
         queue.async {
             guard message.serverNumber == self.serverNumber else { return }
-            let outcome = self.postText(html: message.html, to: message.scope, recipientArrivalNumber: message.recipientArrivalNumber)
+            let outcome = self.postText(html: message.html, to: message.scope, recipientArrivalNumber: message.recipientArrivalNumber, channelName: message.channelName)
             guard outcome != .posted else { return }
             self.ui { session in
                 session.messages.insert(message, at: min(index, session.messages.count))
-                if outcome == .destinationChanged {
+                guard outcome == .destinationChanged else { return }
+                if case .user = message.scope {
                     session.appendNotice(.info("That person left — choose them again to send this."))
+                } else {
+                    session.appendNotice(.info("That channel is gone — message not sent."))
                 }
             }
         }
     }
 
-    private enum TextPostOutcome {
+    enum TextPostOutcome {
         case posted
         case notConnected
         case destinationChanged
     }
 
-    private func postText(html: String, to scope: MessageScope, recipientArrivalNumber: Int? = nil, connectionNumber expectedConnectionNumber: Int? = nil) -> TextPostOutcome {
+    func postText(html: String, to scope: MessageScope, recipientArrivalNumber: Int? = nil, channelName expectedChannelName: String? = nil, connectionNumber expectedConnectionNumber: Int? = nil) -> TextPostOutcome {
         let text: TextMessageMessage
+        var channel: Channel?
         switch scope {
-        case .channel(let id): text = TextMessageMessage(message: html, channelIds: [id])
-        case .tree(let id): text = TextMessageMessage(message: html, treeIds: [id])
+        case .channel(let id):
+            text = TextMessageMessage(message: html, channelIds: [id])
+            channel = channels[id]
+        case .tree(let id):
+            text = TextMessageMessage(message: html, treeIds: [id])
+            channel = channels[id]
         case .user(let id): text = TextMessageMessage(message: html, sessions: [id])
         case .system: return .posted
         }
         guard isSynced, control != nil else { return .notConnected }
         if let expectedConnectionNumber, expectedConnectionNumber != connectionNumber { return .destinationChanged }
+        if expectedChannelName != nil, channel?.goes(by: expectedChannelName) != true { return .destinationChanged }
         var deliveredRecipientArrivalNumber: Int?
         if case .user(let recipientSession) = scope {
             guard let recipientArrivalNumber, let recipient = users[recipientSession],
@@ -1091,6 +1140,7 @@ public final class MumbleClient {
         var message = ChatMessage(senderSession: mySession, senderName: myName, html: html, scope: scope, isOwn: true)
         message.delivery = .sending
         message.recipientArrivalNumber = deliveredRecipientArrivalNumber
+        message.channelName = channel?.name
         message.senderArrivalNumber = mySession.flatMap { users[$0]?.arrivalNumber }
         message.serverNumber = serverNumber
         let id = message.id
@@ -1160,19 +1210,19 @@ public final class MumbleClient {
         }
     }
 
-    public func setVoiceTarget(_ id: VoiceTargetID, entries: [VoiceTargetEntry]) {
+    /// Reaches this channel and nobody once it is gone.
+    public func setVoiceTarget(_ id: VoiceTargetID, channel: UInt32, named name: String, links: Bool, children: Bool) {
         queue.async {
-            self.targetedPeople[id] = nil
-            self.registeredSessions[id] = nil
-            self.send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: entries))
+            self.voiceTargets[id] = .channel(VoiceTargetEntry(channelId: channel, links: links, children: children), name: name)
+            self.registerVoiceTargets()
         }
     }
 
     /// Follows these people as they leave and come back, until the target is set again.
     public func setVoiceTarget(_ id: VoiceTargetID, people: Set<String>) {
         queue.async {
-            self.targetedPeople[id] = people
-            self.registerTargetedPeople()
+            self.voiceTargets[id] = .people(people)
+            self.registerVoiceTargets()
         }
     }
 
@@ -1180,13 +1230,19 @@ public final class MumbleClient {
         users.values.filter { $0.session != mySession && people.contains($0.name) }.map(\.session).sorted()
     }
 
-    private func registerTargetedPeople() {
+    private func registerVoiceTargets() {
         guard isSynced else { return }
-        for (id, people) in targetedPeople {
-            let present = sessions(of: people)
-            guard registeredSessions[id] != present else { continue }
-            registeredSessions[id] = present
-            send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: [VoiceTargetEntry(sessions: present)]))
+        for (id, listeners) in voiceTargets {
+            let entry: VoiceTargetEntry
+            switch listeners {
+            case .people(let people): entry = VoiceTargetEntry(sessions: sessions(of: people))
+            case .channel(let channel, let name):
+                let isStillThere = channel.channelId.flatMap { channels[$0] }?.goes(by: name)
+                entry = isStillThere == true ? channel : VoiceTargetEntry()
+            }
+            guard registeredTargets[id] != entry else { continue }
+            registeredTargets[id] = entry
+            send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: [entry]))
         }
     }
 

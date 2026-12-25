@@ -112,6 +112,11 @@ final class ScreenShareModel: NSObject {
     }
 
     private func handleAnnounce(_ message: SignalMessage, from sender: UInt32) {
+        // A sharer who reconnects announces the same share from a new session.
+        if let known = shares[message.id], client.session.users[known.sender] == nil {
+            shares[message.id] = nil
+            endWatch(message.id, sendLeave: false)
+        }
         guard shares[message.id] == nil || shares[message.id]?.sender == sender else { return }
         guard shares.count < 256 || shares[message.id] != nil else { return }
         let share = ActiveShare(

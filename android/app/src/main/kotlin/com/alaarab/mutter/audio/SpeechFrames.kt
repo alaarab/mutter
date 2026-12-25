@@ -12,15 +12,23 @@ data class SpeechFrame(val target: Int, val end: Boolean = false, val silent: Bo
  */
 class SpeechFrames {
     private var current: Int? = null
+    private var whisperTail = 0
 
-    /** [target] is the voice target, or null to stop talking; [allowed] is false while muted. */
-    fun next(target: Int?, allowed: Boolean): List<SpeechFrame> = buildList {
+    /** [wanted] is the voice target, or null to stop talking; [allowed] is false while muted. */
+    fun next(wanted: Int?, allowed: Boolean): List<SpeechFrame> = buildList {
         val previous = current
+        // The microphone delivers late: what comes just after a whisper was still whispered.
+        val target = if (wanted == 0 && whisperTail > 0) 1 else wanted
+        whisperTail = if (wanted == 1) WHISPER_TAIL_FRAMES else maxOf(0, whisperTail - 1)
         // Only someone who simply stopped talking ends on the live microphone: what is said while
         // muted, or already meant for someone else, must not reach the previous target.
         if (previous != null && previous != target)
             add(SpeechFrame(previous, end = true, silent = target != null || !allowed))
         if (target != null) add(SpeechFrame(target))
         current = target
+    }
+
+    private companion object {
+        const val WHISPER_TAIL_FRAMES = 5
     }
 }

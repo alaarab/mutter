@@ -36,6 +36,7 @@ class VoiceAudio(
             if (value) reclaimFocus()
         }
 
+    /** Only the button that sets this may clear it, or the rest goes to the whole channel. */
     @Volatile
     var whisperHeld = false
         set(value) {
@@ -46,6 +47,10 @@ class VoiceAudio(
     @Volatile var focusAvailable = true
     @Volatile private var started = false
     private var job: Job? = null
+    private var usesBluetoothSco = false
+    val hasMicrophone
+        get() = job != null
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val streams = ConcurrentHashMap<Int, Playback>()
     private val manager = context.getSystemService(AudioManager::class.java)
@@ -78,7 +83,6 @@ class VoiceAudio(
             else -> {
                 focusAvailable = false
                 held = false
-                whisperHeld = false
             }
         }
         pausedByAnotherApp.value = started && !focusAvailable
@@ -120,7 +124,7 @@ class VoiceAudio(
                     lastFailure = failure
                 }
                 // The system can take the microphone away in the middle of a call; try again.
-                delay(MICROPHONE_RETRY_MILLIS)
+                delay(AUDIO_RETRY_MILLIS)
             }
         }
     }
@@ -237,7 +241,6 @@ class VoiceAudio(
     fun stop() {
         started = false
         held = false
-        whisperHeld = false
         pausedByAnotherApp.value = false
         job?.cancel()
         job = null
@@ -248,7 +251,7 @@ class VoiceAudio(
         manager.abandonAudioFocusRequest(focus)
         if (Build.VERSION.SDK_INT >= 31) manager.clearCommunicationDevice()
         else {
-            @Suppress("DEPRECATION") manager.stopBluetoothSco()
+            useBluetoothSco(false)
         }
         manager.mode = AudioManager.MODE_NORMAL
     }
@@ -258,8 +261,18 @@ class VoiceAudio(
         start()
     }
 
-    fun route() {
-        runCatching { applyRoute() }.onFailure { client.note("Audio route: ${it.message}") }
+    /** After the output was chosen. Outside a call it would put a headset in call mode. */
+    fun reroute() {
+        if (started) route(restart = true)
+    }
+
+    private fun route(restart: Boolean = false) {
+        runCatching {
+                // The system can end the headset's call link by itself, during a phone call.
+                if (restart && Build.VERSION.SDK_INT < 31) useBluetoothSco(false)
+                applyRoute()
+            }
+            .onFailure { client.note("Audio route: ${it.message}") }
     }
 
     @Suppress("DEPRECATION")
@@ -285,19 +298,22 @@ class VoiceAudio(
             device?.let { manager.setCommunicationDevice(it) }
         } else {
             manager.isSpeakerphoneOn = speaker
-            if (
+            useBluetoothSco(
                 !speaker &&
                     manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
                         it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
                     }
-            ) {
-                manager.startBluetoothSco()
-                manager.isBluetoothScoOn = true
-            } else {
-                manager.stopBluetoothSco()
-                manager.isBluetoothScoOn = false
-            }
+            )
         }
+    }
+
+    /** Android 10 counts the starts, so a second one would keep the headset in call mode. */
+    @Suppress("DEPRECATION")
+    private fun useBluetoothSco(use: Boolean) {
+        if (use == usesBluetoothSco) return
+        usesBluetoothSco = use
+        if (use) manager.startBluetoothSco() else manager.stopBluetoothSco()
+        manager.isBluetoothScoOn = use
     }
 
     fun receive(packet: VoicePacket) {
@@ -349,6 +365,7 @@ class VoiceAudio(
         private fun run() {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
             var track: AudioTrack? = null
+            var hasPlayed = false
             try {
                 decoder.start()
                 track =
@@ -396,6 +413,7 @@ class VoiceAudio(
                     }
                     val result = track.write(out, 0, FRAME_SAMPLES, AudioTrack.WRITE_BLOCKING)
                     if (result < 0) error("AudioTrack write failed ($result)")
+                    hasPlayed = true
                     if (++framesSinceReport >= 100) {
                         framesSinceReport = 0
                         playout
@@ -405,6 +423,13 @@ class VoiceAudio(
                 }
             } catch (error: Exception) {
                 if (running) client.note("Playback: ${error.message}")
+                if (running && !hasPlayed) {
+                    track?.release()
+                    track = null
+                    decoder.release()
+                    // Still listed meanwhile, or every packet would start one that fails again.
+                    Thread.sleep(AUDIO_RETRY_MILLIS)
+                }
             } finally {
                 running = false
                 bestEffort { track?.stop() }
@@ -572,7 +597,7 @@ class VoiceAudio(
         private const val DECODE_WAIT_MICROS = 5000L
         private const val ENCODE_WAIT_MICROS = 10000L
         private const val MICROPHONE_FRAME_SAMPLES = 960
-        private const val MICROPHONE_RETRY_MILLIS = 2000L
+        private const val AUDIO_RETRY_MILLIS = 2000L
 
         private fun attributes() =
             AudioAttributes.Builder()

@@ -118,14 +118,22 @@ jobs:
           xcrun simctl boot "$mutter_simulator"
           xcrun simctl bootstatus "$mutter_simulator"
           xcrun simctl status_bar "$mutter_simulator" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
-          xcodebuild test \
-            -project Mutter.xcodeproj \
-            -scheme Mutter \
-            -destination "id=$mutter_simulator" \
-            -only-testing:MutterUITests/ScreenTourTests \
-            -resultBundlePath ScreenTour.xcresult \
-            -skipPackagePluginValidation \
-            CODE_SIGNING_ALLOWED=NO
+          run_tour() {
+            rm -rf ScreenTour.xcresult
+            xcodebuild test \
+              -project Mutter.xcodeproj \
+              -scheme Mutter \
+              -destination "id=$mutter_simulator" \
+              -only-testing:MutterUITests/ScreenTourTests \
+              -resultBundlePath ScreenTour.xcresult \
+              -skipPackagePluginValidation \
+              CODE_SIGNING_ALLOWED=NO | tee screen-tour.log
+          }
+          # A busy Mac sometimes can't deliver a screenshot, which ends the tour. Only that gets a second try.
+          if ! run_tour; then
+            grep -q "Timed out while requesting screenshot" screen-tour.log || exit 1
+            run_tour
+          fi
       - name: Export screenshots
         if: always()
         run: |

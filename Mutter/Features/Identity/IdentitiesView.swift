@@ -11,6 +11,7 @@ struct IdentitiesView: View {
     @State private var importPassword = ""
     @State private var showImportPassword = false
     @State private var errorText: String?
+    @State private var deleting: ClientIdentity?
 
     var body: some View {
         @Bindable var settings = model.settings
@@ -61,16 +62,13 @@ struct IdentitiesView: View {
                                 }
                             }
                         }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                IdentityStore.shared.delete(identity)
-                                if settings.defaultIdentityID == identity.id { settings.defaultIdentityID = nil }
-                                model.reloadIdentities()
-                            } label: { Label("Delete", systemImage: "trash") }
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button { deleting = identity } label: { Label("Delete", systemImage: "trash") }
+                                .tint(Theme.danger)
                         }
                     }
                 } header: { SectionLabel(text: "Your certificates") } footer: {
-                    Text("Tap one to make it the default for new servers.")
+                    Text("Tap one to use it on every server that has none of its own.")
                 }
                 .themedRows()
             }
@@ -117,6 +115,18 @@ struct IdentitiesView: View {
         } message: {
             Text("Enter the password the .p12 file was exported with.")
         }
+        .alert("Delete “\(deleting?.name ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { identity in
+            Button("Delete", role: .destructive) { delete(identity) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Servers know you, and any name you registered, by this certificate. Without a copy of it, this can’t be undone.")
+        }
+    }
+
+    private func delete(_ identity: ClientIdentity) {
+        IdentityStore.shared.delete(identity)
+        if model.settings.defaultIdentityID == identity.id { model.settings.defaultIdentityID = nil }
+        model.reloadIdentities()
     }
 
     private func runImport() {

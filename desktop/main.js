@@ -28,13 +28,17 @@ const HOOK_KEY_NAME_FROM_DOM = {
   MetaLeft: 'Meta',
   MetaRight: 'MetaRight',
 };
+// Keys that the hook reports and has no names for.
+const HOOK_CODE_FROM_DOM = { Pause: 0x0e45, IntlBackslash: 0x0e46, ContextMenu: 0x0e5d };
+const HOOK_NUM_LOCK_OFF = 0xee00;
 // The same keys as TYPING_PATTERN in web/app/app.js.
 const TYPING_KEY = /^(Key|Digit|Numpad|Space|Backquote|Minus|Equal|Bracket|Semicolon|Quote|Comma|Period|Slash|Backslash|Enter|Backspace)/;
 
 let mainWindow = null;
 
 function usePortableDataFolder() {
-  const besideExecutable = process.env.PORTABLE_EXECUTABLE_DIR ?? (app.isPackaged ? path.dirname(process.execPath) : null);
+  // An AppImage runs from a temporary folder, and says where the file itself is.
+  const besideExecutable = process.env.PORTABLE_EXECUTABLE_DIR ?? (app.isPackaged ? path.dirname(process.env.APPIMAGE ?? process.execPath) : null);
   if (!besideExecutable) {
     return;
   }
@@ -190,12 +194,15 @@ async function runSmokeCheck(window, url) {
   app.quit();
 }
 
-function hookKeyFor(code, UiohookKey) {
+function hookKeysFor(code, UiohookKey) {
   if (!code || code.startsWith('Mouse')) {
-    return null;
+    return [];
   }
   const name = HOOK_KEY_NAME_FROM_DOM[code] ?? code.replace(/^Key|^Digit/, '');
-  return UiohookKey[name] ?? null;
+  const key = HOOK_CODE_FROM_DOM[code] ?? UiohookKey[name];
+  if (key === undefined) return [];
+  // The same key of the number pad has another code while Num Lock is off.
+  return /^Numpad(\d|Decimal)$/.test(code) ? [key, HOOK_NUM_LOCK_OFF | key] : [key];
 }
 
 function hookMouseButtonFor(code) {
@@ -218,7 +225,7 @@ async function installGlobalPushToTalk(window) {
     return;
   }
   const { uIOhook, UiohookKey } = hook;
-  const bound = { key: null, mouseButton: null, pressed: false };
+  const bound = { keys: [], mouseButton: null, pressed: false };
   const readBinding = async () => {
     const [code, mode] = await window.webContents
       .executeJavaScript('window.mutter ? [mutter.settings.pttKey, mutter.settings.transmitMode] : []')
@@ -226,7 +233,7 @@ async function installGlobalPushToTalk(window) {
     // With voice activity the default key is still Space, and it must not open
     // the mic for every space typed in another program.
     const isTyping = mode !== 'ptt' && TYPING_KEY.test(code);
-    bound.key = isTyping ? null : hookKeyFor(code, UiohookKey);
+    bound.keys = isTyping ? [] : hookKeysFor(code, UiohookKey);
     bound.mouseButton = hookMouseButtonFor(code);
   };
   const press = (pressed) => {
@@ -237,12 +244,12 @@ async function installGlobalPushToTalk(window) {
     window.webContents.executeJavaScript(`window.mutter?.audio.setPTT(${pressed})`).catch(() => {});
   };
   uIOhook.on('keydown', (event) => {
-    if (bound.key !== null && event.keycode === bound.key) {
+    if (bound.keys.includes(event.keycode)) {
       press(true);
     }
   });
   uIOhook.on('keyup', (event) => {
-    if (bound.key !== null && event.keycode === bound.key) {
+    if (bound.keys.includes(event.keycode)) {
       press(false);
     }
   });

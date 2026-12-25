@@ -14,7 +14,18 @@ data class Server(
     val identity: String = "default",
     val favorite: Boolean = false,
     val lastUsed: Long = 0,
-)
+) {
+    /** Whether connecting would only repeat the call to [other]. */
+    fun joinsLike(other: Server?) =
+        other != null &&
+            this ==
+                other.copy(
+                    name = name,
+                    fingerprint = fingerprint,
+                    favorite = favorite,
+                    lastUsed = lastUsed,
+                )
+}
 
 data class Settings(
     val theme: String = "carbon",
@@ -46,7 +57,14 @@ data class Channel(
     val temporary: Boolean = false,
     val permissions: Long? = null,
     val maxUsers: Int = 0,
-)
+    val formerNames: Set<String> = emptySet(),
+) {
+    /**
+     * Whether this is the channel that had [name] when someone chose it. The server gives the
+     * number of a removed channel to a new one, so the number alone does not tell.
+     */
+    fun goesBy(name: String?) = name == this.name || name in formerNames
+}
 
 data class User(
     val session: Int,
@@ -67,10 +85,11 @@ data class User(
     val listening: Set<Int> = emptySet(),
 )
 
-/** Who hears a whisper: people by name, or a channel. */
+/** Who hears a whisper: people by name, or a channel by number and name. Numbers are reused. */
 data class WhisperTarget(
     val people: Set<String> = emptySet(),
     val channel: Int? = null,
+    val channelName: String = "",
     val children: Boolean = false,
 )
 
@@ -113,6 +132,7 @@ data class SessionState(
     val ping: Long = 0,
     val error: String? = null,
     val certificate: CertificatePrompt? = null,
+    val allowHtml: Boolean = true,
     val maxImage: Int = 131072,
     val maxText: Int = 5000,
     val maxBandwidth: Int = 0,
@@ -124,6 +144,10 @@ data class SessionState(
 ) {
     val connected
         get() = status == "connected"
+
+    /** Also while a lost connection is about to be tried again. */
+    val inCall
+        get() = connected || status == "reconnecting"
 
     val self
         get() = users[me]

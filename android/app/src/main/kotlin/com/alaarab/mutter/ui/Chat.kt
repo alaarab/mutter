@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +57,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// Android ends an app that saves more than about a megabyte, and the usual saver keeps the undo
+// history too.
+private val draftSaver =
+    Saver<TextFieldState, String>(
+        save = { it.text.take(50_000).toString() },
+        restore = { TextFieldState(it) },
+    )
+
 @Composable
 fun ChatScreen(
     app: MutterApplication,
@@ -68,7 +77,7 @@ fun ChatScreen(
     val p = LocalPalette.current
     val landscape = windowSizeDp().height < 500.dp
     val compact = WindowInsets.isImeVisible && landscape
-    val draft = rememberSaveable(saver = TextFieldState.Saver) { TextFieldState() }
+    val draft = rememberSaveable(saver = draftSaver) { TextFieldState() }
     var error by remember { mutableStateOf<String?>(null) }
     var processing by remember { mutableStateOf(false) }
     val recipientLeft = state.hasLeft(direct)
@@ -88,10 +97,15 @@ fun ChatScreen(
     val messages = state.messages
     var destinations by remember { mutableStateOf(false) }
     val list = rememberLazyListState(messages.lastIndex.coerceAtLeast(0))
+    // Where the photo is meant to go. The picker can stay open while you are moved.
+    var photoCall by rememberSaveable { mutableLongStateOf(0) }
+    var photoChannel by rememberSaveable { mutableStateOf<Int?>(null) }
+    var photoChannelName by rememberSaveable { mutableStateOf<String?>(null) }
     val photo =
         rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null)
                 app.scope.launch {
+                    val (call, channel, name) = Triple(photoCall, photoChannel, photoChannelName)
                     processing = true
                     error = null
                     try {
@@ -99,9 +113,20 @@ fun ChatScreen(
                             withContext(Dispatchers.IO) {
                                 imageMessage(app, uri, photoLimit(state.maxImage))
                             }
-                        if (app.client.state.value.hasLeft(direct)) error = "Recipient left"
-                        else if (!app.client.sendText(html, direct = direct))
-                            error = "Connect to send a photo."
+                        val now = app.client.state.value
+                        error =
+                            when {
+                                app.client.generation != call ->
+                                    "You left that server before the photo was ready."
+                                now.hasLeft(direct) -> "Recipient left"
+                                now.connected &&
+                                    direct == null &&
+                                    (now.channel?.id != channel ||
+                                        now.channel?.goesBy(name) != true) ->
+                                    "You left that channel before the photo was ready."
+                                app.client.sendText(html, direct = direct) -> null
+                                else -> "Connect to send a photo."
+                            }
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not attach the image"
                     }
@@ -184,7 +209,7 @@ fun ChatScreen(
                             else
                                 Box(
                                     Modifier.clickable(onClickLabel = "View ${message.name}") {
-                                        message.sender?.let(onUser)
+                                        state.someone(message.name)?.session?.let(onUser)
                                     }
                                 ) {
                                     Avatar(message.name, size = 30)
@@ -268,7 +293,14 @@ fun ChatScreen(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(
-                onClick = { photo.launch("image/*") },
+                onClick = {
+                    if (state.allowHtml) {
+                        photoCall = app.client.generation
+                        photoChannel = state.channel?.id
+                        photoChannelName = state.channel?.name
+                        photo.launch("image/*")
+                    } else error = "This server does not allow images."
+                },
                 enabled = !processing && state.connected && !recipientLeft,
                 modifier = Modifier.size(40.dp),
             ) {

@@ -40,9 +40,7 @@ final class HTMLSanitizerTests: XCTestCase {
             "<a" + String(repeating: " ", count: 65_000) + ">",
         ]
         for input in inputs {
-            let started = Date()
-            _ = HTMLSanitizer.sanitize(input)
-            XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, String(input.prefix(8)))
+            assertFast(within: 1, String(input.prefix(8))) { _ = HTMLSanitizer.sanitize(input) }
         }
     }
 

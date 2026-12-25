@@ -53,6 +53,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf("servers") }
     var previousStatus by rememberSaveable { mutableStateOf("disconnected") }
+    var shownCall by rememberSaveable { mutableLongStateOf(0) }
     val savedPages = rememberSaveableStateHolder()
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -155,12 +156,13 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
         }
     }
     LaunchedEffect(session.status) {
-        if (
-            session.connected &&
-                previousStatus !in listOf("connected", "reconnecting") &&
-                page == "servers"
-        )
-            page = "channels"
+        // A reconnect is the same call, and leaves you on the page you chose.
+        if (session.connected && shownCall != app.client.generation) {
+            shownCall = app.client.generation
+            if (page == "servers") page = "channels"
+        }
+        // A restarted app counts its calls from the beginning again.
+        if (session.status == "disconnected") shownCall = 0
         if (session.status == "disconnected" && previousStatus != "disconnected") {
             page = "servers"
             if (sheet in listOf("user", "channel", "whisper")) sheet = null
@@ -252,7 +254,12 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                 HomeScreen(
                                     servers,
                                     session,
-                                    onConnect = ::connect,
+                                    onConnect = {
+                                        if (session.inCall && it.joinsLike(session.server)) {
+                                            app.client.networkReturned()
+                                            page = "channels"
+                                        } else connect(it)
+                                    },
                                     onEdit = {
                                         draft = it
                                         sheet = "server"

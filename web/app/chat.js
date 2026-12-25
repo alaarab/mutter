@@ -226,7 +226,7 @@ export function messageText(html) {
     }
   };
   walk(template.content, false);
-  return text.replace(/[ \t]+\n/g, '\n').trim();
+  return text.replace(/(?<![ \t])[ \t]+\n/g, '\n').trim();
 }
 
 export function escapeHtml(text) {

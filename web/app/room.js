@@ -71,6 +71,7 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     const watch = el('button', { type: 'button', className: 'room-watch', hidden: true });
     clickWithoutBubbling(watch, () => onWatch(freshUser()));
     const tile = el('div', { className: 'room-tile' }, picture, live, name, profile, watch);
+    tile.dataset.name = user.name;
     tile.style.setProperty('--tile', colorFor(user.name));
     tile.style.setProperty('--tile-tint', tintFor(user.name));
     profile.onclick = () => onUser(profile, freshUser());
@@ -154,7 +155,9 @@ export function mountRoom({ container, client, audio, share, settings, canShare,
     const ordered = [];
     for (const user of users) {
       let tile = tiles.get(user.session);
-      if (!tile) {
+      // The server gives a session number to other people, whose initials and colours differ.
+      if (tile?.dataset.name !== user.name) {
+        tile?.remove();
         tile = makeTile(user);
         tiles.set(user.session, tile);
       }

@@ -39,10 +39,12 @@ fun User.updatedBy(f: Fields): User {
 }
 
 /** This channel after a ChannelState message, which carries only what changed. */
-fun Channel.updatedBy(f: Fields): Channel =
-    copy(
+fun Channel.updatedBy(f: Fields): Channel {
+    val newName = SessionLimits.name(f.text(3, name))
+    return copy(
         parent = f.int(2, parent),
-        name = SessionLimits.name(f.text(3, name)),
+        name = newName,
+        formerNames = if (name.isEmpty() || name == newName) formerNames else formerNames + name,
         description =
             if (descriptionIsMissing(f)) ""
             else SessionLimits.profileText(f.text(DESCRIPTION, description)),
@@ -50,6 +52,7 @@ fun Channel.updatedBy(f: Fields): Channel =
         position = f.int(9, position),
         maxUsers = f.int(11, maxUsers),
     )
+}
 
 /**
  * The channel to go back to after a dropout from [lost]. The server puts anyone it has not registered
@@ -57,17 +60,24 @@ fun Channel.updatedBy(f: Fields): Channel =
  * channels that are gone, so the name has to match too.
  */
 fun SessionState.returnTo(lost: Channel?): Int? =
-    lost?.id?.takeIf { it != self?.channel && channels[it]?.name == lost.name }
+    lost?.id?.takeIf { it != self?.channel && isStillThere(it, lost.name) }
+
+private fun SessionState.isStillThere(channel: Int, name: String) =
+    channels[channel]?.goesBy(name) == true
+
+/** Whether [target] has anyone to hear it now. */
+fun SessionState.canHear(target: WhisperTarget): Boolean =
+    target.people.any { someone(it) != null } ||
+        target.channel?.let { isStillThere(it, target.channelName) } == true
 
 /** The VoiceTarget message that points target 1 at [target], or at nobody when they are all gone. */
 fun SessionState.registrationOf(target: WhisperTarget): Proto {
     val people = target.people.mapNotNull { someone(it)?.session }
     val receivers = Proto()
     people.forEach { receivers.number(1, it) }
-    target.channel?.let { receivers.number(2, it).bool(5, target.children) }
-    return Proto().number(1, 1).apply {
-        if (people.isNotEmpty() || target.channel != null) message(2, receivers)
-    }
+    if (target.channel != null && isStillThere(target.channel, target.channelName))
+        receivers.number(2, target.channel).bool(5, target.children)
+    return Proto().number(1, 1).apply { if (canHear(target)) message(2, receivers) }
 }
 
 fun User.with(choice: LocalChoice?): User =

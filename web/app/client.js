@@ -42,6 +42,17 @@ const TEXT_MESSAGE_PERMISSION = 0x200;
 const DELIVERY_RANK = { sending: 0, sent: 1, delivered: 2 };
 const SENT_CHECK_MS = 50;
 
+// A server drops texts and mute changes without a word when they come faster
+// than this. The last of the burst is kept for a mute change. The server gives
+// one back for each whole second, so a text that comes a little early gets none.
+const SERVER_BURST = 5;
+const SERVER_PACE_MS = 1100;
+const SELF_STATE_CHECK_MS = 2000;
+const SELF_STATE_TRIES = 5;
+
+// How a server says that someone is not registered any more.
+const NOT_REGISTERED = 0xffffffff;
+
 const DenyType = {
   text: 0,
   permission: 1,
@@ -114,6 +125,8 @@ export class MumbleClient extends EventTarget {
   #lastPacket = new Map();
   #lastReceivedAt = 0;
   #undelivered = [];
+  #waitingTexts = [];
+  #allowance = { left: SERVER_BURST, since: 0 };
   #lastPingStamp = 0;
   #timers = {};
   #blobs = new Map();
@@ -235,7 +248,7 @@ export class MumbleClient extends EventTarget {
 
   // Session numbers are handed to other people once someone leaves, and everyone
   // gets a new one when the server restarts, so a direct message goes by name.
-  #recipient({ sessions: [session], name }) {
+  recipient({ sessions: [session], name }) {
     const user = this.users.get(session);
     if (user && (name === undefined || user.name === name)) {
       return user;
@@ -243,12 +256,20 @@ export class MumbleClient extends EventTarget {
     return [...this.users.values()].find((other) => other.name === name);
   }
 
+  // The server gives the number of a removed channel to a new one, so a channel
+  // goes by name too, and by the names it had before.
+  withChannelName(scope) {
+    return scope.sessions || this.unreachable(scope) ? scope : { ...scope, name: this.channels.get(scope.treeId ?? scope.channelId).name };
+  }
+
   // Why nobody would get a message sent to this scope, or null.
   unreachable(scope) {
     if (scope.sessions) {
-      return this.#recipient(scope) ? null : `${scope.name ?? 'This person'} is no longer connected`;
+      return this.recipient(scope) ? null : `${scope.name ?? 'This person'} is no longer connected`;
     }
-    return this.channels.has(scope.treeId ?? scope.channelId) ? null : 'This channel no longer exists';
+    const channel = this.channels.get(scope.treeId ?? scope.channelId);
+    const { name = channel?.name } = scope;
+    return channel && (channel.name === name || channel.formerNames?.includes(name)) ? null : 'This channel no longer exists';
   }
 
   #canSend(scope) {
@@ -264,14 +285,45 @@ export class MumbleClient extends EventTarget {
       return false;
     }
     if (scope.sessions) {
-      scope = { ...scope, sessions: [this.#recipient(scope).session] };
+      scope = { ...scope, sessions: [this.recipient(scope).session] };
     }
+    this.#waitingTexts.push(this.#pushMessage({
+      senderSession: this.me,
+      senderName: this.myUser?.name ?? 'Me',
+      html,
+      scope: this.withChannelName(scope),
+      own: true,
+      delivery: 'sending',
+    }));
+    this.#sendWaitingTexts();
+    return true;
+  }
+
+  #sendWaitingTexts() {
+    clearTimeout(this.#timers.texts);
+    while (this.#waitingTexts.length && this.#allowanceLeft() > 1) {
+      this.#sendNow(this.#waitingTexts.shift());
+    }
+    if (this.#waitingTexts.length) {
+      this.#timers.texts = setTimeout(() => this.#sendWaitingTexts(), SERVER_PACE_MS);
+    }
+  }
+
+  #sendNow(message) {
+    const { html, scope } = message;
+    // It may have waited, and the channel or the person can be gone by now.
+    const problem = this.unreachable(scope);
+    if (problem) {
+      this.#markFailed(message, problem);
+      return;
+    }
+    this.#allowance.left--;
     this.#send(
       textMessage({
         html,
         channelIds: scope.channelId !== undefined ? [scope.channelId] : [],
         treeIds: scope.treeId !== undefined ? [scope.treeId] : [],
-        sessions: scope.sessions ?? [],
+        sessions: scope.sessions ? [this.recipient(scope).session] : [],
       })
     );
     // Mumble has no delivery receipts. The server handles a connection's
@@ -279,17 +331,20 @@ export class MumbleClient extends EventTarget {
     // means it has accepted and relayed the text, or refused it first.
     const ackStamp = this.#pingStamp();
     this.#send(pingMessage(ackStamp));
-    const message = this.#pushMessage({
-      senderSession: this.me,
-      senderName: this.myUser?.name ?? 'Me',
-      html,
-      scope,
-      own: true,
-      delivery: 'sending',
-    });
     this.#undelivered.push({ message, ackStamp });
     this.#markSentOnceFlushed(message);
-    return true;
+  }
+
+  #allowanceLeft() {
+    const now = Date.now();
+    const { left, since } = this.#allowance;
+    const regained = Math.floor((now - since) / SERVER_PACE_MS);
+    if (left + regained >= SERVER_BURST) {
+      this.#allowance = { left: SERVER_BURST, since: now };
+    } else if (regained > 0) {
+      this.#allowance = { left: left + regained, since: since + regained * SERVER_PACE_MS };
+    }
+    return this.#allowance.left;
   }
 
   #pingStamp() {
@@ -322,12 +377,15 @@ export class MumbleClient extends EventTarget {
 
   #failOldestUndelivered(reason, { retryable = false } = {}) {
     const pending = this.#undelivered.shift();
-    if (!pending) {
-      return;
+    if (pending) {
+      this.#markFailed(pending.message, reason, retryable);
     }
-    pending.message.failed = reason;
-    pending.message.retryable = retryable;
-    this.#emit('text-failed', pending.message);
+  }
+
+  #markFailed(message, reason, retryable = false) {
+    message.failed = reason;
+    message.retryable = retryable;
+    this.#emit('text-failed', message);
   }
 
   // Sends a failed message again as a new one at the bottom. Only messages
@@ -358,13 +416,23 @@ export class MumbleClient extends EventTarget {
   }
 
   setSelfMute(on) {
-    const change = on ? { selfMute: true } : { selfMute: false, selfDeaf: false };
-    this.#send(userStateMessage({ session: this.me, ...change }));
+    this.#setSelf(on ? { selfMute: true } : { selfMute: false, selfDeaf: false });
   }
 
   setSelfDeaf(on) {
-    const change = on ? { selfDeaf: true, selfMute: true } : { selfDeaf: false };
+    this.#setSelf(on ? { selfDeaf: true, selfMute: true } : { selfDeaf: false });
+  }
+
+  // Someone who unmutes and stays muted on the server talks to nobody, so this
+  // goes on until the server has answered with the change.
+  #setSelf(change, tries = SELF_STATE_TRIES) {
+    this.#allowance.left = Math.max(0, this.#allowanceLeft() - 1);
     this.#send(userStateMessage({ session: this.me, ...change }));
+    clearTimeout(this.#timers.selfState);
+    this.#timers.selfState = setTimeout(() => {
+      const isDone = Object.keys(change).every((key) => !!this.myUser?.[key] === change[key]);
+      if (!isDone && tries > 1) this.#setSelf(change, tries - 1);
+    }, SELF_STATE_CHECK_MS);
   }
 
   createChannel(parent, name, temporary = true) {
@@ -527,6 +595,10 @@ export class MumbleClient extends EventTarget {
     while (this.#undelivered.length) {
       this.#failOldestUndelivered('connection lost before the server confirmed it', { retryable: true });
     }
+    for (const message of this.#waitingTexts.splice(0)) {
+      this.#markFailed(message, 'connection lost before it was sent', true);
+    }
+    this.#allowance.left = SERVER_BURST;
     for (const timer of Object.values(this.#timers)) {
       clearInterval(timer);
       clearTimeout(timer);
@@ -550,7 +622,8 @@ export class MumbleClient extends EventTarget {
     const wasSynced = this.state === 'connected';
     const wasReconnecting = this.#reconnectAttempt > 0;
     if (wasSynced) {
-      this.#lostChannel = this.myChannel;
+      // Dropping again before the return was confirmed must not make the default channel the lost one.
+      this.#lostChannel ??= this.myChannel;
     }
     this.#teardown();
     if (this.#intentional) {
@@ -603,10 +676,11 @@ export class MumbleClient extends EventTarget {
   // they would go on talking to other people. It reuses the numbers of channels that are gone.
   #returnToLostChannel() {
     const lost = this.#lostChannel;
-    this.#lostChannel = null;
     if (lost && lost.channelId !== this.myChannel?.channelId &&
         this.channels.get(lost.channelId)?.name === lost.name) {
       this.joinChannel(lost.channelId);
+    } else {
+      this.#lostChannel = null;
     }
   }
 
@@ -699,6 +773,11 @@ export class MumbleClient extends EventTarget {
       this.#fail(reason);
       return;
     }
+    this.#endCall(reason);
+  }
+
+  // The server does not want us, so there is no use in trying again.
+  #endCall(reason) {
     this.#intentional = true;
     this.#teardown();
     this.#setState('disconnected');
@@ -713,6 +792,9 @@ export class MumbleClient extends EventTarget {
       ...message,
       parent: message.parent ?? previous.parent ?? defaultParent,
     };
+    if (previous.name !== undefined && previous.name !== channel.name) {
+      channel.formerNames = [...(previous.formerNames ?? []), previous.name];
+    }
     this.#resolveBlob(channel, previous, message, { kind: 'description', id: message.channelId, text: 'description', hash: 'descriptionHash' });
     this.channels.set(message.channelId, channel);
     this.#emit('channels');
@@ -722,8 +804,12 @@ export class MumbleClient extends EventTarget {
     const previous = this.users.get(message.session);
     const known = previous ?? this.#listening.get(message.name);
     const user = { ...known, ...message, channelId: message.channelId ?? previous?.channelId ?? 0 };
+    if (user.userId === NOT_REGISTERED) user.userId = undefined;
     this.#resolveBlob(user, previous, message, { kind: 'comment', id: message.session, text: 'comment', hash: 'commentHash' });
     this.users.set(message.session, user);
+    if (message.session === this.me && message.channelId !== undefined) {
+      this.#lostChannel = null;
+    }
     if (this.isConnected) {
       if (!previous) {
         this.#notice(`${user.name} connected`, 'join', { name: user.name });
@@ -736,6 +822,10 @@ export class MumbleClient extends EventTarget {
   }
 
   #onUserRemove(message) {
+    if (this.isConnected && message.session === this.me) {
+      this.#endCall(message.reason || (message.ban ? 'You were banned.' : 'You were kicked.'));
+      return;
+    }
     const gone = this.users.get(message.session);
     this.users.delete(message.session);
     this.#talkers.delete(message.session);
@@ -789,6 +879,8 @@ export class MumbleClient extends EventTarget {
   }
 
   #onPermissionDenied(message) {
+    // If this refuses the way back to your channel, you stay where the server put you.
+    this.#lostChannel = null;
     let text;
     if (message.type === DenyType.text) {
       text = message.reason || 'Not allowed';

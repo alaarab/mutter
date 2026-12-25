@@ -12,8 +12,6 @@ struct ChatView: View {
         nonmutating set { model.chatDraft = newValue }
     }
 
-    private var customScope: MessageScope? { model.chatScope }
-
     private var draftBinding: Binding<String> {
         Binding(get: { model.chatDraft }, set: { model.chatDraft = $0 })
     }
@@ -34,25 +32,21 @@ struct ChatView: View {
     private static let bottomTolerance: CGFloat = 32
     private static let dockTransitionSeconds = 0.25
     private static let messageInsertionSettleSeconds = 0.4
-    private static let photoRecipientLeftMessage = "That person has left or the connection dropped. Choose who to send the photo to."
+    private static let photoDestinationGoneMessage = "Whoever this photo was for has gone, or the connection dropped. Choose who to send it to."
 
     private var session: ServerSession { model.session }
 
     private var scope: MessageScope {
-        if let customScope, isValid(customScope), !directRecipientLeft { return customScope }
-        return .channel(session.me?.channelID ?? Channel.rootID)
+        model.chatScope ?? .channel(session.me?.channelID ?? Channel.rootID)
     }
 
-    private var directRecipientLeft: Bool {
-        !model.isChatDirectRecipientAvailable
+    private var destinationGone: Bool {
+        !model.isChatDestinationAvailable
     }
 
-    private func isValid(_ candidate: MessageScope) -> Bool {
-        switch candidate {
-        case .channel(let id), .tree(let id): return session.channels[id] != nil
-        case .user(let id): return session.users[id] != nil
-        case .system: return false
-        }
+    private var destinationGoneTitle: String {
+        if case .user = scope { return "Recipient left" }
+        return "Channel gone"
     }
 
     var body: some View {
@@ -162,7 +156,7 @@ struct ChatView: View {
             Task { await loadPhoto(item) }
         }
         .sheet(item: $pendingPhoto) { photo in
-            PhotoConfirmSheet(image: photo.image, destination: photo.destinationTitle) {
+            PhotoConfirmSheet(image: photo.image, destination: photo.destination.title) {
                 Task { await sendPhoto(photo) }
             }
         }
@@ -174,37 +168,39 @@ struct ChatView: View {
             sendingImage = false
             photoItem = nil
         }
-        guard !directRecipientLeft else {
-            imageError = Self.photoRecipientLeftMessage
+        guard session.serverInfo.allowHTML else {
+            imageError = "This server does not allow images."
             return
         }
-        let destination = scope
-        let destinationTitle = scopeTitle
-        let recipientArrivalNumber = directRecipientArrivalNumber(for: destination)
-        let connectionNumber = session.connectionNumber
+        guard !destinationGone else {
+            imageError = Self.photoDestinationGoneMessage
+            return
+        }
+        let destination = PhotoDestination(
+            scope: scope,
+            title: scopeTitle,
+            channelName: session.channel(of: scope)?.name,
+            recipientArrivalNumber: directRecipientArrivalNumber(for: scope),
+            connectionNumber: session.connectionNumber
+        )
         guard let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) else {
             imageError = "Couldn't read that photo."
             return
         }
-        guard isStillDeliverable(destination, recipientArrivalNumber: recipientArrivalNumber, connectionNumber: connectionNumber) else {
-            imageError = Self.photoRecipientLeftMessage
+        guard isStillThere(destination) else {
+            imageError = Self.photoDestinationGoneMessage
             return
         }
         imageError = nil
-        pendingPhoto = PendingPhoto(
-            image: image,
-            destination: destination,
-            destinationTitle: destinationTitle,
-            recipientArrivalNumber: recipientArrivalNumber,
-            connectionNumber: connectionNumber
-        )
+        pendingPhoto = PendingPhoto(image: image, destination: destination)
     }
 
     private func sendPhoto(_ photo: PendingPhoto) async {
         sendingImage = true
         defer { sendingImage = false }
-        guard isStillDeliverable(photo.destination, recipientArrivalNumber: photo.recipientArrivalNumber, connectionNumber: photo.connectionNumber) else {
-            imageError = Self.photoRecipientLeftMessage
+        let destination = photo.destination
+        guard isStillThere(destination) else {
+            imageError = Self.photoDestinationGoneMessage
             return
         }
         let limit = Int(session.serverInfo.imageMessageLength ?? UInt32(ImageMessageEncoder.defaultLimit))
@@ -214,12 +210,12 @@ struct ChatView: View {
             imageError = "That photo is too large for this server, even after shrinking it."
             return
         }
-        guard isStillDeliverable(photo.destination, recipientArrivalNumber: photo.recipientArrivalNumber, connectionNumber: photo.connectionNumber) else {
-            imageError = Self.photoRecipientLeftMessage
+        guard isStillThere(destination) else {
+            imageError = Self.photoDestinationGoneMessage
             return
         }
         imageError = nil
-        model.client.sendText(html: html, to: photo.destination, recipientArrivalNumber: photo.recipientArrivalNumber, connectionNumber: photo.connectionNumber)
+        model.client.sendText(html: html, to: destination.scope, recipientArrivalNumber: destination.recipientArrivalNumber, connectionNumber: destination.connectionNumber)
     }
 
     private func directRecipientArrivalNumber(for target: MessageScope) -> Int? {
@@ -227,10 +223,12 @@ struct ChatView: View {
         return model.chatDirectRecipientArrivalNumber
     }
 
-    private func isStillDeliverable(_ target: MessageScope, recipientArrivalNumber: Int?, connectionNumber: Int) -> Bool {
-        guard session.isConnected, connectionNumber == session.connectionNumber else { return false }
-        guard case .user(let recipientSession) = target else { return isValid(target) }
-        return model.isDirectRecipientPresent(session: recipientSession, arrivalNumber: recipientArrivalNumber, connectionNumber: connectionNumber)
+    private func isStillThere(_ destination: PhotoDestination) -> Bool {
+        guard session.isConnected, destination.connectionNumber == session.connectionNumber else { return false }
+        guard case .user(let recipientSession) = destination.scope else {
+            return session.channel(of: destination.scope)?.goes(by: destination.channelName) == true
+        }
+        return model.isDirectRecipientPresent(session: recipientSession, arrivalNumber: destination.recipientArrivalNumber, connectionNumber: destination.connectionNumber)
     }
 
     private func beginFollowingThroughKeyboard(_ proxy: ScrollViewProxy) {
@@ -332,11 +330,11 @@ struct ChatView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.isConnected && !directRecipientLeft
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && session.isConnected && !destinationGone
     }
 
     private var scopeTitle: String {
-        if directRecipientLeft { return "Recipient left" }
+        if destinationGone { return destinationGoneTitle }
         switch scope {
         case .channel(let id): return session.channels[id]?.name ?? "Channel"
         case .tree(let id): return "\(session.channels[id]?.name ?? "Channel") +subs"
@@ -346,7 +344,7 @@ struct ChatView: View {
     }
 
     private var scopeSymbol: String {
-        if directRecipientLeft { return "person.slash" }
+        if destinationGone { return "exclamationmark.triangle.fill" }
         switch scope {
         case .channel: return "number"
         case .tree: return "arrow.triangle.branch"
@@ -356,7 +354,7 @@ struct ChatView: View {
     }
 
     private var scopeColor: Color {
-        if directRecipientLeft { return Theme.danger }
+        if destinationGone { return Theme.danger }
         if case .user = scope { return Theme.whisper }
         return Theme.accent
     }
@@ -421,8 +419,14 @@ struct NewMessagesButton: View {
 struct PendingPhoto: Identifiable {
     let id = UUID()
     let image: UIImage
-    let destination: MessageScope
-    let destinationTitle: String
+    let destination: PhotoDestination
+}
+
+/// Where a photo is meant to go. It can take a while to load, and the numbers can pass to others meanwhile.
+struct PhotoDestination {
+    let scope: MessageScope
+    let title: String
+    let channelName: String?
     let recipientArrivalNumber: Int?
     let connectionNumber: Int
 }

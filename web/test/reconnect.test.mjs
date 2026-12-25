@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { frame, MessageType } from '../src/mumble.js';
+import { decode, frame, FrameParser, MessageType } from '../src/mumble.js';
 import { Writer } from '../src/protobuf.js';
 import { MumbleClient } from '../app/client.js';
 
@@ -8,9 +8,17 @@ const settle = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
+const me = 1;
+const channelState = (id, name) => frame(MessageType.channelState, new Writer().uint(1, id).string(3, name).finish());
+const channelRemove = (id) => frame(MessageType.channelRemove, new Writer().uint(1, id).finish());
+const selfMute = (on) => frame(MessageType.userState, new Writer().uint(1, me).bool(9, on).finish());
+const userState = (channelId) => frame(MessageType.userState, new Writer().uint(1, me).string(3, 'Me').uint(5, channelId).finish());
+
 function connectedClient(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const sockets = [];
+  const joins = [];
+  const sent = [];
   let serverIsUp = true;
   globalThis.location = { host: 'bridge' };
   t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({ token: 'token' }) }));
@@ -26,25 +34,40 @@ function connectedClient(t) {
           return;
         }
         this.onmessage?.({ data: JSON.stringify({ event: 'open', fingerprint: 'f' }) });
-        const sync = frame(MessageType.serverSync, new Writer().uint(1, 1).finish());
-        this.onmessage?.({ data: sync.buffer.slice(sync.byteOffset, sync.byteOffset + sync.byteLength) });
+        this.say(channelState(0, 'Root'), channelState(2, 'Games'), userState(0));
+        this.say(frame(MessageType.serverSync, new Writer().uint(1, me).finish()));
       });
     }
-    send() {}
+    say(...messages) {
+      for (const bytes of messages) {
+        this.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
+      }
+    }
+    send(data) {
+      if (typeof data === 'string') return;
+      for (const { type, payload } of new FrameParser().push(new Uint8Array(data))) {
+        if (type !== MessageType.userState && type !== MessageType.textMessage) continue;
+        const message = decode(type, payload);
+        sent.push(message);
+        if (message.channelId !== undefined) joins.push(message.channelId);
+      }
+    }
     close() {}
   };
   const client = new MumbleClient();
   const notices = [];
+  const errors = [];
+  client.addEventListener('error', ({ detail }) => errors.push(detail));
   client.addEventListener('notice', ({ detail }) => notices.push(detail.text));
   client.connect({ host: 'server', username: 'Me' });
   const pass = async (seconds) => {
-    for (let i = 0; i < seconds; i++) {
-      t.mock.timers.tick(1000);
+    for (let i = 0; i < seconds * 10; i++) {
+      t.mock.timers.tick(100);
       await settle();
     }
   };
   return {
-    client, sockets, notices, pass,
+    client, sockets, notices, errors, joins, sent, pass,
     goDown() {
       serverIsUp = false;
       sockets.at(-1).onclose();
@@ -98,4 +121,125 @@ test('a returning network is used at once, and leaving stops the tries', async (
   await pass(120);
   assert.equal(sockets.length, left);
   assert.equal(client.state, 'disconnected');
+});
+
+test('a kick or a ban ends the call and says why', async (t) => {
+  const { client, sockets, errors, pass, goDown } = connectedClient(t);
+  await settle();
+  const removal = (reason, ban) => frame(MessageType.userRemove, new Writer().uint(1, me).uint(2, 9).string(3, reason).bool(4, ban).finish());
+  sockets.at(-1).say(removal('Spamming', true));
+  goDown();
+  await pass(120);
+  assert.equal(client.state, 'disconnected');
+  assert.equal(sockets.length, 1);
+  assert.deepEqual(errors, ['Spamming']);
+});
+
+test('dropping again before the return is confirmed still leads back to the channel', async (t) => {
+  const { client, sockets, joins, pass, goDown, comeUp } = connectedClient(t);
+  await settle();
+  sockets.at(-1).say(userState(2));
+  for (const expected of [[2], [2, 2]]) {
+    goDown();
+    comeUp();
+    await pass(3);
+    assert.equal(client.state, 'connected');
+    assert.deepEqual(joins, expected);
+  }
+  sockets.at(-1).say(userState(2));
+  sockets.at(-1).say(userState(0));
+  goDown();
+  comeUp();
+  await pass(3);
+  assert.deepEqual(joins, [2, 2], 'moving away on purpose is not undone');
+  client.disconnect();
+});
+
+test('a refused return is not tried again at the next dropout', async (t) => {
+  const { client, sockets, joins, pass, goDown, comeUp } = connectedClient(t);
+  await settle();
+  sockets.at(-1).say(userState(2));
+  goDown();
+  comeUp();
+  await pass(3);
+  assert.deepEqual(joins, [2]);
+  const channelFull = 9;
+  sockets.at(-1).say(frame(MessageType.permissionDenied, new Writer().uint(5, channelFull).finish()));
+  goDown();
+  comeUp();
+  await pass(3);
+  assert.equal(client.state, 'connected');
+  assert.deepEqual(joins, [2]);
+  client.disconnect();
+});
+
+test('texts go no faster than the server takes them, and a mute does not wait for them', async (t) => {
+  const { client, sockets, sent, pass, goDown } = connectedClient(t);
+  await settle();
+  const texts = () => sent.map(({ message }) => message).filter(Boolean);
+  const lines = ['1', '2', '3', '4', '5', '6', '7', '8'];
+  for (const line of lines) client.sendText(line);
+  assert.deepEqual(texts(), lines.slice(0, 4), 'one of the five that the server takes at once is left for a mute');
+  client.setSelfMute(true);
+  assert.equal(sent.at(-1).selfMute, true);
+  sockets.at(-1).say(selfMute(true));
+  await pass(3);
+  assert.ok(texts().length < 8, 'about one a second');
+  await pass(3);
+  assert.deepEqual(texts(), lines);
+  for (const line of lines) client.sendText(line);
+  goDown();
+  const waiting = client.messages.filter((message) => message.own).slice(-8);
+  assert.deepEqual(waiting.map(({ html, retryable }) => [html, retryable]), lines.map((line) => [line, true]));
+  client.disconnect();
+});
+
+test('a mute change is sent again until the server has made it', async (t) => {
+  const { client, sockets, sent, pass } = connectedClient(t);
+  await settle();
+  const changes = () => sent.filter(({ selfMute }) => selfMute !== undefined).length;
+  sockets.at(-1).say(selfMute(true));
+  client.setSelfMute(false);
+  await pass(5);
+  assert.equal(changes(), 3);
+  sockets.at(-1).say(selfMute(false));
+  await pass(10);
+  assert.equal(changes(), 3);
+  client.disconnect();
+});
+
+test('a message is not sent again to another channel that got the number', async (t) => {
+  const { client, sockets, sent, pass, goDown, comeUp } = connectedClient(t);
+  await settle();
+  client.sendText('for Games only', { channelId: 2 });
+  goDown();
+  comeUp();
+  await pass(3);
+  assert.equal(client.state, 'connected');
+  const before = sent.length;
+  sockets.at(-1).say(channelRemove(2));
+  sockets.at(-1).say(channelState(2, 'Strangers'));
+  const [message] = client.messages.filter((each) => each.own);
+  assert.equal(message.retryable, true);
+  assert.equal(client.retryText(message), false);
+  sockets.at(-1).say(channelRemove(2));
+  sockets.at(-1).say(channelState(2, 'Games'));
+  assert.equal(client.retryText(message), true);
+  assert.equal(sent.length, before + 1);
+  client.disconnect();
+});
+
+test('a channel that gets another name is still the one that was chosen', async (t) => {
+  const { client, sockets, sent, pass } = connectedClient(t);
+  await settle();
+  const say = (...events) => events.forEach((event) => sockets.at(-1).say(event));
+  const chosen = client.withChannelName({ channelId: 2 });
+  for (const line of ['1', '2', '3', '4', '5', '6']) client.sendText(line, chosen);
+  say(channelState(2, 'Party games'));
+  await pass(4);
+  assert.deepEqual(sent.map(({ message }) => message).filter(Boolean), ['1', '2', '3', '4', '5', '6']);
+  assert.equal(client.sendText('7', chosen), true);
+  say(channelRemove(2), channelState(2, 'Strangers'));
+  assert.equal(client.sendText('8', chosen), false);
+  client.disconnect();
 });
