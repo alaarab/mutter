@@ -11,19 +11,20 @@ final class ReconnectTests: XCTestCase {
         }
     }
 
-    private func dropped(_ client: MumbleClient, times: Int) async {
+    private func dropped<T>(_ client: MumbleClient, times: Int, then body: @escaping () -> T) async -> T {
         client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
-        await inOneGo(client) {
+        return await inOneGo(client) {
             var sync = ProtobufWriter()
             sync.uint32(1, 1)
             client.handleControl(.frame(ControlFrame(type: MessageType.serverSync.rawValue, payload: sync.data)))
             for _ in 0..<times { client.handleControl(.closed) }
+            return body()
         }
     }
 
     func testALostConnectionIsTriedForAsLongAsItTakesAndSaysSoOnce() async throws {
         let client = MumbleClient()
-        await dropped(client, times: 20)
+        await dropped(client, times: 20) {}
         for _ in 0..<100 where client.session.lastError == nil { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(client.session.state.isActive, "\(client.session.state)")
         XCTAssertEqual(client.session.notices.filter { if case .disconnected = $0 { true } else { false } }.count, 1)
@@ -32,8 +33,8 @@ final class ReconnectTests: XCTestCase {
 
     func testAReturningNetworkIsUsedAtOnceAndLeavingEndsIt() async {
         let client = MumbleClient()
-        await dropped(client, times: 20)
-        let (tries, attempt) = await inOneGo(client) {
+        // In one go, or the system's own report of the network comes in between and is used first.
+        let (tries, attempt) = await dropped(client, times: 20) {
             let before = client.connectionNumber
             client.networkReturned()
             let tries = client.connectionNumber - before
