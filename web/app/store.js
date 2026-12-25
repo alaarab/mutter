@@ -20,6 +20,7 @@ try {
 }
 let lastSavedCredentials = JSON.stringify(restored);
 let credentialWrites = Promise.resolve();
+let canStore = true;
 
 function loadJson(key, fallback) {
   try {
@@ -35,6 +36,7 @@ function saveJson(key, value) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
+    canStore = false;
     credentialStorage.notice = 'This browser does not let Mutter save anything, so servers and settings last only for this session.';
     window.dispatchEvent(new Event('mutter-credential-storage'));
   }
@@ -43,26 +45,39 @@ function saveJson(key, value) {
 export const settings = normalizeSettings(loadJson(SETTINGS_KEY, {}));
 settings.turn.credential = restored.turn || settings.turn.credential;
 
+let lastSavedSettings = null;
+
+// Another tab may have saved something since, so only what changed here is written.
 export function saveSettings() {
-  saveJson(SETTINGS_KEY, { ...settings, turn: { ...settings.turn, credential: '' } });
+  const current = { ...settings, turn: { ...settings.turn, credential: '' } };
+  const isChanged = ([key, value]) => JSON.stringify(value) !== JSON.stringify(lastSavedSettings[key]);
+  saveJson(SETTINGS_KEY, lastSavedSettings
+    ? { ...loadJson(SETTINGS_KEY, {}), ...Object.fromEntries(Object.entries(current).filter(isChanged)) }
+    : current);
+  lastSavedSettings = structuredClone(current);
   return saveCredentials();
 }
 
-const savedServers = loadJson(SERVERS_KEY, []);
 export const servers = [];
-for (const server of savedServers) {
-  if (!server || typeof server.host !== 'string' || !server.host.trim() ||
-      !Number.isInteger(server.port) || server.port < 1 || server.port > 65535 ||
-      typeof server.username !== 'string' || servers.some(saved => sameServer(saved, server))) continue;
-  servers.push({
-    host: server.host.trim(), port: server.port, username: server.username,
-    password: typeof server.password === 'string' ? server.password : undefined,
-    lastUsed: Number.isFinite(server.lastUsed) ? server.lastUsed : 0,
-  });
-  if (servers.length === MAX_SAVED_SERVERS) break;
-}
-for (const server of servers) {
-  server.password = restored.servers[secretKey(server)] ?? server.password;
+readServers();
+
+// Also before each change, because another tab may have saved a server since.
+function readServers() {
+  if (!canStore) return;
+  const passwords = { ...restored.servers, ...Object.fromEntries(servers.map(server => [secretKey(server), server.password])) };
+  servers.length = 0;
+  for (const server of loadJson(SERVERS_KEY, [])) {
+    if (!server || typeof server.host !== 'string' || !server.host.trim() ||
+        !Number.isInteger(server.port) || server.port < 1 || server.port > 65535 ||
+        typeof server.username !== 'string' || servers.some(saved => sameServer(saved, server))) continue;
+    const host = server.host.trim();
+    servers.push({
+      host, port: server.port, username: server.username,
+      password: passwords[secretKey({ ...server, host })] ?? (typeof server.password === 'string' ? server.password : undefined),
+      lastUsed: Number.isFinite(server.lastUsed) ? server.lastUsed : 0,
+    });
+    if (servers.length === MAX_SAVED_SERVERS) break;
+  }
 }
 
 function secretKey(server) {
@@ -123,6 +138,7 @@ export function sameServer(first, second) {
 }
 
 export function rememberServer(target) {
+  readServers();
   const existing = servers.findIndex((server) => sameServer(server, target));
   if (existing >= 0) {
     servers.splice(existing, 1);
@@ -141,6 +157,7 @@ export function rememberServer(target) {
 }
 
 export function forgetServer(host, port) {
+  readServers();
   const index = servers.findIndex((server) => sameServer(server, { host, port }));
   if (index >= 0) {
     servers.splice(index, 1);

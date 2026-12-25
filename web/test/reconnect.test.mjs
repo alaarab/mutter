@@ -16,6 +16,7 @@ function connectedClient(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const sockets = [];
   const joins = [];
+  const sent = [];
   let serverIsUp = true;
   globalThis.location = { host: 'bridge' };
   t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({ token: 'token' }) }));
@@ -43,7 +44,9 @@ function connectedClient(t) {
     send(data) {
       if (typeof data === 'string') return;
       for (const { type, payload } of new FrameParser().push(new Uint8Array(data))) {
-        const message = type === MessageType.userState && decode(type, payload);
+        if (type !== MessageType.userState && type !== MessageType.textMessage) continue;
+        const message = decode(type, payload);
+        sent.push(message);
         if (message.channelId !== undefined) joins.push(message.channelId);
       }
     }
@@ -62,7 +65,7 @@ function connectedClient(t) {
     }
   };
   return {
-    client, sockets, notices, errors, joins, pass,
+    client, sockets, notices, errors, joins, sent, pass,
     goDown() {
       serverIsUp = false;
       sockets.at(-1).onclose();
@@ -147,5 +150,76 @@ test('dropping again before the return is confirmed still leads back to the chan
   comeUp();
   await pass(3);
   assert.deepEqual(joins, [2, 2], 'moving away on purpose is not undone');
+  client.disconnect();
+});
+
+test('a refused return is not tried again at the next dropout', async (t) => {
+  const { client, sockets, joins, pass, goDown, comeUp } = connectedClient(t);
+  await settle();
+  sockets.at(-1).say(userState(2));
+  goDown();
+  comeUp();
+  await pass(3);
+  assert.deepEqual(joins, [2]);
+  const channelFull = 9;
+  sockets.at(-1).say(frame(MessageType.permissionDenied, new Writer().uint(5, channelFull).finish()));
+  goDown();
+  comeUp();
+  await pass(3);
+  assert.equal(client.state, 'connected');
+  assert.deepEqual(joins, [2]);
+  client.disconnect();
+});
+
+test('texts go no faster than the server takes them, and a mute does not wait for them', async (t) => {
+  const { client, sent, pass, goDown } = connectedClient(t);
+  await settle();
+  const texts = () => sent.map(({ message }) => message).filter(Boolean);
+  const lines = ['1', '2', '3', '4', '5', '6', '7', '8'];
+  for (const line of lines) client.sendText(line);
+  assert.deepEqual(texts(), lines.slice(0, 4), 'one of the five that the server takes at once is left for a mute');
+  client.setSelfMute(true);
+  assert.equal(sent.at(-1).selfMute, true);
+  await pass(3);
+  assert.ok(texts().length < 8, 'about one a second');
+  await pass(3);
+  assert.deepEqual(texts(), lines);
+  for (const line of lines) client.sendText(line);
+  goDown();
+  const waiting = client.messages.filter((message) => message.own).slice(-8);
+  assert.deepEqual(waiting.map(({ html, retryable }) => [html, retryable]), lines.map((line) => [line, true]));
+  client.disconnect();
+});
+
+test('a mute change is sent again until the server has made it', async (t) => {
+  const { client, sockets, sent, pass } = connectedClient(t);
+  await settle();
+  const changes = () => sent.filter(({ selfMute }) => selfMute !== undefined).length;
+  sockets.at(-1).say(frame(MessageType.userState, new Writer().uint(1, me).bool(9, true).finish()));
+  client.setSelfMute(false);
+  await pass(5);
+  assert.equal(changes(), 3);
+  sockets.at(-1).say(frame(MessageType.userState, new Writer().uint(1, me).bool(9, false).finish()));
+  await pass(10);
+  assert.equal(changes(), 3);
+  client.disconnect();
+});
+
+test('a message is not sent again to another channel that got the number', async (t) => {
+  const { client, sockets, sent, pass, goDown, comeUp } = connectedClient(t);
+  await settle();
+  client.sendText('for Games only', { channelId: 2 });
+  goDown();
+  comeUp();
+  await pass(3);
+  assert.equal(client.state, 'connected');
+  const before = sent.length;
+  sockets.at(-1).say(channelState(2, 'Strangers'));
+  const [message] = client.messages.filter((each) => each.own);
+  assert.equal(message.retryable, true);
+  assert.equal(client.retryText(message), false);
+  sockets.at(-1).say(channelState(2, 'Games'));
+  assert.equal(client.retryText(message), true);
+  assert.equal(sent.length, before + 1);
   client.disconnect();
 });

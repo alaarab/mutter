@@ -308,10 +308,7 @@ export class AudioEngine extends EventTarget {
   }
 
   applySink(element) {
-    const id = this.settings.outputDeviceId;
-    if (id && element?.setSinkId) {
-      element.setSinkId(id).catch(() => {});
-    }
+    element.setSinkId?.(this.settings.outputDeviceId || '').catch(() => {});
   }
 
   setBitrate(bitsPerSecond) {

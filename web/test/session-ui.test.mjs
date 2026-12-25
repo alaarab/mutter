@@ -5,6 +5,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep, CANVAS_SHARE } from './harness.mjs';
 import { startFakeServer } from './fake-server.mjs';
+import { frame, MessageType } from '../src/mumble.js';
+import { Writer } from '../src/protobuf.js';
 
 const RECORD_ENCODER = `
   window.encoderBitrates = [];
@@ -445,4 +447,96 @@ test('an image in the chat opens and closes with the keyboard', { timeout: 60_00
   assert.equal(await page.eval(viewerOpen), false);
   assert.equal(await page.eval(`document.activeElement === ${image}`), true, 'the place in the chat is kept');
   assert.deepEqual(page.errors(), []);
+});
+
+test('what is written goes only where it should', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const alpha = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+  const carol = await openClient(environment, 'Carol');
+  await bravo.waitFor('mutter.client.users.size === 3');
+  const pasteWithPicture = (types) => alpha.eval(`(() => {
+    const clipboardData = new DataTransfer();
+    for (const [type, text] of ${JSON.stringify(types)}) clipboardData.setData(type, text);
+    clipboardData.items.add(new File(['x'], 'image.png', { type: 'image/png' }));
+    const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true });
+    return document.getElementById('chatInput').dispatchEvent(event);
+  })()`);
+
+  await t.test('a quoted private message is answered in private', async () => {
+    await bravo.eval(`mutter.client.sendText('only for you', { sessions: [${findUser('Alpha')}.session], name: 'Alpha' })`);
+    await alpha.waitFor(`!!document.querySelector('.row .tag.dm')`);
+    await alpha.click('.row:has(.tag.dm) .tools [data-tip="Quote"]');
+    assert.deepEqual(await alpha.eval(`[document.getElementById('scopePill').hidden, document.getElementById('scopeName').textContent]`), [false, 'Bravo']);
+    await alpha.eval(`document.getElementById('chatInput').value += 'my answer'`);
+    await alpha.click('#sendBtn');
+    await bravo.waitFor(`[...document.querySelectorAll('.row .content')].some((content) => content.textContent.includes('my answer'))`);
+    await sleep(300);
+    assert.equal(await carol.eval(`mutter.client.messages.filter((message) => /only for you|my answer/.test(message.html)).length`), 0);
+  });
+
+  await t.test('cells copied with a picture of themselves are pasted as text', async () => {
+    assert.equal(await pasteWithPicture([['text/plain', 'Total'], ['text/html', '<td>Total</td>']]), true, 'the browser pastes the text');
+    assert.equal(await pasteWithPicture([['text/html', '<img src="x">']]), false, 'a copied picture is sent');
+  });
+
+  await t.test('no image is sent to a server that would drop it without a word', async () => {
+    await alpha.eval(`mutter.client.serverInfo.allowHtml = false`);
+    await pasteWithPicture([]);
+    await alpha.waitFor(`${LAST_TOAST} === 'This server does not allow images.'`);
+  });
+});
+
+test('a mouse button for push to talk does not go back a page, and a held key types nothing', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  await page.eval(`mutter.settings.transmitMode = 'ptt'`);
+  const space = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' };
+  await page.eval(`document.activeElement.blur()`);
+  await page.send('Input.dispatchKeyEvent', { type: 'keyDown', ...space });
+  await page.eval(`document.getElementById('chatInput').focus()`);
+  for (let i = 0; i < 5; i++) await page.send('Input.dispatchKeyEvent', { type: 'keyDown', autoRepeat: true, ...space });
+  assert.deepEqual(await page.eval(`[mutter.audio.pttPressed, document.getElementById('chatInput').value]`), [true, '']);
+  await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...space });
+  assert.equal(await page.eval(`mutter.audio.pttPressed`), false);
+  await page.eval(`mutter.settings.pttKey = 'Mouse3'`);
+  const release = `document.body.dispatchEvent(new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true }))`;
+  assert.equal(await page.eval(release), false);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a number that passes to someone else brings nothing of the person before', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const { server } = environment;
+  const alpha = await openClient(environment, 'Alpha');
+  await openClient(environment, 'Bravo');
+  await alpha.waitFor('mutter.client.users.size === 2');
+  await alpha.click('#voiceBtn');
+  const faces = `[...document.querySelectorAll('.room-tile .avatar')].map((avatar) => avatar.textContent)`;
+  await alpha.waitFor(`${faces}.join() === 'A,B'`);
+  const { session } = server.userNamed('Bravo');
+  const change = (write) => server.broadcast(frame(MessageType.userState, write(new Writer().uint(1, session)).finish()));
+  change((writer) => writer.uint(4, 7));
+  await alpha.waitFor(`${findUser('Bravo')}.userId === 7`);
+  change((writer) => writer.uint(4, 0xffffffff));
+  await alpha.waitFor(`${findUser('Bravo')}.userId === undefined`, { label: 'someone unregistered is not registered' });
+  change((writer) => writer.string(3, 'Zoe'));
+  await alpha.waitFor(`${faces}.join() === 'A,Z'`);
+  assert.deepEqual(alpha.errors(), []);
+});
+
+test('two open tabs keep what the other one saved', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const one = await openClient(environment, 'Alpha');
+  const two = await openClient(environment, 'Bravo');
+  const store = (page, script) => page.eval(`import('/app/store.js').then(async (store) => { ${script} })`);
+  await store(two, `store.rememberServer({ host: 'other.example', port: 64738, username: 'Bravo' }); store.settings.pttKey = 'F13'; store.saveSettings();`);
+  await store(one, `store.rememberServer({ host: 'third.example', port: 64738, username: 'Alpha' }); store.settings.textSize = 17; store.saveSettings();`);
+  const saved = await one.eval(`['mutter.servers', 'mutter.settings'].map((key) => JSON.parse(localStorage.getItem(key)))`);
+  assert.deepEqual(saved[0].map(({ host }) => host), ['third.example', 'other.example', '127.0.0.1']);
+  assert.deepEqual([saved[1].pttKey, saved[1].textSize], ['F13', 17]);
 });
