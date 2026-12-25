@@ -49,7 +49,7 @@ if (process.platform !== 'darwin') {
     return output;
   };
   const audio = compile('AudioProbe', [path.join(root, 'Mutter/Audio/UserStream.swift'),
-    path.join(root, 'Mutter/Audio/JitterBuffer.swift')]);
+    path.join(root, 'Mutter/Audio/CaptureFrame.swift'), path.join(root, 'Mutter/Audio/JitterBuffer.swift')]);
   const liveActivity = compile('LiveActivityProbe', [path.join(root, 'Mutter/LiveActivity/LiveActivityFreshness.swift')]);
   const client = compile('ClientProbe', objects('MumbleClient'));
   const signal = compile('SignalProbe', [path.join(root, 'Mutter/ScreenShare/RTCSignaling.swift'),
