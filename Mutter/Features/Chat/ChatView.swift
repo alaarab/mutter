@@ -179,7 +179,7 @@ struct ChatView: View {
         let destination = PhotoDestination(
             scope: scope,
             title: scopeTitle,
-            channelName: session.channelName(of: scope),
+            channelName: session.channel(of: scope)?.name,
             recipientArrivalNumber: directRecipientArrivalNumber(for: scope),
             connectionNumber: session.connectionNumber
         )
@@ -226,7 +226,7 @@ struct ChatView: View {
     private func isStillThere(_ destination: PhotoDestination) -> Bool {
         guard session.isConnected, destination.connectionNumber == session.connectionNumber else { return false }
         guard case .user(let recipientSession) = destination.scope else {
-            return destination.channelName != nil && session.channelName(of: destination.scope) == destination.channelName
+            return session.channel(of: destination.scope)?.goes(by: destination.channelName) == true
         }
         return model.isDirectRecipientPresent(session: recipientSession, arrivalNumber: destination.recipientArrivalNumber, connectionNumber: destination.connectionNumber)
     }

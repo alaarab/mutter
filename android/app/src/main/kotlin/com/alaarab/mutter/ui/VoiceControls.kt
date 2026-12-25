@@ -218,7 +218,7 @@ fun VoiceControls(
                                 app.saving {
                                     app.store.updateSettings { it.copy(speaker = speaker) }
                                 }
-                                app.audio.route()
+                                app.audio.reroute()
                                 output = false
                             },
                         )

@@ -528,6 +528,20 @@ test('a number that passes to someone else brings nothing of the person before',
   assert.deepEqual(alpha.errors(), []);
 });
 
+test('a chosen channel is shown by the name it has now', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const { channelId } = await page.eval(`mutter.client.myChannel`);
+  await page.click('#titleBtn');
+  await page.eval(`[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Message here and below').click()`);
+  const rename = (name) => frame(MessageType.channelState, new Writer().uint(1, channelId).string(3, name).finish());
+  environment.server.broadcast(rename('Party games'));
+  const shown = `[document.getElementById('scopeName').textContent, document.getElementById('chatInput').placeholder].join(' | ')`;
+  await page.waitFor(`${shown} === 'Party games + | Message #Party games +'`);
+  assert.deepEqual(page.errors(), []);
+});
+
 test('two open tabs keep what the other one saved', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

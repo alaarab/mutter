@@ -40,9 +40,9 @@ public final class ServerSession {
         return channels[me.channelID]
     }
 
-    public func channelName(of scope: MessageScope) -> String? {
+    public func channel(of scope: MessageScope) -> Channel? {
         switch scope {
-        case .channel(let id), .tree(let id): return channels[id]?.name
+        case .channel(let id), .tree(let id): return channels[id]
         case .user, .system: return nil
         }
     }

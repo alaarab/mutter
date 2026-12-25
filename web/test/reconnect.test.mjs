@@ -10,6 +10,8 @@ const settle = async () => {
 
 const me = 1;
 const channelState = (id, name) => frame(MessageType.channelState, new Writer().uint(1, id).string(3, name).finish());
+const channelRemove = (id) => frame(MessageType.channelRemove, new Writer().uint(1, id).finish());
+const selfMute = (on) => frame(MessageType.userState, new Writer().uint(1, me).bool(9, on).finish());
 const userState = (channelId) => frame(MessageType.userState, new Writer().uint(1, me).string(3, 'Me').uint(5, channelId).finish());
 
 function connectedClient(t) {
@@ -59,8 +61,8 @@ function connectedClient(t) {
   client.addEventListener('notice', ({ detail }) => notices.push(detail.text));
   client.connect({ host: 'server', username: 'Me' });
   const pass = async (seconds) => {
-    for (let i = 0; i < seconds; i++) {
-      t.mock.timers.tick(1000);
+    for (let i = 0; i < seconds * 10; i++) {
+      t.mock.timers.tick(100);
       await settle();
     }
   };
@@ -172,7 +174,7 @@ test('a refused return is not tried again at the next dropout', async (t) => {
 });
 
 test('texts go no faster than the server takes them, and a mute does not wait for them', async (t) => {
-  const { client, sent, pass, goDown } = connectedClient(t);
+  const { client, sockets, sent, pass, goDown } = connectedClient(t);
   await settle();
   const texts = () => sent.map(({ message }) => message).filter(Boolean);
   const lines = ['1', '2', '3', '4', '5', '6', '7', '8'];
@@ -180,6 +182,7 @@ test('texts go no faster than the server takes them, and a mute does not wait fo
   assert.deepEqual(texts(), lines.slice(0, 4), 'one of the five that the server takes at once is left for a mute');
   client.setSelfMute(true);
   assert.equal(sent.at(-1).selfMute, true);
+  sockets.at(-1).say(selfMute(true));
   await pass(3);
   assert.ok(texts().length < 8, 'about one a second');
   await pass(3);
@@ -195,11 +198,11 @@ test('a mute change is sent again until the server has made it', async (t) => {
   const { client, sockets, sent, pass } = connectedClient(t);
   await settle();
   const changes = () => sent.filter(({ selfMute }) => selfMute !== undefined).length;
-  sockets.at(-1).say(frame(MessageType.userState, new Writer().uint(1, me).bool(9, true).finish()));
+  sockets.at(-1).say(selfMute(true));
   client.setSelfMute(false);
   await pass(5);
   assert.equal(changes(), 3);
-  sockets.at(-1).say(frame(MessageType.userState, new Writer().uint(1, me).bool(9, false).finish()));
+  sockets.at(-1).say(selfMute(false));
   await pass(10);
   assert.equal(changes(), 3);
   client.disconnect();
@@ -214,12 +217,29 @@ test('a message is not sent again to another channel that got the number', async
   await pass(3);
   assert.equal(client.state, 'connected');
   const before = sent.length;
+  sockets.at(-1).say(channelRemove(2));
   sockets.at(-1).say(channelState(2, 'Strangers'));
   const [message] = client.messages.filter((each) => each.own);
   assert.equal(message.retryable, true);
   assert.equal(client.retryText(message), false);
+  sockets.at(-1).say(channelRemove(2));
   sockets.at(-1).say(channelState(2, 'Games'));
   assert.equal(client.retryText(message), true);
   assert.equal(sent.length, before + 1);
+  client.disconnect();
+});
+
+test('a channel that gets another name is still the one that was chosen', async (t) => {
+  const { client, sockets, sent, pass } = connectedClient(t);
+  await settle();
+  const say = (...events) => events.forEach((event) => sockets.at(-1).say(event));
+  const chosen = client.withChannelName({ channelId: 2 });
+  for (const line of ['1', '2', '3', '4', '5', '6']) client.sendText(line, chosen);
+  say(channelState(2, 'Party games'));
+  await pass(4);
+  assert.deepEqual(sent.map(({ message }) => message).filter(Boolean), ['1', '2', '3', '4', '5', '6']);
+  assert.equal(client.sendText('7', chosen), true);
+  say(channelRemove(2), channelState(2, 'Strangers'));
+  assert.equal(client.sendText('8', chosen), false);
   client.disconnect();
 });

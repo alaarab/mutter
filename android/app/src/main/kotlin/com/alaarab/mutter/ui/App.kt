@@ -255,9 +255,10 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                     servers,
                                     session,
                                     onConnect = {
-                                        if (session.connected && it.joinsLike(session.server))
+                                        if (session.inCall && it.joinsLike(session.server)) {
+                                            app.client.networkReturned()
                                             page = "channels"
-                                        else connect(it)
+                                        } else connect(it)
                                     },
                                     onEdit = {
                                         draft = it

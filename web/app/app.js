@@ -773,6 +773,7 @@ function setScope(scope) {
 }
 
 function renderScope() {
+  ui.scope &&= client.withChannelName(ui.scope);
   const scope = sendScope();
   const pill = $('scopePill');
   let title = scope.name ?? 'Chat';

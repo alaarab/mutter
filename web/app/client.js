@@ -43,9 +43,10 @@ const DELIVERY_RANK = { sending: 0, sent: 1, delivered: 2 };
 const SENT_CHECK_MS = 50;
 
 // A server drops texts and mute changes without a word when they come faster
-// than this. The last of the burst is kept for a mute change.
+// than this. The last of the burst is kept for a mute change. The server gives
+// one back for each whole second, so a text that comes a little early gets none.
 const SERVER_BURST = 5;
-const SERVER_PACE_MS = 1000;
+const SERVER_PACE_MS = 1100;
 const SELF_STATE_CHECK_MS = 2000;
 const SELF_STATE_TRIES = 5;
 
@@ -255,9 +256,10 @@ export class MumbleClient extends EventTarget {
     return [...this.users.values()].find((other) => other.name === name);
   }
 
-  // The server gives the number of a removed channel to a new one, so a channel goes by name too.
+  // The server gives the number of a removed channel to a new one, so a channel
+  // goes by name too, and by the names it had before.
   withChannelName(scope) {
-    return scope.sessions ? scope : { name: this.channels.get(scope.treeId ?? scope.channelId)?.name, ...scope };
+    return scope.sessions || this.unreachable(scope) ? scope : { ...scope, name: this.channels.get(scope.treeId ?? scope.channelId).name };
   }
 
   // Why nobody would get a message sent to this scope, or null.
@@ -266,7 +268,8 @@ export class MumbleClient extends EventTarget {
       return this.recipient(scope) ? null : `${scope.name ?? 'This person'} is no longer connected`;
     }
     const channel = this.channels.get(scope.treeId ?? scope.channelId);
-    return channel && channel.name === (scope.name ?? channel.name) ? null : 'This channel no longer exists';
+    const { name = channel?.name } = scope;
+    return channel && (channel.name === name || channel.formerNames?.includes(name)) ? null : 'This channel no longer exists';
   }
 
   #canSend(scope) {
@@ -789,6 +792,9 @@ export class MumbleClient extends EventTarget {
       ...message,
       parent: message.parent ?? previous.parent ?? defaultParent,
     };
+    if (previous.name !== undefined && previous.name !== channel.name) {
+      channel.formerNames = [...(previous.formerNames ?? []), previous.name];
+    }
     this.#resolveBlob(channel, previous, message, { kind: 'description', id: message.channelId, text: 'description', hash: 'descriptionHash' });
     this.channels.set(message.channelId, channel);
     this.#emit('channels');

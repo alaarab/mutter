@@ -95,7 +95,7 @@ struct VoiceTargetsSheet: View {
                                         .foregroundStyle(Theme.ink)
                                         .lineLimit(1)
                                     Spacer()
-                                    if draft.channelID == channel.id && draft.channelName == channel.name {
+                                    if draft.channelID == channel.id && channel.goes(by: draft.channelName) {
                                         Image(systemName: "checkmark").foregroundStyle(Theme.accent)
                                     }
                                 }

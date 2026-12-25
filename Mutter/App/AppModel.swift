@@ -139,6 +139,7 @@ final class AppModel {
         if target.username.isEmpty { target.username = settings.defaultUsername.isEmpty ? "Mutter" : settings.defaultUsername }
         if session.state.isActive, activeServer?.joinsLike(target) == true {
             isSessionMinimized = false
+            client.reconnectNow()
             return
         }
         var options = ConnectionOptions(username: target.username, password: servers.password(for: target))
@@ -262,7 +263,7 @@ final class AppModel {
         } else {
             chatDirectRecipientArrivalNumber = nil
         }
-        chatScopeChannelName = scope.flatMap { session.channelName(of: $0) }
+        chatScopeChannelName = scope.flatMap { session.channel(of: $0)?.name }
         chatScopeConnectionNumber = session.connectionNumber
     }
 
@@ -275,7 +276,7 @@ final class AppModel {
     var isChatDestinationAvailable: Bool {
         guard let chatScope else { return true }
         guard case .user(let recipientSession) = chatScope else {
-            return chatScopeChannelName != nil && session.channelName(of: chatScope) == chatScopeChannelName
+            return session.channel(of: chatScope)?.goes(by: chatScopeChannelName) == true
         }
         return isDirectRecipientPresent(session: recipientSession, arrivalNumber: chatDirectRecipientArrivalNumber, connectionNumber: chatScopeConnectionNumber)
     }

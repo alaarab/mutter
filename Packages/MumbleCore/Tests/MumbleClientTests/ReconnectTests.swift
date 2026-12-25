@@ -99,18 +99,18 @@ final class ReconnectTests: XCTestCase {
     func testAShoutKeepsToItsChannelAndNotToItsNumber() async {
         let client = MumbleClient()
         let removal = frame(.channelRemove) { $0.uint32(1, 4) }
-        let (signIn, another) = (signIn, channel(4, "Everyone"))
+        let (signIn, renamed, another) = (signIn, channel(4, "Secret"), channel(4, "Everyone"))
         client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
         client.setVoiceTarget(VoiceTargetID(1), channel: 4, named: "Private", links: false, children: false)
         // In one go, or the connection to nowhere fails in between and takes the channels with it.
         let reached = await inOneGo(client) {
             signIn.forEach(client.handleControl)
-            return [removal, another].reduce(into: [client.registeredTargets[VoiceTargetID(1)]?.channelId]) { reached, event in
+            return [renamed, removal, another].reduce(into: [client.registeredTargets[VoiceTargetID(1)]?.channelId]) { reached, event in
                 client.handleControl(event)
                 reached.append(client.registeredTargets[VoiceTargetID(1)]?.channelId)
             }
         }
-        XCTAssertEqual(reached, [4, nil, nil])
+        XCTAssertEqual(reached, [4, 4, nil, nil])
         client.disconnect()
     }
 
@@ -134,16 +134,17 @@ final class ReconnectTests: XCTestCase {
     func testAMessageIsNotSentAgainToAnotherChannelWithTheNumber() async {
         let client = MumbleClient()
         let removal = frame(.channelRemove) { $0.uint32(1, 4) }
-        let (signIn, another, same) = (signIn, channel(4, "Everyone"), channel(4, "Private"))
+        let (signIn, renamed) = (signIn, channel(4, "Secret"))
+        let (another, same) = (channel(4, "Everyone"), channel(4, "Private"))
         client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
         let outcomes = await inOneGo(client) {
             signIn.forEach(client.handleControl)
-            return [nil, removal, another, same].map { event in
+            return [nil, renamed, removal, another, removal, same].map { event in
                 if let event { client.handleControl(event) }
                 return client.postText(html: "for Private only", to: .channel(4), channelName: "Private")
             }
         }
-        XCTAssertEqual(outcomes, [.posted, .destinationChanged, .destinationChanged, .posted])
+        XCTAssertEqual(outcomes, [.posted, .posted, .destinationChanged, .destinationChanged, .destinationChanged, .posted])
         client.disconnect()
     }
 

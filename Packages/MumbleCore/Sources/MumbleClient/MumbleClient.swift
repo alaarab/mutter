@@ -316,6 +316,11 @@ public final class MumbleClient {
         openControl()
     }
 
+    /// Someone is waiting for a lost connection.
+    public func reconnectNow() {
+        queue.async { self.networkReturned() }
+    }
+
     /// The phone is on a network again: try now, and soon after that, whatever the delay was.
     func networkReturned() {
         guard reconnectAttempt > 0 else { return }
@@ -1111,20 +1116,20 @@ public final class MumbleClient {
 
     func postText(html: String, to scope: MessageScope, recipientArrivalNumber: Int? = nil, channelName expectedChannelName: String? = nil, connectionNumber expectedConnectionNumber: Int? = nil) -> TextPostOutcome {
         let text: TextMessageMessage
-        var channelName: String?
+        var channel: Channel?
         switch scope {
         case .channel(let id):
             text = TextMessageMessage(message: html, channelIds: [id])
-            channelName = channels[id]?.name
+            channel = channels[id]
         case .tree(let id):
             text = TextMessageMessage(message: html, treeIds: [id])
-            channelName = channels[id]?.name
+            channel = channels[id]
         case .user(let id): text = TextMessageMessage(message: html, sessions: [id])
         case .system: return .posted
         }
         guard isSynced, control != nil else { return .notConnected }
         if let expectedConnectionNumber, expectedConnectionNumber != connectionNumber { return .destinationChanged }
-        if let expectedChannelName, expectedChannelName != channelName { return .destinationChanged }
+        if expectedChannelName != nil, channel?.goes(by: expectedChannelName) != true { return .destinationChanged }
         var deliveredRecipientArrivalNumber: Int?
         if case .user(let recipientSession) = scope {
             guard let recipientArrivalNumber, let recipient = users[recipientSession],
@@ -1135,7 +1140,7 @@ public final class MumbleClient {
         var message = ChatMessage(senderSession: mySession, senderName: myName, html: html, scope: scope, isOwn: true)
         message.delivery = .sending
         message.recipientArrivalNumber = deliveredRecipientArrivalNumber
-        message.channelName = channelName
+        message.channelName = channel?.name
         message.senderArrivalNumber = mySession.flatMap { users[$0]?.arrivalNumber }
         message.serverNumber = serverNumber
         let id = message.id
@@ -1205,7 +1210,7 @@ public final class MumbleClient {
         }
     }
 
-    /// Reaches this channel for as long as it has this name, and nobody once it is gone.
+    /// Reaches this channel and nobody once it is gone.
     public func setVoiceTarget(_ id: VoiceTargetID, channel: UInt32, named name: String, links: Bool, children: Bool) {
         queue.async {
             self.voiceTargets[id] = .channel(VoiceTargetEntry(channelId: channel, links: links, children: children), name: name)
@@ -1232,8 +1237,8 @@ public final class MumbleClient {
             switch listeners {
             case .people(let people): entry = VoiceTargetEntry(sessions: sessions(of: people))
             case .channel(let channel, let name):
-                let isStillThere = channel.channelId.flatMap { channels[$0]?.name } == name
-                entry = isStillThere ? channel : VoiceTargetEntry()
+                let isStillThere = channel.channelId.flatMap { channels[$0] }?.goes(by: name)
+                entry = isStillThere == true ? channel : VoiceTargetEntry()
             }
             guard registeredTargets[id] != entry else { continue }
             registeredTargets[id] = entry

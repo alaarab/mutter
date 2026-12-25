@@ -121,7 +121,8 @@ fun ChatScreen(
                                 now.hasLeft(direct) -> "Recipient left"
                                 now.connected &&
                                     direct == null &&
-                                    (now.channel?.id != channel || now.channel?.name != name) ->
+                                    (now.channel?.id != channel ||
+                                        now.channel?.goesBy(name) != true) ->
                                     "You left that channel before the photo was ready."
                                 app.client.sendText(html, direct = direct) -> null
                                 else -> "Connect to send a photo."

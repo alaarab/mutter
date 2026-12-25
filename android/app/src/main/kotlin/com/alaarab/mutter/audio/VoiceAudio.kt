@@ -261,8 +261,18 @@ class VoiceAudio(
         start()
     }
 
-    fun route() {
-        runCatching { applyRoute() }.onFailure { client.note("Audio route: ${it.message}") }
+    /** After the output was chosen. Outside a call it would put a headset in call mode. */
+    fun reroute() {
+        if (started) route(restart = true)
+    }
+
+    private fun route(restart: Boolean = false) {
+        runCatching {
+                // The system can end the headset's call link by itself, during a phone call.
+                if (restart && Build.VERSION.SDK_INT < 31) useBluetoothSco(false)
+                applyRoute()
+            }
+            .onFailure { client.note("Audio route: ${it.message}") }
     }
 
     @Suppress("DEPRECATION")

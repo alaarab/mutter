@@ -101,6 +101,9 @@ class RosterTest {
         val now = session(Channel(4, name = "Private"))
         assertEquals(listOf(listOf(4)), channels(now, target))
         assertTrue(now.canHear(target))
+        val renamed = Channel(4, name = "Private").updatedBy(Proto().text(3, "Secret").fields())
+        assertEquals("Secret", renamed.name)
+        assertEquals(listOf(listOf(4)), channels(session(renamed), target))
         // The channel was removed, and then another one got its number.
         for (later in listOf(session(null), session(Channel(4, name = "Everyone")))) {
             assertEquals(emptyList<Any>(), channels(later, target))

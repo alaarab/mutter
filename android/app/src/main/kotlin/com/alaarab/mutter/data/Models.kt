@@ -57,7 +57,14 @@ data class Channel(
     val temporary: Boolean = false,
     val permissions: Long? = null,
     val maxUsers: Int = 0,
-)
+    val formerNames: Set<String> = emptySet(),
+) {
+    /**
+     * Whether this is the channel that had [name] when someone chose it. The server gives the
+     * number of a removed channel to a new one, so the number alone does not tell.
+     */
+    fun goesBy(name: String?) = name == this.name || name in formerNames
+}
 
 data class User(
     val session: Int,
@@ -137,6 +144,10 @@ data class SessionState(
 ) {
     val connected
         get() = status == "connected"
+
+    /** Also while a lost connection is about to be tried again. */
+    val inCall
+        get() = connected || status == "reconnecting"
 
     val self
         get() = users[me]

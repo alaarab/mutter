@@ -39,10 +39,12 @@ fun User.updatedBy(f: Fields): User {
 }
 
 /** This channel after a ChannelState message, which carries only what changed. */
-fun Channel.updatedBy(f: Fields): Channel =
-    copy(
+fun Channel.updatedBy(f: Fields): Channel {
+    val newName = SessionLimits.name(f.text(3, name))
+    return copy(
         parent = f.int(2, parent),
-        name = SessionLimits.name(f.text(3, name)),
+        name = newName,
+        formerNames = if (name.isEmpty() || name == newName) formerNames else formerNames + name,
         description =
             if (descriptionIsMissing(f)) ""
             else SessionLimits.profileText(f.text(DESCRIPTION, description)),
@@ -50,6 +52,7 @@ fun Channel.updatedBy(f: Fields): Channel =
         position = f.int(9, position),
         maxUsers = f.int(11, maxUsers),
     )
+}
 
 /**
  * The channel to go back to after a dropout from [lost]. The server puts anyone it has not registered
@@ -59,7 +62,8 @@ fun Channel.updatedBy(f: Fields): Channel =
 fun SessionState.returnTo(lost: Channel?): Int? =
     lost?.id?.takeIf { it != self?.channel && isStillThere(it, lost.name) }
 
-private fun SessionState.isStillThere(channel: Int, name: String) = channels[channel]?.name == name
+private fun SessionState.isStillThere(channel: Int, name: String) =
+    channels[channel]?.goesBy(name) == true
 
 /** Whether [target] has anyone to hear it now. */
 fun SessionState.canHear(target: WhisperTarget): Boolean =

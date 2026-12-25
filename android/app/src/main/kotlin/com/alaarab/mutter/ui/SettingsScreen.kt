@@ -374,7 +374,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                             settings.speaker,
                                             {
                                                 save { copy(speaker = it) }
-                                                app.audio.route()
+                                                app.audio.reroute()
                                             },
                                             "Headsets take priority when speakerphone is off.",
                                         )

@@ -18,7 +18,8 @@ public struct ServerEndpoint: Hashable, Codable, Sendable {
 public struct Channel: Identifiable, Hashable, Sendable {
     public var id: UInt32
     public var parentID: UInt32?
-    public var name: String
+    public var name: String { didSet { if name != oldValue { formerNames.insert(oldValue) } } }
+    private var formerNames: Set<String> = []
     public var description: String?
     public var descriptionHash: Data?
     public var position: Int32 = 0
@@ -33,6 +34,12 @@ public struct Channel: Identifiable, Hashable, Sendable {
         self.id = id
         self.parentID = parentID
         self.name = name
+    }
+
+    /// Whether this is the channel that had `name` when someone chose it. The server gives the number of a
+    /// removed channel to a new one, so the number alone does not tell.
+    public func goes(by name: String?) -> Bool {
+        name == self.name || name.map(formerNames.contains) == true
     }
 
     public static let rootID: UInt32 = 0

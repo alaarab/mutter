@@ -76,7 +76,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                 Row(
                     Modifier.fillMaxWidth()
                         .selectable(
-                            channel == item.id && channelName == item.name,
+                            channel == item.id && item.goesBy(channelName),
                             role = Role.RadioButton,
                             onClick = {
                                 channel = item.id
@@ -86,7 +86,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(
-                        channel == item.id && channelName == item.name,
+                        channel == item.id && item.goesBy(channelName),
                         null,
                         Modifier.size(48.dp),
                     )
