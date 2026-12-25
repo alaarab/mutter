@@ -31,9 +31,9 @@ final class ChatMarkdownTests: XCTestCase {
     func testLongMessagesConvertAtOnce() {
         let brackets = String(repeating: ")", count: 50_000)
         let prose = String(repeating: "However hard he tried (twice), it was not there. ", count: 1_000)
-        let started = Date()
-        XCTAssertEqual(ChatMarkdown.html(from: "https://a.b" + brackets), "<a href=\"https://a.b\">https://a.b</a>" + brackets)
-        XCTAssertEqual(ChatMarkdown.html(from: prose), prose)
-        XCTAssertLessThan(Date().timeIntervalSince(started), 10)
+        assertFast(within: 10, "Converting") {
+            XCTAssertEqual(ChatMarkdown.html(from: "https://a.b" + brackets), "<a href=\"https://a.b\">https://a.b</a>" + brackets)
+            XCTAssertEqual(ChatMarkdown.html(from: prose), prose)
+        }
     }
 }

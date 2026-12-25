@@ -47,10 +47,11 @@ final class ChatHighlighterTests: XCTestCase {
         // limit: large enough that anything quadratic takes seconds, small
         // enough for a Debug build on a slow CI simulator.
         for (code, language) in inputs {
-            let started = Date()
-            let result = ChatHighlighter.highlight(code, language: language)
-            XCTAssertLessThan(Date().timeIntervalSince(started), 3, language ?? "detected")
-            XCTAssertEqual(result.tokens.map(\.text).joined(), code)
+            var highlighted = ""
+            assertFast(within: 3, language ?? "detected") {
+                highlighted = ChatHighlighter.highlight(code, language: language).tokens.map(\.text).joined()
+            }
+            XCTAssertEqual(highlighted, code)
         }
     }
 }
