@@ -63,7 +63,7 @@ public final class MumbleClient {
     private(set) var waitingTexts: [(message: ChatMessage, text: TextMessageMessage)] = []
     private var waitingTextsWorkItem: DispatchWorkItem?
     private var selfFlagsWorkItem: DispatchWorkItem?
-    private var pace = ServerPace()
+    private(set) var pace = ServerPace()
     /// From before a dropout, until the server has sent the channels again.
     private var channelsBefore: [UInt32: Channel] = [:]
     private var lastPingStamp: UInt64 = 0
@@ -1016,19 +1016,28 @@ public final class MumbleClient {
         }
     }
 
-    private func sendSelfFlags() {
+    /// Until the server has answered with the change. Someone who unmutes and stays muted there talks to nobody.
+    private func sendSelfFlags(tries: Int = 5) {
         selfFlagsWorkItem?.cancel()
         guard let options, let mySession else { return }
-        guard pace.left() > 0 else {
-            let work = DispatchWorkItem { [weak self] in self?.sendSelfFlags() }
-            selfFlagsWorkItem = work
-            queue.asyncAfter(deadline: .now() + ServerPace.interval, execute: work)
-            return
+        let isSent = pace.left() > 0
+        if isSent {
+            sendUserState(session: mySession) { state in
+                state.selfMute = options.selfMute || options.selfDeaf
+                state.selfDeaf = options.selfDeaf
+            }
         }
-        sendUserState(session: mySession) { state in
-            state.selfMute = options.selfMute || options.selfDeaf
-            state.selfDeaf = options.selfDeaf
+        let work = DispatchWorkItem { [weak self] in
+            if isSent { self?.confirmSelfFlags(tries: tries - 1) } else { self?.sendSelfFlags(tries: tries) }
         }
+        selfFlagsWorkItem = work
+        queue.asyncAfter(deadline: .now() + (isSent ? 2 : ServerPace.interval), execute: work)
+    }
+
+    func confirmSelfFlags(tries: Int) {
+        guard tries > 0, let options, let me = mySession.flatMap({ users[$0] }) else { return }
+        guard me.isSelfMuted != (options.selfMute || options.selfDeaf) || me.isSelfDeafened != options.selfDeaf else { return }
+        sendSelfFlags(tries: tries)
     }
 
     /// After a dropout the server puts anyone it has not registered in its default channel, where they

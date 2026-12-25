@@ -241,15 +241,24 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         sendSelfFlags()
     }
 
+    /**
+     * Until the server has answered with the change. Someone who unmutes and stays muted there
+     * talks to nobody.
+     */
     private fun sendSelfFlags() {
         selfFlagsSend?.cancel()
         val link = active ?: return
         selfFlagsSend =
             scope.launch {
-                while (link.pace.left == 0) delay(ServerPace.MILLIS)
-                val me = state.value.me ?: return@launch
-                if (active === link)
+                repeat(SELF_FLAGS_TRIES) {
+                    while (link.pace.left == 0) delay(ServerPace.MILLIS)
+                    val me = state.value.me ?: return@launch
+                    if (active !== link) return@launch
                     action(9, Proto().number(1, me).bool(9, desiredMute).bool(10, desiredDeaf))
+                    delay(SELF_FLAGS_CHECK_MILLIS)
+                    if (link.isSelfMuted == desiredMute && link.isSelfDeaf == desiredDeaf)
+                        return@launch
+                }
             }
     }
 
@@ -742,12 +751,19 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             }
             9 -> {
                 val session = f.int(1)
-                if (link.synced && session == state.value.me && f.has(5)) lostChannel = null
+                val isMe = link.synced && session == state.value.me
+                if (isMe && f.has(5)) lostChannel = null
+                if (isMe && f.has(9)) link.isSelfMuted = f.bool(9)
+                if (isMe && f.has(10)) link.isSelfDeaf = f.bool(10)
                 updateRoster(link) { s ->
                     if (session !in s.users && s.users.size >= SessionLimits.USERS) s
                     else {
                         val old = s.users[session]
-                        val user = (old ?: User(session)).updatedBy(f)
+                        val told = (old ?: User(session)).updatedBy(f)
+                        // The answer to an earlier tap must not open the microphone again.
+                        val user =
+                            if (isMe) told.copy(selfMute = desiredMute, selfDeaf = desiredDeaf)
+                            else told
                         val choice = if (old == null) s.localChoices[user.name] else null
                         s.copy(users = s.users + (session to user.with(choice)))
                     }
@@ -873,6 +889,9 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         @Volatile var authType: String? = null
         @Volatile var modern = true
         @Volatile var synced = false
+        /** What the server last said about you. */
+        @Volatile var isSelfMuted = false
+        @Volatile var isSelfDeaf = false
         @Volatile var lastUdp = 0L
         @Volatile var askedForTunnel = false
         val sequence = AtomicLong()
@@ -951,5 +970,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         private const val MAX_DATAGRAM = 2048
         private const val REJECT_USERNAME_IN_USE = 5
         private const val USERNAME_RETRIES_BEFORE_RENAME = 2
+        private const val SELF_FLAGS_CHECK_MILLIS = 2000L
+        private const val SELF_FLAGS_TRIES = 5
     }
 }

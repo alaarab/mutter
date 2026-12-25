@@ -185,6 +185,27 @@ final class ReconnectTests: XCTestCase {
         XCTAssertEqual(client.session.messages.map { $0.delivery?.canRetry }, [true, true, true, true, true, false, false])
     }
 
+    func testAMuteIsSentUntilTheServerAnswersWithIt() async {
+        let client = MumbleClient()
+        let (signIn, answer) = (signIn, frame(.userState) { $0.uint32(1, 1); $0.bool(9, true); $0.bool(10, false) })
+        var options = ConnectionOptions(username: "Me")
+        options.selfMute = true
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: options)
+        let left = await inOneGo(client) {
+            signIn.forEach(client.handleControl)
+            var left = [client.pace.left()]
+            client.confirmSelfFlags(tries: 1)
+            left.append(client.pace.left())
+            client.confirmSelfFlags(tries: 0)
+            client.handleControl(answer)
+            client.confirmSelfFlags(tries: 1)
+            left.append(client.pace.left())
+            return left
+        }
+        XCTAssertEqual(left, [4, 3, 3])
+        client.disconnect()
+    }
+
     func testARegistrationThatIsTakenAwayIsGone() async {
         let client = MumbleClient()
         let changes = [7, UInt32.max].map { id in frame(.userState) { $0.uint32(1, 1); $0.uint32(4, id) } }
