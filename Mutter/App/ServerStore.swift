@@ -10,6 +10,8 @@ struct SavedServer: Identifiable, Codable, Hashable {
     var username: String
     var identityID: UUID?
     var tokens: [String] = []
+    var credentialRevision: UUID?
+    var credentialID: UUID { credentialRevision ?? id }
     var certificateFingerprint: Data?
     var lastConnectedAt: Date?
     var isFavorite = true
@@ -64,7 +66,7 @@ final class ServerStore {
                 let hasLegacyTokens = servers.contains { !$0.tokens.isEmpty }
                 for index in servers.indices {
                     let server = servers[index]
-                    let key = tokenKey(server.id)
+                    let key = tokenKey(server.credentialID)
                     let saved = try credentials.data(for: key)
                     if let saved {
                         servers[index].tokens = try JSONDecoder().decode([String].self, from: saved)
@@ -120,40 +122,65 @@ final class ServerStore {
 
     @discardableResult
     func upsert(_ server: SavedServer) -> Bool {
-        update(server)
+        update(server, password: nil)
     }
 
     @discardableResult
     func save(_ server: SavedServer, password: String) -> Bool {
-        update(server, password: passwordChange(password, for: server))
+        update(server, password: password)
     }
 
-    private func update(_ server: SavedServer, password: CredentialChange? = nil) -> Bool {
+    private func update(_ server: SavedServer, password: String?) -> Bool {
         guard canSaveCredentials else { return false }
-        var updated = servers
-        var changes = password.map { [$0] } ?? []
-        if (self.server(withID: server.id)?.tokens ?? []) != server.tokens {
+        let previous = self.server(withID: server.id)
+        var next = server
+        next.credentialRevision = previous?.credentialRevision
+        let changed = password != nil || (previous?.tokens ?? []) != next.tokens
+        var changes: [CredentialChange] = []
+        if changed {
+            // Only the atomic metadata replacement makes either new secret visible.
+            next.credentialRevision = UUID()
             do {
-                changes.append(CredentialChange(store: credentials, key: tokenKey(server.id),
-                                                data: try JSONEncoder().encode(server.tokens)))
-            }
-            catch { storageError = error.localizedDescription; return false }
+                let passwordData: Data?
+                if let password {
+                    passwordData = password.isEmpty ? nil : Data(password.utf8)
+                } else if let previous {
+                    passwordData = try passwords.data(for: previous.credentialID.uuidString)
+                } else {
+                    passwordData = nil
+                }
+                if let passwordData {
+                    changes.append(CredentialChange(store: passwords, key: next.credentialID.uuidString, data: passwordData))
+                }
+                if !next.tokens.isEmpty {
+                    changes.append(CredentialChange(store: credentials, key: tokenKey(next.credentialID),
+                                                    data: try JSONEncoder().encode(next.tokens)))
+                }
+            } catch { storageError = error.localizedDescription; return false }
         }
-        if let i = updated.firstIndex(where: { $0.id == server.id }) {
-            updated[i] = server
+        var updated = servers
+        if let i = updated.firstIndex(where: { $0.id == next.id }) {
+            updated[i] = next
         } else {
-            updated.append(server)
+            updated.append(next)
         }
-        return persist(updated, changing: changes)
+        guard persist(updated, changing: changes) else { return false }
+        if changed, let previous { retireCredentials(previous) }
+        return true
+    }
+
+    private func retireCredentials(_ server: SavedServer) {
+        do {
+            try passwords.set(nil, for: server.credentialID.uuidString)
+            try credentials.set(nil, for: tokenKey(server.credentialID))
+        } catch { storageError = error.localizedDescription }
     }
 
     @discardableResult
     func remove(_ server: SavedServer) -> Bool {
-        guard canSaveCredentials else { return false }
-        guard persist(servers.filter { $0.id != server.id }, changing: [
-            passwordChange(nil, for: server),
-            CredentialChange(store: credentials, key: tokenKey(server.id), data: nil),
-        ]) else { return false }
+        let previous = self.server(withID: server.id)
+        guard persist(servers.filter { $0.id != server.id }) else { return false }
+        if let previous { retireCredentials(previous) }
         status[server.id] = nil
         unreachable.remove(server.id)
         return true
@@ -188,13 +215,9 @@ final class ServerStore {
 
     private func tokenKey(_ id: UUID) -> String { "tokens-\(id.uuidString)" }
 
-    private func passwordChange(_ password: String?, for server: SavedServer) -> CredentialChange {
-        CredentialChange(store: passwords, key: server.id.uuidString,
-                         data: password.flatMap { $0.isEmpty ? nil : Data($0.utf8) })
-    }
-
     func password(for server: SavedServer) -> String? {
-        do { return try passwords.data(for: server.id.uuidString).flatMap { String(data: $0, encoding: .utf8) } }
+        guard let current = self.server(withID: server.id), current.endpoint.matches(server.endpoint) else { return nil }
+        do { return try passwords.data(for: current.credentialID.uuidString).flatMap { String(data: $0, encoding: .utf8) } }
         catch { credentialsLoaded = false; storageError = error.localizedDescription; return nil }
     }
 

@@ -22,16 +22,26 @@ public final class IdentityStore {
     private let fileURL: URL
     private let lock = NSLock()
     private var cache: [ClientIdentity]
+    public let loadError: Error?
 
     public init(directory: URL? = nil) {
         let dir = directory ?? AppDirectories.support
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         fileURL = dir.appendingPathComponent("identities.json")
-        if let data = try? Data(contentsOf: fileURL),
-           let list = try? JSONDecoder().decode([ClientIdentity].self, from: data) {
-            cache = list
-        } else {
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            cache = try Self.load(fileURL)
+            loadError = nil
+        } catch {
             cache = []
+            loadError = error
+        }
+    }
+
+    private static func load(_ file: URL) throws -> [ClientIdentity] {
+        do {
+            return try JSONDecoder().decode([ClientIdentity].self, from: Data(contentsOf: file))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
         }
     }
 
@@ -41,13 +51,18 @@ public final class IdentityStore {
         return cache
     }
 
-    private func save() {
-        if let data = try? JSONEncoder().encode(cache) {
-            try? data.write(to: fileURL, options: .atomic)
-        }
+    func updateIndex(_ change: (inout [ClientIdentity]) -> Void) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if let loadError { throw loadError }
+        var updated = cache
+        change(&updated)
+        try JSONEncoder().encode(updated).write(to: fileURL, options: .atomic)
+        cache = updated
     }
 
     public func create(name: String, commonName: String, email: String?) throws -> ClientIdentity {
+        if let loadError { throw loadError }
         let id = UUID()
         var identity = ClientIdentity(
             id: id, name: name, commonName: commonName, email: email,
@@ -68,14 +83,17 @@ public final class IdentityStore {
             throw CertificateError.keychain(status)
         }
 
-        lock.lock()
-        cache.append(identity)
-        save()
-        lock.unlock()
+        do {
+            try updateIndex { $0.append(identity) }
+        } catch {
+            removeKeychainItems(for: identity)
+            throw error
+        }
         return identity
     }
 
     public func importPKCS12(_ data: Data, password: String, name: String) throws -> ClientIdentity {
+        if let loadError { throw loadError }
         var items: CFArray?
         let options: [CFString: Any] = [kSecImportExportPassphrase: password]
         let status = SecPKCS12Import(data as CFData, options as CFDictionary, &items)
@@ -119,14 +137,19 @@ public final class IdentityStore {
         }
         guard self.secIdentity(for: identity) != nil else { throw CertificateError.notFound }
         guard existing == nil else { return identity }
-        lock.lock()
-        cache.append(identity)
-        save()
-        lock.unlock()
+        try updateIndex { $0.append(identity) }
         return identity
     }
 
-    public func delete(_ identity: ClientIdentity) {
+    @discardableResult
+    public func delete(_ identity: ClientIdentity) -> Bool {
+        do { try updateIndex { list in list.removeAll { $0.id == identity.id } } }
+        catch { return false }
+        removeKeychainItems(for: identity)
+        return true
+    }
+
+    private func removeKeychainItems(for identity: ClientIdentity) {
         if let sec = secIdentity(for: identity) {
             var cert: SecCertificate?
             var key: SecKey?
@@ -137,10 +160,6 @@ public final class IdentityStore {
         }
         SecItemDelete([kSecClass: kSecClassCertificate, kSecAttrLabel: identity.keychainLabel] as CFDictionary)
         SecItemDelete([kSecClass: kSecClassKey, kSecAttrApplicationTag: Data(identity.keychainLabel.utf8)] as CFDictionary)
-        lock.lock()
-        cache.removeAll { $0.id == identity.id }
-        save()
-        lock.unlock()
     }
 
     public func hasKeychainItem(for identity: ClientIdentity) -> Bool {
