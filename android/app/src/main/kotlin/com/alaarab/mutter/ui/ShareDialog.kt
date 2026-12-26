@@ -11,12 +11,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alaarab.mutter.MutterApplication
+import com.alaarab.mutter.data.SessionState
 import org.webrtc.SurfaceViewRenderer
 
 @Composable
-fun ShareDialog(app: MutterApplication) {
+fun ShareDialog(app: MutterApplication, session: SessionState) {
     val watching by app.shares.watching.collectAsStateWithLifecycle()
     val track by app.shares.video.collectAsStateWithLifecycle()
+    val canRetry by app.shares.canRetry.collectAsStateWithLifecycle()
     val status by app.shares.status.collectAsStateWithLifecycle()
     watching?.let { share ->
         Dialog(
@@ -30,11 +32,16 @@ fun ShareDialog(app: MutterApplication) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            share.title,
+                            share.screenOwner(session)?.let { "$it · ${share.title}" } ?: share.title,
                             color = LocalPalette.current["onMedia"],
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.titleMedium,
                         )
+                        if (canRetry) {
+                            TextButton({ app.shares.watch(share) }, enabled = session.mediaReady) {
+                                Text("Try again", color = LocalPalette.current["onMedia"])
+                            }
+                        }
                         TextButton(
                             app.shares::stop,
                             colors =
