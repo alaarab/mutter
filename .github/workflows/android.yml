@@ -35,4 +35,6 @@ jobs:
         with:
           name: mutter-android-debug
           retention-days: 1
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/androidTest/debug/*.apk

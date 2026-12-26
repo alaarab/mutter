@@ -2,6 +2,7 @@ workflow:
   rules:
     - if: '$GITBOY_LANE == "rc" && $GITBOY_PIPELINE_SOURCE == "manual"'
     - if: '$GITBOY_LANE == "ui" && $GITBOY_PIPELINE_SOURCE == "manual"'
+    - if: '$GITBOY_LANE == "android" && $GITBOY_PIPELINE_SOURCE == "manual"'
 
 stages: [ui, release]
 
@@ -32,3 +33,19 @@ share-tour:
     expire_in: 7 days
     paths:
       - share-tour-results/
+
+android-fields:
+  stage: ui
+  reuse: false
+  tags: [shell, macos, macbook]
+  resources: [sim-ui]
+  timeout: 40 minutes
+  rules:
+    - if: '$GITBOY_LANE == "android" && $GITBOY_PIPELINE_SOURCE == "manual"'
+  script:
+    - xcode-slot run --label gitboy-mutter-android-fields -- scripts/ci-android-fields.sh
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - android-results/
