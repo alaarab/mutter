@@ -40,7 +40,7 @@ final class RetryTests: XCTestCase {
     func testIncomingImageNoticesDoNotKeepEvictedBodies() async {
         let client = MumbleClient()
         let published = expectation(description: "incoming images published")
-        client.queue.async {
+        let publish = DispatchWorkItem {
             let image = String(repeating: "A", count: 120_000)
             for index in 0..<200 {
                 let html = "\(index)<img src=\"data:image/png;base64,\(image)\">"
@@ -48,8 +48,9 @@ final class RetryTests: XCTestCase {
                 let frame = ControlFrame(type: MessageType.textMessage.rawValue, payload: text.encodePayload())
                 client.handleControl(.frame(frame))
             }
-            DispatchQueue.main.async { published.fulfill() }
         }
+        publish.notify(queue: .main) { published.fulfill() }
+        client.queue.async(execute: publish)
         await fulfillment(of: [published], timeout: 10)
         let messages = client.session.messages
         let ids = client.session.notices.compactMap { notice -> UUID? in

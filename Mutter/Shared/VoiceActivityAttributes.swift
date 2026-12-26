@@ -1,8 +1,15 @@
 import Foundation
 
 struct VoiceActivityAttributes: Codable {
+    // Older activities stored the name only in their immutable attributes.
+    var serverName: String?
+
+    func displayName(for state: ContentState) -> String {
+        state.serverName ?? serverName ?? "Mutter"
+    }
+
     struct ContentState: Codable, Hashable {
-        var serverName: String
+        var serverName: String?
         var channelName: String
         var speakers: [String]
         var isMuted: Bool

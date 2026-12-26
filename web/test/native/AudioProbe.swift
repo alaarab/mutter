@@ -337,6 +337,86 @@ func startupChecks() throws {
     }
 }
 
+func lifecycleChecks() throws {
+    enum Failure: Error { case busy, noInput }
+    let audio = AudioResources()
+    let ended = AudioResources.Request.interruptionEnded(shouldResume: true)
+    var active = false
+    var tapped = false
+    var attached = false
+
+    func installGraph() {
+        check(active && !tapped && !attached, "graph installed twice or without a session")
+        tapped = true
+        attached = true
+        audio.stopInput = { tapped = false }
+        audio.detachSource = { attached = false }
+    }
+
+    func start(_ request: AudioResources.Request) throws {
+        check(audio.action(for: request) == .start && !active, "expected a fresh start on \(request)")
+        try audio.start(activate: { active = true }, deactivate: {
+            check(active && !tapped && !attached, "session released twice or before graph teardown")
+            active = false
+        }, run: installGraph)
+        check(audio.isRunning && tapped && attached, "start did not restore audio")
+    }
+
+    func disconnect() {
+        audio.stop()
+        check(!active && !tapped && !attached && !audio.hasSession, "disconnect leaked audio")
+        for request in [ended, .foreground, .routeChanged] {
+            check(audio.action(for: request) == .none, "disconnected audio revived on \(request)")
+        }
+    }
+
+    disconnect()
+    try start(.connect)
+    audio.interrupt()
+    check(!active && !tapped && !attached && audio.action(for: .routeChanged) == .none, "interrupted audio survived")
+    try start(.foreground)
+    check(audio.action(for: ended) == .none, "late end restarted healthy audio")
+    audio.interrupt()
+    try start(.connect)
+    disconnect()
+
+    for request in [ended, .foreground] {
+        try start(.connect)
+        audio.interrupt()
+        check(audio.action(for: .foreground) == .start, "opening during a call did not try activation")
+        do {
+            try audio.start(activate: { throw Failure.busy }, deactivate: { preconditionFailure() }, run: installGraph)
+            preconditionFailure("busy session started")
+        } catch Failure.busy {}
+        check(audio.action(for: .interruptionEnded(shouldResume: false)) == .none, "ignored shouldResume")
+        try start(request)
+        audio.interrupt()
+        disconnect()
+    }
+
+    func failRebuild(afterAttach: Bool) throws {
+        check(audio.action(for: .routeChanged) == .rebuild, "route change ignored")
+        do {
+            try audio.rebuild {
+                if afterAttach { installGraph() }
+                throw Failure.noInput
+            }
+            preconditionFailure("failed rebuild succeeded")
+        } catch Failure.noInput {}
+        check(active && !tapped && !attached && !audio.isRunning, "failed rebuild lost session or leaked graph")
+    }
+
+    try start(.connect)
+    for request in [AudioResources.Request.routeChanged, .foreground] {
+        try failRebuild(afterAttach: true)
+        check(audio.action(for: request) == .rebuild, "no retry on \(request)")
+        try audio.rebuild(installGraph)
+        check(audio.isRunning && tapped && attached, "retry did not restore graph")
+    }
+    try failRebuild(afterAttach: false)
+    disconnect()
+}
+
 func interruptionChecks() {
     let playout = VoicePlayout()
     func phrase(_ frame: UInt64) {
@@ -385,6 +465,7 @@ func interruptionChecks() {
               "partial 60 ms whisper reached the channel")
         check(!capture.select(.normal) && capture.samples.count == 960, "discarded same-target audio")
         try startupChecks()
+        try lifecycleChecks()
         interruptionChecks()
         jitterBufferChecks()
         try userStreamChecks()

@@ -37,6 +37,17 @@ import MumbleClient
     }
 
     @MainActor static func main() async throws {
+        let decoder = JSONDecoder()
+        let attributes = try decoder.decode(VoiceActivityAttributes.self, from: Data(#"{"serverName":"Old"}"#.utf8))
+        let content = """
+        {"channelName":"Root","speakers":[],"isMuted":false,"isDeafened":false,
+         "isTransmitting":false,"onlineCount":1,"isPushToTalk":true,"isWhispering":false}
+        """
+        var state = try decoder.decode(VoiceActivityAttributes.ContentState.self, from: Data(content.utf8))
+        precondition(attributes.displayName(for: state) == "Old")
+        state.serverName = "New"
+        precondition(attributes.displayName(for: state) == "New")
+
         let start = Date(timeIntervalSince1970: 1_000_000)
         var freshness = LiveActivityFreshness()
         precondition(freshness.needsKeepAlive(at: start), "Nothing published yet means the first update must go out")

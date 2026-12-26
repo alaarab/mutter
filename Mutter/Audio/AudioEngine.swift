@@ -72,7 +72,7 @@ struct AudioOutput: Identifiable, Hashable {
 final class AudioEngine: VoiceSink {
     private(set) var inputLevelDb: Float = -80
     private(set) var isTransmitting = false
-    private(set) var isRunning = false
+    var isRunning: Bool { resources.isRunning }
     private(set) var lastError: String?
     private(set) var currentRoute: String = ""
     private(set) var outputs: [AudioOutput] = [.phone, .speaker]
@@ -121,18 +121,15 @@ final class AudioEngine: VoiceSink {
     @ObservationIgnored private var sentTarget: VoiceTargetID = .normal
     @ObservationIgnored private let resources = AudioResources()
     @ObservationIgnored private let playout = VoicePlayout()
-    @ObservationIgnored private var isInterrupted = false
     @ObservationIgnored private var levelTick = 0
     @ObservationIgnored private var suppressor: NoiseSuppressor? = NoiseSuppressor()
     @ObservationIgnored private var floorDb: Float = -60
     @ObservationIgnored private var openFrames = 0
     @ObservationIgnored private var isRebuilding = false
-    /// True from start to stop, also when the sound could not be started, so that it is tried again.
-    @ObservationIgnored private var isWanted = false
     /// The headset chosen for this call; nil means `route`.
     @ObservationIgnored private var selectedDeviceUID: String?
     @ObservationIgnored private var knownDeviceUIDs: Set<String> = []
-    @ObservationIgnored private var rebuildScheduled = false
+    @ObservationIgnored private var pendingRebuild: DispatchWorkItem?
     @ObservationIgnored private var playoutDiagnostics: DispatchSourceTimer?
 
     private static let format48kMono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
@@ -164,41 +161,48 @@ final class AudioEngine: VoiceSink {
     }
 
     func start() {
-        isWanted = true
-        guard !isRunning, !isInterrupted else { return }
+        handle(.connect)
+    }
+
+    func ensureRunning() {
+        handle(.foreground)
+    }
+
+    private func handle(_ request: AudioResources.Request) {
+        switch resources.action(for: request) {
+        case .none: break
+        case .start: startAudio()
+        case .checkPlayback: checkPlayback()
+        case .rebuild: rebuildGraph(reason: "retry")
+        }
+    }
+
+    private func startAudio() {
         do {
             try resources.start(activate: configureSession, deactivate: {
                 try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }) {
-                let freshEncoder = try OpusEncoderWrapper(bitrate: bitrate)
-                processingQueue.sync { installCaptureState(encoder: freshEncoder) }
-                try buildGraph()
-                try engine.start()
-            }
-            playout.resume()
-            isRunning = true
+            }, run: startGraph)
             lastError = nil
             // A headset already connected takes the call, as it would a phone call.
             if selectedDeviceUID == nil { selectedDeviceUID = Self.headsetInputs().first?.uid }
             applyOutputRoute()
-            startPlayoutDiagnostics()
         } catch {
             DiagnosticsLog.shared.add("audio", "engine start failed: \(error.localizedDescription)")
             lastError = error.localizedDescription
-            processingQueue.async { self.installCaptureState(encoder: nil) }
+            suspendAudio()
         }
     }
 
     func stop() {
-        isWanted = false
-        isInterrupted = false
-        stopAudio()
+        resources.stop()
+        suspendAudio()
     }
 
-    private func stopAudio() {
-        isRunning = false
+    private func suspendAudio() {
+        pendingRebuild?.cancel()
+        pendingRebuild = nil
+        isRebuilding = false
         playout.suspend()
-        resources.stop()
         playoutDiagnostics?.cancel()
         playoutDiagnostics = nil
         processingQueue.async { self.installCaptureState(encoder: nil) }
@@ -261,9 +265,7 @@ final class AudioEngine: VoiceSink {
         }
     }
 
-    func ensureRunning() {
-        guard isWanted, !isInterrupted, !isRebuilding else { return }
-        guard isRunning else { return start() }
+    private func checkPlayback() {
         let session = AVAudioSession.sharedInstance()
         if !session.isOtherAudioPlaying || !engine.isRunning {
             try? session.setActive(true)
@@ -274,29 +276,29 @@ final class AudioEngine: VoiceSink {
     }
 
     private func scheduleRebuild(reason: String) {
-        guard isRunning, !isRebuilding, !rebuildScheduled else { return }
-        rebuildScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self else { return }
-            self.rebuildScheduled = false
-            self.rebuildGraph(reason: reason)
+        guard resources.action(for: .routeChanged) == .rebuild, !isRebuilding, pendingRebuild == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            self?.rebuildGraph(reason: reason)
         }
+        pendingRebuild = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     private func rebuildGraph(reason: String) {
-        guard isRunning, !isRebuilding else { return }
+        guard resources.hasSession, !isRebuilding else { return }
+        pendingRebuild?.cancel()
+        pendingRebuild = nil
         isRebuilding = true
         DiagnosticsLog.shared.add("audio", "rebuilding graph (\(reason))")
-        resources.stopGraph()
         do {
-            try buildGraph()
-            try engine.start()
+            try resources.rebuild(startGraph)
             lastError = nil
             refreshRoute()
         } catch {
             DiagnosticsLog.shared.add("audio", "rebuild failed: \(error.localizedDescription)")
             lastError = error.localizedDescription
-            stopAudio()
+            suspendAudio()
+            return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             self?.isRebuilding = false
@@ -316,7 +318,7 @@ final class AudioEngine: VoiceSink {
     }
 
     private func applyOutputRoute() {
-        guard isRunning else { return }
+        guard resources.hasSession else { return }
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: sessionMode, options: categoryOptions)
         if let uid = selectedDeviceUID {
@@ -337,7 +339,7 @@ final class AudioEngine: VoiceSink {
     // engine leaves the mixer wired to the old output format and playback goes silent, so a
     // change of voice processing starts over with a fresh engine.
     private func rebuildIfRunning() {
-        guard isRunning else { return }
+        guard resources.hasSession else { return }
         DiagnosticsLog.shared.add("audio", "voice processing \(useVoiceProcessing ? "on" : "off"), restarting engine")
         stop()
         engine = AVAudioEngine()
@@ -353,7 +355,12 @@ final class AudioEngine: VoiceSink {
             enableAdvancedDucking: ObjCBool(mixWithOthers), duckingLevel: mixWithOthers ? .min : .default)
     }
 
-    private func buildGraph() throws {
+    private func startGraph() throws {
+        let resuming = !isRunning
+        if resuming {
+            let freshEncoder = try OpusEncoderWrapper(bitrate: bitrate)
+            processingQueue.sync { installCaptureState(encoder: freshEncoder) }
+        }
         let input = engine.inputNode
         if input.isVoiceProcessingEnabled != useVoiceProcessing {
             do {
@@ -401,6 +408,11 @@ final class AudioEngine: VoiceSink {
         engine.connect(source, to: engine.mainMixerNode, format: AudioEngine.format48kMono)
         engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
         engine.prepare()
+        try engine.start()
+        if resuming {
+            playout.resume()
+            startPlayoutDiagnostics()
+        }
     }
 
     private func handleInput(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter) {
@@ -543,18 +555,16 @@ final class AudioEngine: VoiceSink {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            guard isWanted else { return }
-            isInterrupted = true
+            guard resources.hasSession else { return }
             DiagnosticsLog.shared.add("audio", "interruption began (another app took the audio session)")
-            stopAudio()
+            resources.interrupt()
+            suspendAudio()
         case .ended:
-            isInterrupted = false
-            guard isWanted else { return }
             let optionsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
-            DiagnosticsLog.shared.add("audio", "interruption ended (shouldResume: \(options.contains(.shouldResume)))")
-            guard options.contains(.shouldResume) else { return }
-            start()
+            let shouldResume = options.contains(.shouldResume)
+            DiagnosticsLog.shared.add("audio", "interruption ended (shouldResume: \(shouldResume))")
+            handle(.interruptionEnded(shouldResume: shouldResume))
         @unknown default:
             break
         }
@@ -563,7 +573,7 @@ final class AudioEngine: VoiceSink {
     private func handleRouteChange(_ note: Notification) {
         let reasonValue = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
         let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue)
-        if isRunning {
+        if resources.hasSession {
             if reason == .newDeviceAvailable, let added = Self.headsetInputs().first(where: { !knownDeviceUIDs.contains($0.uid) }) {
                 // A headset that connects mid-call takes the sound, like a phone call.
                 DiagnosticsLog.shared.add("audio", "headset connected: \(added.portName)")
@@ -576,7 +586,6 @@ final class AudioEngine: VoiceSink {
                 refreshRoute()
             }
         }
-        guard !isRebuilding else { return }
         scheduleRebuild(reason: "route changed")
     }
 
