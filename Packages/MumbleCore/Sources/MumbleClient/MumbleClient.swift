@@ -157,6 +157,15 @@ public final class MumbleClient {
         }
     }
 
+    /// Only future handshakes use the saved credentials.
+    public func replaceCredentials(for endpoint: ServerEndpoint, username: String, password: String?, tokens: [String]) {
+        queue.async {
+            guard self.endpoint?.matches(endpoint) == true, self.options?.username == username else { return }
+            self.options?.password = password
+            self.options?.tokens = tokens
+        }
+    }
+
     public func retryConnection() {
         queue.async {
             guard self.endpoint != nil, self.options != nil, self.control == nil else { return }
@@ -771,7 +780,7 @@ public final class MumbleClient {
     private func publish(_ message: ChatMessage) {
         ui { session in
             session.appendMessage(message)
-            session.appendNotice(.textMessage(message))
+            session.appendNotice(.textMessage(id: message.id))
         }
     }
 

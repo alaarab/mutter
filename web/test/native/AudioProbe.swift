@@ -376,6 +376,214 @@ private func captureChecks() {
     check(capture.packet(after, voiceActive: false) == nil, "voice activity ended twice")
 }
 
+func startupChecks() throws {
+    enum Failure: Error { case afterActivation, afterTap, afterSource }
+    for failure in [Failure.afterActivation, .afterTap, .afterSource] {
+        let resources = AudioResources()
+        var active = false
+        var tapped = false
+        var attached = false
+        var deactivations = 0
+        do {
+            try resources.start(activate: { active = true }, deactivate: {
+                check(!tapped && !attached, "deactivated before tearing down the graph")
+                active = false
+                deactivations += 1
+            }) {
+                if failure == .afterActivation { throw failure }
+                tapped = true
+                resources.stopInput = { tapped = false }
+                if failure == .afterTap { throw failure }
+                attached = true
+                resources.detachSource = { attached = false }
+                throw failure
+            }
+            preconditionFailure("startup failure was swallowed")
+        } catch let error as Failure {
+            check(error == failure && !active && !tapped && !attached, "partial start survived: \(failure)")
+        }
+        resources.stop()
+        resources.stop()
+        check(deactivations == 1, "disconnect deactivated twice")
+    }
+}
+
+func lifecycleChecks() throws {
+    enum Failure: Error { case busy, noInput }
+    let audio = AudioResources()
+    let ended = AudioResources.Request.interruptionEnded(shouldResume: true)
+    var active = false
+    var tapped = false
+    var attached = false
+
+    func installGraph() {
+        check(active && !tapped && !attached, "graph installed twice or without a session")
+        tapped = true
+        attached = true
+        audio.stopInput = { tapped = false }
+        audio.detachSource = { attached = false }
+    }
+
+    func start(_ request: AudioResources.Request) throws {
+        check(audio.action(for: request) == .start && !active, "expected a fresh start on \(request)")
+        try audio.start(activate: { active = true }, deactivate: {
+            check(active && !tapped && !attached, "session released twice or before graph teardown")
+            active = false
+        }, run: installGraph)
+        check(audio.isRunning && tapped && attached, "start did not restore audio")
+    }
+
+    func disconnect() {
+        audio.stop()
+        check(!active && !tapped && !attached && !audio.hasSession, "disconnect leaked audio")
+        for request in [ended, .foreground, .routeChanged] {
+            check(audio.action(for: request) == .none, "disconnected audio revived on \(request)")
+        }
+    }
+
+    disconnect()
+    try start(.connect)
+    audio.interrupt()
+    check(!active && !tapped && !attached && audio.action(for: .routeChanged) == .none, "interrupted audio survived")
+    try start(.foreground)
+    check(audio.action(for: ended) == .none, "late end restarted healthy audio")
+    audio.interrupt()
+    try start(.connect)
+    disconnect()
+
+    for request in [ended, .foreground] {
+        try start(.connect)
+        audio.interrupt()
+        check(audio.action(for: .foreground) == .start, "opening during a call did not try activation")
+        do {
+            try audio.start(activate: { throw Failure.busy }, deactivate: { preconditionFailure() }, run: installGraph)
+            preconditionFailure("busy session started")
+        } catch Failure.busy {}
+        check(audio.action(for: .interruptionEnded(shouldResume: false)) == .none, "ignored shouldResume")
+        try start(request)
+        audio.interrupt()
+        disconnect()
+    }
+
+    func failRebuild(afterAttach: Bool) throws {
+        check(audio.action(for: .routeChanged) == .rebuild, "route change ignored")
+        do {
+            try audio.rebuild {
+                if afterAttach { installGraph() }
+                throw Failure.noInput
+            }
+            preconditionFailure("failed rebuild succeeded")
+        } catch Failure.noInput {}
+        check(active && !tapped && !attached && !audio.isRunning, "failed rebuild lost session or leaked graph")
+    }
+
+    try start(.connect)
+    for request in [AudioResources.Request.routeChanged, .foreground] {
+        try failRebuild(afterAttach: true)
+        check(audio.action(for: request) == .rebuild, "no retry on \(request)")
+        try audio.rebuild(installGraph)
+        check(audio.isRunning && tapped && attached, "retry did not restore graph")
+    }
+    try failRebuild(afterAttach: false)
+    disconnect()
+}
+
+func rebuildScheduleChecks() throws {
+    var jobs: [(TimeInterval, DispatchWorkItem)] = []
+    let scheduler = AudioRebuildScheduler { jobs.append(($0, $1)) }
+    let audio = AudioResources(rebuilds: scheduler)
+    var retries = 0
+    var checks = 0
+    func retry() { retries += 1 }
+    func unexpected() { preconditionFailure("unexpected rebuild") }
+    func advance(_ delay: TimeInterval) {
+        check(jobs.count == 1 && jobs[0].0 == delay, "expected one job after \(delay)s")
+        jobs.removeFirst().1.perform()
+    }
+
+    try audio.start(activate: {}, deactivate: {}, run: {})
+    for (index, delay) in [0.3, 1, 3, 10, 10].enumerated() {
+        scheduler.failed(retry)
+        scheduler.failed(unexpected)
+        scheduler.request(unexpected)
+        scheduler.request(immediate: true, unexpected)
+        advance(delay)
+        check(retries == index + 1, "retry missing or duplicated")
+    }
+    scheduler.failed(unexpected)
+    scheduler.request(resetsBackoff: true, retry)
+    check(jobs.removeFirst().1.isCancelled, "new device kept long backoff")
+    advance(0.3)
+    check(retries == 6, "new device did not trigger recovery")
+    scheduler.failed(unexpected)
+    scheduler.request(resetsBackoff: true, immediate: true, retry)
+    check(retries == 7 && jobs.removeFirst().1.isCancelled && jobs.isEmpty, "opening the app waited for the backoff")
+    scheduler.failed(unexpected)
+    scheduler.succeeded { checks += 1 }
+    check(jobs.removeFirst().1.isCancelled, "success kept a retry")
+    scheduler.request(unexpected)
+    scheduler.request(resetsBackoff: true, unexpected)
+    check(checks == 0, "checked before the graph settled")
+    advance(0.4)
+    check(checks == 1 && jobs.isEmpty, "changes during settling need one playback check")
+    scheduler.succeeded(unexpected)
+    advance(0.4)
+
+    for end in [audio.interrupt, audio.stop] {
+        scheduler.failed(unexpected)
+        let stale = jobs.removeFirst()
+        check(stale.0 == 0.3, "success left retry backoff in place")
+        end()
+        try audio.start(activate: {}, deactivate: {}, run: {})
+        scheduler.request(retry)
+        check(stale.1.isCancelled, "old retry survived session release")
+        stale.1.perform()
+        scheduler.request(unexpected)
+        advance(0.3)
+    }
+    scheduler.succeeded(unexpected)
+    scheduler.request(unexpected)
+    audio.stop()
+    check(jobs.removeFirst().1.isCancelled, "old playback check survived disconnect")
+}
+
+func interruptionChecks() {
+    let playout = VoicePlayout()
+    func phrase(_ frame: UInt64) {
+        var packet = AudioPacket()
+        packet.senderSession = 1
+        packet.frameNumber = frame
+        packet.opusData = Data([2, UInt8(truncatingIfNeeded: frame)])
+        packet.isTerminator = true
+        playout.receiveAudio(packet)
+    }
+    func block() -> [Float] {
+        var output = [Float](repeating: 0, count: 480)
+        for speaker in playout.activeStreams {
+            output.withUnsafeMutableBufferPointer {
+                _ = speaker.mix(into: $0.baseAddress!, frames: $0.count, masterGain: 1)
+            }
+        }
+        return output
+    }
+
+    playout.resume()
+    playout.setVolume(0.5, for: 1)
+    phrase(0)
+    check(block().max() == OpusDecoderWrapper.level * 0.5, "no initial audio")
+    // Half the decoded packet is still queued. Five seconds pass without a render callback.
+    playout.suspend()
+    phrase(100)
+    check(playout.activeStreams.isEmpty, "interrupted audio created a stream")
+    playout.resume()
+    check(block().allSatisfy { $0 == 0 }, "old speech played on resume")
+    phrase(500)
+    check(block().max() == OpusDecoderWrapper.level * 0.5, "fresh speech lost its volume")
+    playout.reset()
+    phrase(502)
+    check(block().max() == OpusDecoderWrapper.level, "session number inherited another user's volume")
+}
+
 @main struct AudioProbe {
     static func main() throws {
         var capture = CaptureFrame()
@@ -387,6 +595,10 @@ private func captureChecks() {
               "partial 60 ms whisper reached the channel")
         check(!capture.select(.normal) && capture.samples.count == 960, "discarded same-target audio")
         captureChecks()
+        try startupChecks()
+        try lifecycleChecks()
+        try rebuildScheduleChecks()
+        interruptionChecks()
         jitterBufferChecks()
         try userStreamChecks()
     }

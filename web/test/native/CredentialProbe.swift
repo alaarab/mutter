@@ -46,7 +46,140 @@ struct CredentialProbe {
         try changed { $0.tokens = ["other"] }
     }
 
-    static func main() throws {
+    static func savedServerChecks() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let secrets = MemoryCredentials()
+        let passwords = MemoryCredentials()
+        let store = ServerStore(directory: directory, credentials: secrets, passwords: passwords)
+        var server = SavedServer(name: "Voice", host: "Voice.example.org", username: "", identityID: UUID(), tokens: ["room"])
+        try check(store.save(server, password: "first"))
+        let pin = Data([1, 2, 3])
+        store.setFingerprint(pin, for: server.endpoint)
+        server = store.servers[0]
+        let original = server
+        server.name = "Renamed"
+        server.accentIndex = (server.accentIndex + 1) % 8
+        server.host = "voice.example.org"
+        try check(store.save(server, password: "first"))
+        try check(store.servers[0].credentialRevision == original.credentialRevision)
+        try check(original.joinsLike(store.servers[0]))
+        let reopened = ServerStore(directory: directory, credentials: secrets, passwords: passwords)
+        let match = reopened.quickConnectServer(for: server.endpoint, username: "Alice", defaultUsername: "Alice")
+        try check(match.id == server.id && reopened.servers.count == 1)
+        try check(match.identityID == server.identityID && match.certificateFingerprint == pin)
+        let target = reopened.connectionTarget(match, defaultUsername: "Alice")
+        let options = reopened.connectionOptions(for: target)
+        try check(options.username == "Alice" && options.password == "first" && options.tokens == ["room"])
+        try check(options.expectedFingerprint == pin)
+        var tokenEdit = match
+        tokenEdit.tokens = ["another"]
+        try check(reopened.save(tokenEdit, password: "first"))
+        let tokenRevision = reopened.servers[0].credentialRevision
+        try check(tokenRevision != match.credentialRevision)
+        try check(reopened.save(tokenEdit, password: ""))
+        try check(reopened.servers[0].credentialRevision != tokenRevision && reopened.password(for: tokenEdit) == nil)
+        let clearedRevision = reopened.servers[0].credentialRevision
+        try check(reopened.save(tokenEdit, password: ""))
+        try check(reopened.servers[0].credentialRevision == clearedRevision)
+        let exact = SavedServer(name: "Explicit", host: server.host, username: "Alice")
+        try check(reopened.upsert(exact))
+        try check(reopened.quickConnectServer(for: server.endpoint, username: "Alice", defaultUsername: "Alice").id == exact.id)
+        try check(reopened.quickConnectServer(for: server.endpoint, username: "Mutter", defaultUsername: "").id == server.id)
+
+        let ping = ServerPingResult(users: 3, maxUsers: 20, latencyMs: 12)
+        reopened.recordStatus(ping, for: server.id, endpoint: server.endpoint)
+        try check(reopened.status[server.id] == ping)
+        reopened.recordStatus(nil, for: server.id, endpoint: server.endpoint)
+        try check(reopened.status[server.id] == nil && reopened.unreachable.contains(server.id))
+        var edited = match
+        edited.port += 1
+        try check(reopened.upsert(edited))
+        try check(reopened.server(withID: server.id)?.certificateFingerprint == nil)
+        reopened.recordStatus(ping, for: server.id, endpoint: server.endpoint)
+        try check(reopened.status[server.id] == nil && !reopened.unreachable.contains(server.id))
+        reopened.recordStatus(ping, for: server.id, endpoint: edited.endpoint)
+        edited.host = "another.invalid"
+        try check(reopened.upsert(edited))
+        reopened.recordStatus(nil, for: server.id, endpoint: server.endpoint)
+        try check(reopened.status[server.id] == nil && !reopened.unreachable.contains(server.id))
+    }
+
+    @MainActor static func waitForDisconnect(_ client: MumbleClient, removed: String? = nil) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        for _ in 0..<200 {
+            if client.session.state == .disconnected {
+                if let removed {
+                    if FileManager.default.fileExists(atPath: removed) { return }
+                } else if client.session.lastError != nil { return }
+            }
+            if Date() >= deadline { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        fatalError("Timed out waiting for \(removed == nil ? "login rejection" : "first session removal")")
+    }
+
+    @MainActor static func passwordChange(port: UInt16, removed: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let passwords = MemoryCredentials()
+        let store = ServerStore(directory: directory, credentials: MemoryCredentials(), passwords: passwords)
+        let certificate = UUID()
+        let saved = SavedServer(name: "Test", host: "127.0.0.1", port: port, username: "", tokens: ["room"])
+        try check(store.save(saved, password: "first"))
+        let client = MumbleClient()
+        defer { client.disconnect() }
+        let quick = store.quickConnectServer(for: saved.endpoint, username: "Alice", defaultUsername: "Alice")
+        try check(quick.id == saved.id && store.servers.count == 1)
+        let active = store.connectionTarget(quick, defaultUsername: "Alice", defaultIdentityID: certificate)
+        client.connect(to: active.endpoint, options: store.connectionOptions(for: active))
+        try await waitForConnection(client, after: 0)
+
+        var editor = store.servers[0]
+        try check(store.save(editor, password: "second"))
+        let updated = store.connectionTarget(editor, defaultUsername: "Alice", defaultIdentityID: certificate)
+        try check(updated.credentialRevision != active.credentialRevision)
+        try check(!active.joinsLike(updated))
+        try check(updated.joinsLike(store.connectionTarget(editor, defaultUsername: "Alice", defaultIdentityID: certificate)))
+        let first = client.session.connectionNumber
+        client.disconnect()
+        try await waitForDisconnect(client, removed: removed)
+        client.connect(to: updated.endpoint, options: store.connectionOptions(for: updated))
+        try await waitForConnection(client, after: first)
+        let second = client.session.connectionNumber
+        client.sendText(html: "fake-server:drop-my-connection", to: .channel(0), recipientArrivalNumber: nil)
+        try await waitForConnection(client, after: second)
+
+        let third = client.session.connectionNumber
+        var current: SavedServer? = updated
+        editor.tokens = ["new-room"]
+        try check(store.save(editor, password: "third", defaultUsername: "Alice", defaultIdentityID: certificate, updating: &current, client: client))
+        passwords.failWrites = true
+        try check(!store.save(editor, password: "unsaved", defaultUsername: "Alice", defaultIdentityID: certificate, updating: &current, client: client))
+        passwords.failWrites = false
+        editor.name = "Renamed"
+        try check(store.save(editor, password: "third"))
+        try check(current?.joinsLike(store.connectionTarget(editor, defaultUsername: "Alice", defaultIdentityID: certificate)) == true)
+        client.replaceCredentials(for: ServerEndpoint(host: "other.invalid"), username: "Alice", password: nil, tokens: [])
+        client.replaceCredentials(for: updated.endpoint, username: "Bob", password: nil, tokens: [])
+        client.sendText(html: "fake-server:drop-my-connection", to: .channel(0), recipientArrivalNumber: nil)
+        try await waitForConnection(client, after: third)
+
+        let fourth = client.session.connectionNumber
+        client.sendText(html: "fake-server:drop-my-connection", to: .channel(0), recipientArrivalNumber: nil)
+        try await waitForDisconnect(client)
+        try check(client.session.wasConnectedThisSession)
+        try check(store.save(editor, password: "fourth", defaultUsername: "Alice", defaultIdentityID: certificate, updating: &current, client: client))
+        client.retryConnection()
+        try await waitForConnection(client, after: fourth)
+        print("PASS password change and reconnect")
+    }
+
+    @MainActor static func main() async throws {
+        if CommandLine.arguments.count == 3 {
+            return try await passwordChange(port: UInt16(CommandLine.arguments[1])!, removed: CommandLine.arguments[2])
+        }
+        try savedServerChecks()
         try checkSavedServerRetry()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

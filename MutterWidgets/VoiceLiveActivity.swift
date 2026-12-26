@@ -13,7 +13,7 @@ struct VoiceLiveActivity: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(context.attributes.serverName)
+                        Text(context.attributes.displayName(for: context.state))
                             .font(.custom(BrandFont.display, size: 15).weight(.bold))
                             .lineLimit(1)
                         Text("# \(context.state.channelName)")
@@ -78,7 +78,7 @@ private struct LockScreenView: View {
             .frame(width: 44, height: 44)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(context.attributes.serverName)
+                Text(context.attributes.displayName(for: context.state))
                     .font(.custom(BrandFont.display, size: 16).weight(.bold))
                     .foregroundStyle(context.state.color(\.ink))
                     .lineLimit(1)

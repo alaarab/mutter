@@ -1,7 +1,6 @@
 import Foundation
 import AVFoundation
 import Observation
-import os
 import MumbleProtocol
 import MumbleClient
 
@@ -73,7 +72,7 @@ struct AudioOutput: Identifiable, Hashable {
 final class AudioEngine: VoiceSink {
     private(set) var inputLevelDb: Float = -80
     private(set) var isTransmitting = false
-    private(set) var isRunning = false
+    var isRunning: Bool { resources.isRunning }
     private(set) var lastError: String?
     private(set) var currentRoute: String = ""
     private(set) var outputs: [AudioOutput] = [.phone, .speaker]
@@ -125,29 +124,19 @@ final class AudioEngine: VoiceSink {
     @ObservationIgnored private var closingAt: UInt64?
     @ObservationIgnored private var converterGeneration: UInt64 = 0
     @ObservationIgnored private var lastVoiceAt: TimeInterval = 0
-    @ObservationIgnored private var streams: [UInt32: UserStream] = [:]
-    @ObservationIgnored private var renderedStreams: [UserStream] = []
-    @ObservationIgnored private let streamsLock = OSAllocatedUnfairLock()
-    @ObservationIgnored private var lastPruneAt = Date()
-    @ObservationIgnored private var sourceNode: AVAudioSourceNode?
+    @ObservationIgnored private let resources = AudioResources()
+    @ObservationIgnored private let playout = VoicePlayout()
     @ObservationIgnored private var levelTick = 0
-    @ObservationIgnored private var localVolumes: [UInt32: Float] = [:]
     @ObservationIgnored private var suppressor: NoiseSuppressor? = NoiseSuppressor()
     @ObservationIgnored private var floorDb: Float = -60
     @ObservationIgnored private var openFrames = 0
     @ObservationIgnored private var isRebuilding = false
-    /// True from start to stop, also when the sound could not be started, so that it is tried again.
-    @ObservationIgnored private var isWanted = false
     /// The headset chosen for this call; nil means `route`.
     @ObservationIgnored private var selectedDeviceUID: String?
     @ObservationIgnored private var knownDeviceUIDs: Set<String> = []
-    @ObservationIgnored private var rebuildScheduled = false
     @ObservationIgnored private var playoutDiagnostics: DispatchSourceTimer?
 
     private static let format48kMono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
-    private static let maximumStreamCount = 64
-    private static let pruneInterval: TimeInterval = 2
-    private static let retiredStreamGracePeriod: TimeInterval = 1
 
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var configurationObserver: NSObjectProtocol?
@@ -170,47 +159,62 @@ final class AudioEngine: VoiceSink {
 
     private func observeConfigurationChanges() {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
-        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            self?.scheduleRebuild(reason: "engine configuration changed")
+        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] note in
+            guard let self, let changed = note.object as? AVAudioEngine, changed === self.engine else { return }
+            self.scheduleRebuild(reason: "engine configuration changed")
         }
     }
 
     func start() {
-        isWanted = true
-        guard !isRunning else { return }
+        handle(.connect)
+    }
+
+    func ensureRunning() {
+        handle(.foreground)
+    }
+
+    private func handle(_ request: AudioResources.Request) {
+        switch resources.action(for: request) {
+        case .none: break
+        case .start: startAudio()
+        case .checkPlayback: checkPlayback()
+        case .rebuild: scheduleRebuild(reason: "retry", resetsBackoff: true, immediate: true)
+        }
+    }
+
+    private func startAudio() {
         do {
-            try configureSession()
-            let freshEncoder = try OpusEncoderWrapper(bitrate: bitrate)
-            processingQueue.sync { installCaptureState(encoder: freshEncoder) }
-            updateCapture()
-            try buildGraph()
-            try engine.start()
-            isRunning = true
+            try resources.start(activate: configureSession, deactivate: {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }, run: startGraph)
             lastError = nil
             // A headset already connected takes the call, as it would a phone call.
+            if let uid = selectedDeviceUID, !isConnected(uid) { selectedDeviceUID = nil }
             if selectedDeviceUID == nil { selectedDeviceUID = Self.headsetInputs().first?.uid }
             applyOutputRoute()
-            startPlayoutDiagnostics()
         } catch {
             DiagnosticsLog.shared.add("audio", "engine start failed: \(error.localizedDescription)")
             lastError = error.localizedDescription
-            isRunning = false
+            suspendAudio()
         }
     }
 
     func stop() {
-        isWanted = false
-        guard isRunning else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        if let sourceNode { engine.detach(sourceNode) }
-        sourceNode = nil
+        resources.stop()
+        suspendAudio()
+    }
+
+    private func suspendAudio() {
+        playout.suspend()
         playoutDiagnostics?.cancel()
         playoutDiagnostics = nil
-        processingQueue.async { self.installCaptureState(encoder: nil) }
-        isRunning = false
+        processingQueue.async {
+            let wasOpen = self.pending.gateOpen
+            self.installCaptureState(encoder: nil)
+            // An opening still on its way to the main queue must not outlast the audio.
+            if wasOpen { self.publishGate(false) }
+        }
         isTransmitting = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     /// Reads each stream's playout counters once a second, off the render thread, so a crackle heard on a
@@ -222,7 +226,7 @@ final class AudioEngine: VoiceSink {
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            for stream in withStreams({ Array(self.streams.values) }) {
+            for stream in self.playout.activeStreams {
                 if let summary = stream.diagnosticsSummary(now: now) { DiagnosticsLog.shared.add("audio", summary) }
             }
         }
@@ -269,50 +273,38 @@ final class AudioEngine: VoiceSink {
         }
     }
 
-    func ensureRunning() {
-        guard isWanted, !isRebuilding else { return }
-        guard isRunning else { return start() }
+    private func checkPlayback() {
         let session = AVAudioSession.sharedInstance()
         if !session.isOtherAudioPlaying || !engine.isRunning {
             try? session.setActive(true)
         }
         if !engine.isRunning || engine.outputNode.outputFormat(forBus: 0).sampleRate == 0 {
-            rebuildGraph(reason: "playback was dead")
+            scheduleRebuild(reason: "playback was dead", immediate: true)
         }
     }
 
-    private func scheduleRebuild(reason: String) {
-        guard isRunning, !isRebuilding, !rebuildScheduled else { return }
-        rebuildScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self else { return }
-            self.rebuildScheduled = false
-            self.rebuildGraph(reason: reason)
+    private func scheduleRebuild(reason: String, resetsBackoff: Bool = false, immediate: Bool = false) {
+        guard resources.action(for: .routeChanged) == .rebuild, !isRebuilding else { return }
+        resources.rebuilds.request(resetsBackoff: resetsBackoff, immediate: immediate) { [weak self] in
+            self?.rebuildGraph(reason: reason)
         }
     }
 
     private func rebuildGraph(reason: String) {
-        guard isRunning, !isRebuilding else { return }
+        guard resources.hasSession, !isRebuilding else { return }
         isRebuilding = true
+        defer { isRebuilding = false }
         DiagnosticsLog.shared.add("audio", "rebuilding graph (\(reason))")
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        if let sourceNode {
-            engine.disconnectNodeOutput(sourceNode)
-            engine.detach(sourceNode)
-            self.sourceNode = nil
-        }
         do {
-            try buildGraph()
-            try engine.start()
+            try resources.rebuild(startGraph)
             lastError = nil
             refreshRoute()
+            resources.rebuilds.succeeded { [weak self] in self?.checkPlayback() }
         } catch {
             DiagnosticsLog.shared.add("audio", "rebuild failed: \(error.localizedDescription)")
             lastError = error.localizedDescription
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            self?.isRebuilding = false
+            suspendAudio()
+            resources.rebuilds.failed { [weak self] in self?.rebuildGraph(reason: "retry") }
         }
     }
 
@@ -329,7 +321,7 @@ final class AudioEngine: VoiceSink {
     }
 
     private func applyOutputRoute() {
-        guard isRunning else { return }
+        guard resources.hasSession else { return }
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: sessionMode, options: categoryOptions)
         if let uid = selectedDeviceUID {
@@ -350,7 +342,7 @@ final class AudioEngine: VoiceSink {
     // engine leaves the mixer wired to the old output format and playback goes silent, so a
     // change of voice processing starts over with a fresh engine.
     private func rebuildIfRunning() {
-        guard isRunning else { return }
+        guard resources.hasSession else { return }
         DiagnosticsLog.shared.add("audio", "voice processing \(useVoiceProcessing ? "on" : "off"), restarting engine")
         stop()
         engine = AVAudioEngine()
@@ -366,7 +358,13 @@ final class AudioEngine: VoiceSink {
             enableAdvancedDucking: ObjCBool(mixWithOthers), duckingLevel: mixWithOthers ? .min : .default)
     }
 
-    private func buildGraph() throws {
+    private func startGraph() throws {
+        let resuming = !isRunning
+        if resuming {
+            let freshEncoder = try OpusEncoderWrapper(bitrate: bitrate)
+            processingQueue.sync { installCaptureState(encoder: freshEncoder) }
+            updateCapture()
+        }
         let input = engine.inputNode
         if input.isVoiceProcessingEnabled != useVoiceProcessing {
             do {
@@ -386,7 +384,6 @@ final class AudioEngine: VoiceSink {
             throw NSError(domain: "Mutter", code: 1, userInfo: [NSLocalizedDescriptionKey: "No microphone available."])
         }
 
-        input.removeTap(onBus: 0)
         let tapFrames = AVAudioFrameCount(hardwareFormat.sampleRate * 0.02)
         input.installTap(onBus: 0, bufferSize: tapFrames, format: hardwareFormat) { [weak self] buffer, time in
             let arrival = mach_absolute_time()
@@ -395,6 +392,11 @@ final class AudioEngine: VoiceSink {
             self?.processingQueue.async { [weak self] in
                 self?.handleInput(input, hostTime: hostTime, arrival: arrival, converter: converter)
             }
+        }
+
+        resources.stopInput = { [engine] in
+            engine.stop()
+            input.removeTap(onBus: 0)
         }
 
         let source = AVAudioSourceNode(format: AudioEngine.format48kMono) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
@@ -407,13 +409,19 @@ final class AudioEngine: VoiceSink {
             self.render(into: output, frames: frames)
             return noErr
         }
-        // A start that failed leaves its own behind.
-        if let sourceNode { engine.detach(sourceNode) }
         engine.attach(source)
+        resources.detachSource = { [engine] in
+            engine.disconnectNodeOutput(source)
+            engine.detach(source)
+        }
         engine.connect(source, to: engine.mainMixerNode, format: AudioEngine.format48kMono)
         engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
-        sourceNode = source
         engine.prepare()
+        try engine.start()
+        if resuming {
+            playout.resume()
+            startPlayoutDiagnostics()
+        }
     }
 
     // Keep even a full turn through all 30 numbers ordered with queued packets.
@@ -583,91 +591,21 @@ final class AudioEngine: VoiceSink {
         onEncodedPacket?(packet, frame.samples.count / 480, frame.terminator, frame.target, encodingConnection)
     }
 
-    private func withStreams<Result>(_ body: () -> Result) -> Result {
-        streamsLock.lock()
-        defer { streamsLock.unlock() }
-        return body()
-    }
-
     func receiveAudio(_ packet: AudioPacket) {
-        guard !isDeafened, let sender = packet.senderSession else { return }
-        pruneIdleStreamsIfDue()
-        guard let stream = existingStream(for: sender) ?? addStream(for: sender) else { return }
-        stream.push(packet)
-    }
-
-    private func existingStream(for sender: UInt32) -> UserStream? {
-        withStreams { streams[sender] }
-    }
-
-    private func addStream(for sender: UInt32) -> UserStream? {
-        if withStreams({ streams.count }) >= Self.maximumStreamCount {
-            pruneIdleStreams()
-            guard withStreams({ streams.count }) < Self.maximumStreamCount else { return nil }
-        }
-        guard let created = try? UserStream(session: sender) else { return nil }
-        let previousSnapshot = withStreams { () -> [UserStream] in
-            created.volume = localVolumes[sender] ?? 1.0
-            streams[sender] = created
-            return publishRenderedStreams()
-        }
-        releaseAwayFromRenderThread([previousSnapshot])
-        return created
+        if !isDeafened { playout.receiveAudio(packet) }
     }
 
     func voiceStreamsDidReset() {
-        let retired = withStreams { () -> [[UserStream]] in
-            let removed = Array(streams.values)
-            streams = [:]
-            localVolumes = [:]
-            return [removed, publishRenderedStreams()]
-        }
-        releaseAwayFromRenderThread(retired)
+        playout.reset()
     }
 
     func setVolume(_ volume: Float, for session: UInt32) {
-        withStreams {
-            localVolumes[session] = volume
-            streams[session]?.volume = volume
-        }
-    }
-
-    private func pruneIdleStreamsIfDue() {
-        guard Date().timeIntervalSince(lastPruneAt) >= Self.pruneInterval else { return }
-        pruneIdleStreams()
-    }
-
-    private func pruneIdleStreams() {
-        lastPruneAt = Date()
-        let candidates = withStreams { streams }
-        let idleSessions = candidates.filter { $0.value.isIdle }.map(\.key)
-        guard !idleSessions.isEmpty else { return }
-        let retired = withStreams { () -> [[UserStream]] in
-            var removed: [UserStream] = []
-            for session in idleSessions {
-                if let stream = streams.removeValue(forKey: session) { removed.append(stream) }
-            }
-            return [removed, publishRenderedStreams()]
-        }
-        releaseAwayFromRenderThread(retired)
-    }
-
-    private func publishRenderedStreams() -> [UserStream] {
-        let previous = renderedStreams
-        renderedStreams = Array(streams.values)
-        return previous
-    }
-
-    private func releaseAwayFromRenderThread(_ retired: [[UserStream]]) {
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.retiredStreamGracePeriod) {
-            withExtendedLifetime(retired) {}
-        }
+        playout.setVolume(volume, for: session)
     }
 
     private func render(into out: UnsafeMutablePointer<Float>, frames: Int) {
         guard !isDeafened else { return }
-        let active = withStreams { renderedStreams }
-        for stream in active { stream.mix(into: out, frames: frames, masterGain: 1) }
+        for stream in playout.activeStreams { stream.mix(into: out, frames: frames, masterGain: 1) }
         for index in 0..<frames {
             let sample = out[index]
             let magnitude = abs(sample)
@@ -685,17 +623,16 @@ final class AudioEngine: VoiceSink {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
+            guard resources.hasSession else { return }
             DiagnosticsLog.shared.add("audio", "interruption began (another app took the audio session)")
-            engine.pause()
+            resources.interrupt()
+            suspendAudio()
         case .ended:
-            guard isWanted else { return }
             let optionsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
-            DiagnosticsLog.shared.add("audio", "interruption ended (shouldResume: \(options.contains(.shouldResume)))")
-            guard options.contains(.shouldResume) else { return }
-            guard isRunning else { return start() }
-            try? AVAudioSession.sharedInstance().setActive(true)
-            scheduleRebuild(reason: "interruption ended")
+            let shouldResume = options.contains(.shouldResume)
+            DiagnosticsLog.shared.add("audio", "interruption ended (shouldResume: \(shouldResume))")
+            handle(.interruptionEnded(shouldResume: shouldResume))
         @unknown default:
             break
         }
@@ -704,7 +641,7 @@ final class AudioEngine: VoiceSink {
     private func handleRouteChange(_ note: Notification) {
         let reasonValue = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
         let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue)
-        if isRunning {
+        if resources.hasSession {
             if reason == .newDeviceAvailable, let added = Self.headsetInputs().first(where: { !knownDeviceUIDs.contains($0.uid) }) {
                 // A headset that connects mid-call takes the sound, like a phone call.
                 DiagnosticsLog.shared.add("audio", "headset connected: \(added.portName)")
@@ -717,8 +654,7 @@ final class AudioEngine: VoiceSink {
                 refreshRoute()
             }
         }
-        guard !isRebuilding else { return }
-        scheduleRebuild(reason: "route changed")
+        scheduleRebuild(reason: "route changed", resetsBackoff: reason == .newDeviceAvailable)
     }
 
     private func isConnected(_ uid: String) -> Bool {

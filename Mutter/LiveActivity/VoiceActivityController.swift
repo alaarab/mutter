@@ -19,16 +19,16 @@ final class VoiceActivityController {
         }
     }
 
-    func start(serverName: String, state: VoiceActivityAttributes.ContentState, now: Date = Date()) {
+    func start(state: VoiceActivityAttributes.ContentState, now: Date = Date()) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         if activity != nil {
-            update(state, now: now)
+            update(state, now: now, immediate: true)
             return
         }
         let leftoverActivities = Activity<VoiceActivityAttributes>.activities
         do {
             activity = try Activity.request(
-                attributes: VoiceActivityAttributes(serverName: serverName),
+                attributes: VoiceActivityAttributes(),
                 content: ActivityContent(state: state, staleDate: freshness.staleDate(publishedAt: now)),
                 pushType: nil
             )
