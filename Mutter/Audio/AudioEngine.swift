@@ -129,7 +129,6 @@ final class AudioEngine: VoiceSink {
     /// The headset chosen for this call; nil means `route`.
     @ObservationIgnored private var selectedDeviceUID: String?
     @ObservationIgnored private var knownDeviceUIDs: Set<String> = []
-    @ObservationIgnored private var pendingRebuild: DispatchWorkItem?
     @ObservationIgnored private var playoutDiagnostics: DispatchSourceTimer?
 
     private static let format48kMono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
@@ -155,8 +154,9 @@ final class AudioEngine: VoiceSink {
 
     private func observeConfigurationChanges() {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
-        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            self?.scheduleRebuild(reason: "engine configuration changed")
+        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] note in
+            guard let self, let changed = note.object as? AVAudioEngine, changed === self.engine else { return }
+            self.scheduleRebuild(reason: "engine configuration changed")
         }
     }
 
@@ -173,7 +173,7 @@ final class AudioEngine: VoiceSink {
         case .none: break
         case .start: startAudio()
         case .checkPlayback: checkPlayback()
-        case .rebuild: rebuildGraph(reason: "retry")
+        case .rebuild: scheduleRebuild(reason: "retry", immediate: true)
         }
     }
 
@@ -184,6 +184,7 @@ final class AudioEngine: VoiceSink {
             }, run: startGraph)
             lastError = nil
             // A headset already connected takes the call, as it would a phone call.
+            if let uid = selectedDeviceUID, !isConnected(uid) { selectedDeviceUID = nil }
             if selectedDeviceUID == nil { selectedDeviceUID = Self.headsetInputs().first?.uid }
             applyOutputRoute()
         } catch {
@@ -199,9 +200,6 @@ final class AudioEngine: VoiceSink {
     }
 
     private func suspendAudio() {
-        pendingRebuild?.cancel()
-        pendingRebuild = nil
-        isRebuilding = false
         playout.suspend()
         playoutDiagnostics?.cancel()
         playoutDiagnostics = nil
@@ -271,37 +269,32 @@ final class AudioEngine: VoiceSink {
             try? session.setActive(true)
         }
         if !engine.isRunning || engine.outputNode.outputFormat(forBus: 0).sampleRate == 0 {
-            rebuildGraph(reason: "playback was dead")
+            scheduleRebuild(reason: "playback was dead", immediate: true)
         }
     }
 
-    private func scheduleRebuild(reason: String) {
-        guard resources.action(for: .routeChanged) == .rebuild, !isRebuilding, pendingRebuild == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
+    private func scheduleRebuild(reason: String, newDevice: Bool = false, immediate: Bool = false) {
+        guard resources.action(for: .routeChanged) == .rebuild, !isRebuilding else { return }
+        resources.rebuilds.request(newDevice: newDevice, immediate: immediate) { [weak self] in
             self?.rebuildGraph(reason: reason)
         }
-        pendingRebuild = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
 
     private func rebuildGraph(reason: String) {
         guard resources.hasSession, !isRebuilding else { return }
-        pendingRebuild?.cancel()
-        pendingRebuild = nil
         isRebuilding = true
+        defer { isRebuilding = false }
         DiagnosticsLog.shared.add("audio", "rebuilding graph (\(reason))")
         do {
             try resources.rebuild(startGraph)
             lastError = nil
             refreshRoute()
+            resources.rebuilds.succeeded { [weak self] in self?.checkPlayback() }
         } catch {
             DiagnosticsLog.shared.add("audio", "rebuild failed: \(error.localizedDescription)")
             lastError = error.localizedDescription
             suspendAudio()
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            self?.isRebuilding = false
+            resources.rebuilds.failed { [weak self] in self?.rebuildGraph(reason: "retry") }
         }
     }
 
@@ -586,7 +579,7 @@ final class AudioEngine: VoiceSink {
                 refreshRoute()
             }
         }
-        scheduleRebuild(reason: "route changed")
+        scheduleRebuild(reason: "route changed", newDevice: reason == .newDeviceAvailable)
     }
 
     private func isConnected(_ uid: String) -> Bool {

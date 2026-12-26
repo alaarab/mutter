@@ -26,16 +26,14 @@ struct SavedServer: Identifiable, Codable, Hashable {
         return defaultUsername.isEmpty ? "Mutter" : defaultUsername
     }
 
+    func sameAccount(as other: SavedServer) -> Bool {
+        id == other.id && endpoint.matches(other.endpoint) && username == other.username
+            && identityID == other.identityID
+    }
+
     /// Whether connecting would only repeat the call to `other`.
     func joinsLike(_ other: SavedServer) -> Bool {
-        id == other.id && endpoint.matches(other.endpoint) && username == other.username
-            && identityID == other.identityID && tokens == other.tokens && credentialRevision == other.credentialRevision
-    }
-}
-
-extension ServerEndpoint {
-    func matches(_ other: ServerEndpoint) -> Bool {
-        host.lowercased() == other.host.lowercased() && port == other.port
+        sameAccount(as: other) && tokens == other.tokens && credentialRevision == other.credentialRevision
     }
 }
 
@@ -135,6 +133,18 @@ final class ServerStore {
         update(server, password: password)
     }
 
+    func save(_ server: SavedServer, password: String, defaultUsername: String,
+              updating activeServer: inout SavedServer?, client: MumbleClient) -> Bool {
+        guard save(server, password: password) else { return false }
+        let target = connectionTarget(server, defaultUsername: defaultUsername)
+        if activeServer?.sameAccount(as: target) == true {
+            client.replaceCredentials(for: target.endpoint, username: target.username,
+                                      password: password.isEmpty ? nil : password, tokens: target.tokens)
+            activeServer = target
+        }
+        return true
+    }
+
     private func update(_ server: SavedServer, password: String?) -> Bool {
         guard canSaveCredentials else { return false }
         let previous = self.server(withID: server.id)
@@ -142,29 +152,27 @@ final class ServerStore {
         let endpointChanged = previous.map { !$0.endpoint.matches(server.endpoint) } ?? false
         if endpointChanged { next.certificateFingerprint = nil }
         next.credentialRevision = previous?.credentialRevision
-        let changed = password != nil || (previous?.tokens ?? []) != next.tokens
+        let tokensChanged = (previous?.tokens ?? []) != next.tokens
         var changes: [CredentialChange] = []
-        if changed {
-            // Only the atomic metadata replacement makes either new secret visible.
-            next.credentialRevision = UUID()
-            do {
-                let passwordData: Data?
-                if let password {
-                    passwordData = password.isEmpty ? nil : Data(password.utf8)
-                } else if let previous {
-                    passwordData = try passwords.data(for: previous.credentialID.uuidString)
-                } else {
-                    passwordData = nil
-                }
-                if let passwordData {
-                    changes.append(CredentialChange(store: passwords, key: next.credentialID.uuidString, data: passwordData))
+        do {
+            var oldPassword: Data?
+            if let previous, password != nil || tokensChanged {
+                oldPassword = try passwords.data(for: previous.credentialID.uuidString)
+            }
+            var newPassword = oldPassword
+            if let password { newPassword = password.isEmpty ? nil : Data(password.utf8) }
+            if tokensChanged || newPassword != oldPassword {
+                // Only the atomic metadata replacement makes either new secret visible.
+                next.credentialRevision = UUID()
+                if let newPassword {
+                    changes.append(CredentialChange(store: passwords, key: next.credentialID.uuidString, data: newPassword))
                 }
                 if !next.tokens.isEmpty {
                     changes.append(CredentialChange(store: credentials, key: tokenKey(next.credentialID),
                                                     data: try JSONEncoder().encode(next.tokens)))
                 }
-            } catch { storageError = error.localizedDescription; return false }
-        }
+            }
+        } catch { storageError = error.localizedDescription; return false }
         var updated = servers
         if let i = updated.firstIndex(where: { $0.id == next.id }) {
             updated[i] = next
@@ -176,7 +184,7 @@ final class ServerStore {
             status[next.id] = nil
             unreachable.remove(next.id)
         }
-        if changed, let previous { retireCredentials(previous) }
+        if let previous, next.credentialRevision != previous.credentialRevision { retireCredentials(previous) }
         return true
     }
 

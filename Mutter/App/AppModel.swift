@@ -134,9 +134,17 @@ final class AppModel {
         applyAudioSettings()
     }
 
+    func saveServer(_ server: SavedServer, password: String, connect: Bool) -> Bool {
+        // Save & connect compares the new credentials with the ones used to join.
+        if connect { return servers.save(server, password: password) }
+        return servers.save(server, password: password, defaultUsername: settings.defaultUsername,
+                            updating: &activeServer, client: client)
+    }
+
     func connect(_ server: SavedServer) {
         let target = servers.connectionTarget(server, defaultUsername: settings.defaultUsername)
         if session.state.isActive, activeServer?.joinsLike(target) == true {
+            activeServer = target
             isSessionMinimized = false
             client.reconnectNow()
             return
@@ -439,7 +447,7 @@ final class AppModel {
         let state = presenceState()
         let published = liveActivity.update(state, immediate: immediate)
         remote.setNowPlaying(
-            server: state.serverName,
+            server: VoiceActivityAttributes().displayName(for: state),
             channel: state.channelName,
             muted: state.isMuted,
             speakers: state.speakers

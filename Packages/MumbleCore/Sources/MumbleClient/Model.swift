@@ -13,6 +13,10 @@ public struct ServerEndpoint: Hashable, Codable, Sendable {
     public var displayString: String {
         port == 64738 ? host : "\(host):\(port)"
     }
+
+    public func matches(_ other: ServerEndpoint) -> Bool {
+        host.lowercased() == other.host.lowercased() && port == other.port
+    }
 }
 
 public struct Channel: Identifiable, Hashable, Sendable {

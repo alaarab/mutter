@@ -83,8 +83,8 @@ if (process.platform !== 'darwin') {
     assert.match(execFileSync(liveActivity, { encoding: 'utf8', timeout: 10_000 }), /PASS/);
   });
 
-  async function runConnectedProbe(executable, ports) {
-    const child = spawn(executable, ports.map(String), { timeout: 25_000 });
+  async function runConnectedProbe(executable, args) {
+    const child = spawn(executable, args.map(String), { timeout: 25_000 });
     let output = '';
     let errors = '';
     child.stdout.on('data', chunk => output += chunk);
@@ -112,17 +112,35 @@ if (process.platform !== 'darwin') {
     assert.deepEqual(muted, [second.port]);
   });
 
-  test('native Save & connect replaces the password for automatic reconnect', { timeout: 30_000 }, async t => {
+  test('native Save & connect and plain Save supply credentials for automatic reconnect and Retry', { timeout: 30_000 }, async t => {
     const server = await startFakeServer({ port: 0, quiet: true });
     t.after(() => server.close());
+    const removed = path.join(temporary, 'first-session-removed');
+    server.once('connect', ({ session }) => {
+      server.users.get(session).socket.once('close', () => {
+        assert.equal(server.users.has(session), false);
+        fs.writeFileSync(removed, '');
+      });
+    });
     const received = [];
+    const drops = [];
+    const onText = server.onText.bind(server);
+    server.onText = (user, message) => {
+      if (message.message === 'fake-server:drop-my-connection') drops.push(received.length);
+      onText(user, message);
+    };
     const authenticate = server.authenticate.bind(server);
     server.authenticate = (user, message) => {
       received.push([message.username, message.password, message.tokens]);
       authenticate(user, message);
+      if (received.length === 4) server.password = 'fourth';
     };
-    await runConnectedProbe(credentials, [server.port]);
-    assert.deepEqual(received, ['first', 'second', 'second'].map(password => ['Alice', password, ['room']]));
+    await runConnectedProbe(credentials, [server.port, removed]);
+    assert.deepEqual(drops, [2, 3, 4]);
+    assert.deepEqual(received, [
+      ...['first', 'second', 'second'].map(password => ['Alice', password, ['room']]),
+      ...['third', 'third', 'fourth'].map(password => ['Alice', password, ['new-room']]),
+    ]);
   });
 
   for (const scenario of ['recovery', 'username', 'mute', 'roster', 'retry', 'cancel', 'no-retry']) {

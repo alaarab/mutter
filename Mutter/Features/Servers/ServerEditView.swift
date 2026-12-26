@@ -144,7 +144,7 @@ struct ServerEditView: View {
         server.identityID = identityID
         server.isFavorite = isFavorite
         server.accentIndex = accentIndex
-        guard model.servers.save(server, password: password) else { showSaveError(); return }
+        guard model.saveServer(server, password: password, connect: connect) else { showSaveError(); return }
         dismiss()
         if connect { model.connect(server) }
     }

@@ -417,6 +417,62 @@ func lifecycleChecks() throws {
     disconnect()
 }
 
+func rebuildScheduleChecks() throws {
+    var jobs: [(TimeInterval, DispatchWorkItem)] = []
+    let scheduler = AudioRebuildScheduler { jobs.append(($0, $1)) }
+    let audio = AudioResources(rebuilds: scheduler)
+    var retries = 0
+    var checks = 0
+    func retry() { retries += 1 }
+    func unexpected() { preconditionFailure("unexpected rebuild") }
+    func advance(_ delay: TimeInterval) {
+        check(jobs.count == 1 && jobs[0].0 == delay, "expected one job after \(delay)s")
+        jobs.removeFirst().1.perform()
+    }
+
+    try audio.start(activate: {}, deactivate: {}, run: {})
+    for (index, delay) in [0.3, 1, 3, 10, 10].enumerated() {
+        scheduler.failed(retry)
+        scheduler.failed(unexpected)
+        scheduler.request(unexpected)
+        scheduler.request(immediate: true, unexpected)
+        advance(delay)
+        check(retries == index + 1, "retry missing or duplicated")
+    }
+    scheduler.failed(unexpected)
+    scheduler.request(newDevice: true, retry)
+    check(jobs.removeFirst().1.isCancelled, "new device kept long backoff")
+    advance(0.3)
+    check(retries == 6, "new device did not trigger recovery")
+    scheduler.failed(unexpected)
+    scheduler.succeeded { checks += 1 }
+    check(jobs.removeFirst().1.isCancelled, "success kept a retry")
+    scheduler.request(unexpected)
+    scheduler.request(newDevice: true, unexpected)
+    check(checks == 0, "checked before the graph settled")
+    advance(0.4)
+    check(checks == 1 && jobs.isEmpty, "changes during settling need one playback check")
+    scheduler.succeeded(unexpected)
+    advance(0.4)
+
+    for end in [audio.interrupt, audio.stop] {
+        scheduler.failed(unexpected)
+        let stale = jobs.removeFirst()
+        check(stale.0 == 0.3, "success left retry backoff in place")
+        end()
+        try audio.start(activate: {}, deactivate: {}, run: {})
+        scheduler.request(retry)
+        check(stale.1.isCancelled, "old retry survived session release")
+        stale.1.perform()
+        scheduler.request(unexpected)
+        advance(0.3)
+    }
+    scheduler.succeeded(unexpected)
+    scheduler.request(unexpected)
+    audio.stop()
+    check(jobs.removeFirst().1.isCancelled, "old playback check survived disconnect")
+}
+
 func interruptionChecks() {
     let playout = VoicePlayout()
     func phrase(_ frame: UInt64) {
@@ -466,6 +522,7 @@ func interruptionChecks() {
         check(!capture.select(.normal) && capture.samples.count == 960, "discarded same-target audio")
         try startupChecks()
         try lifecycleChecks()
+        try rebuildScheduleChecks()
         interruptionChecks()
         jitterBufferChecks()
         try userStreamChecks()
