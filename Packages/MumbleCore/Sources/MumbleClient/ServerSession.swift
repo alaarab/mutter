@@ -8,8 +8,13 @@ public enum MediaState: Sendable { case ready, restoring, paused }
 @MainActor
 @Observable
 public final class ServerSession {
-    public internal(set) var mediaState: MediaState = .ready
-    public internal(set) var state: ConnectionState = .disconnected
+    @ObservationIgnored public var onMediaChange: (@MainActor (Int?) -> Void)?
+    public internal(set) var mediaState: MediaState = .ready {
+        didSet { if isConnected && mediaState != oldValue { onMediaChange?(mediaConnection) } }
+    }
+    public internal(set) var state: ConnectionState = .disconnected {
+        didSet { if isConnected || oldValue == .connected { onMediaChange?(mediaConnection) } }
+    }
     public internal(set) var lastError: ConnectionError?
     public internal(set) var endpoint: ServerEndpoint?
     public internal(set) var serverInfo = ServerInfo()

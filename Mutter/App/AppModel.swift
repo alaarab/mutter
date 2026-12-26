@@ -28,6 +28,7 @@ final class AppModel {
     private(set) var activeServer: SavedServer?
     var isSessionMinimized = false
     private(set) var whisperTarget: WhisperTarget?
+    private var whisperID: VoiceTargetID = .normal
     var isWhisperMode = false { didSet { syncTransmitTarget() } }
     private(set) var isWhisperHeld = false
 
@@ -59,6 +60,10 @@ final class AppModel {
         screenShare = viewer
         screenSharer = ScreenSharer(client: client, sender: viewer.sender) { viewer.makeConfiguration() }
         client.voiceSink = audio
+        session.onMediaChange = { [weak self] connection in
+            self?.audio.mediaConnection = connection
+            self?.refreshPresence(immediate: true)
+        }
         client.prepareMessageForDisplay = { html in HTMLText.prepareInBackground(html) }
         AppModel.shared = self
         client.onPluginData = { [weak self] plugin in
@@ -175,6 +180,7 @@ final class AppModel {
         stopTalking()
         endShares()
         client.connect(to: target.endpoint, options: options)
+        whisperTarget?.register(whisperID, with: client)
     }
 
     func quickConnect(host: String, port: UInt16, username: String) {
@@ -218,7 +224,6 @@ final class AppModel {
             applyAudioSettings()
             applyShareSettings()
             screenSharer.prepare()
-            whisperTarget?.register(with: client)
             audio.start()
             applyKeepScreenAwake()
             requestNotificationPermission()
@@ -363,14 +368,17 @@ final class AppModel {
 
     func setWhisperTarget(_ target: WhisperTarget?) {
         guard target != whisperTarget else { return }
-        if let target {
-            audio.updateCapture { [client] in target.register(with: client) }
+        if target != nil {
+            whisperID = whisperID.nextWhisper
         } else {
             setWhisperHeld(false)
             isWhisperMode = false
         }
         whisperTarget = target
-        syncTransmitTarget()
+        syncTransmitTarget { [client, whisperID] in
+            if let target { target.register(whisperID, with: client) }
+            else { client.clearVoiceTarget() }
+        }
     }
 
     func beginHoldToTalk() {
@@ -412,9 +420,9 @@ final class AppModel {
         if !held { syncTransmitTarget() }
     }
 
-    private func syncTransmitTarget() {
+    private func syncTransmitTarget(register: (() -> Void)? = nil) {
         let whisper = whisperTarget != nil && (isWhisperMode || isWhisperHeld)
-        audio.transmitTarget = whisper ? VoiceTargetID(1) : .normal
+        audio.setTransmitTarget(whisper ? whisperID : .normal, register: register)
     }
 
     var isWhisperingNow: Bool { audio.transmitTarget != .normal }

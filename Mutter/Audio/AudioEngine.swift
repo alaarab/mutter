@@ -111,7 +111,7 @@ final class AudioEngine: VoiceSink {
         }
     }
     var mixWithOthers = true { didSet { applyOutputRoute(); applyOtherAudioDucking() } }
-    var transmitTarget: VoiceTargetID = .normal { didSet { if oldValue != transmitTarget { updateCapture() } } }
+    private(set) var transmitTarget: VoiceTargetID = .normal
     var mediaConnection: Int? { didSet { if oldValue != mediaConnection { updateCapture() } } }
 
     var onEncodedPacket: ((Data, Int, Bool, VoiceTargetID, Int) -> Void)?
@@ -122,7 +122,7 @@ final class AudioEngine: VoiceSink {
     @ObservationIgnored private let processingQueue = DispatchQueue(label: "mutter.audio.encode", qos: .userInteractive)
     @ObservationIgnored private var pending = CaptureFrame()
     @ObservationIgnored private var encodingConnection: Int?
-    @ObservationIgnored private let captureStart = OSAllocatedUnfairLock(initialState: UInt64(0))
+    @ObservationIgnored private var closingAt: UInt64?
     @ObservationIgnored private var converterGeneration: UInt64 = 0
     @ObservationIgnored private var lastVoiceAt: TimeInterval = 0
     @ObservationIgnored private var streams: [UInt32: UserStream] = [:]
@@ -233,6 +233,7 @@ final class AudioEngine: VoiceSink {
     private func installCaptureState(encoder freshEncoder: OpusEncoderWrapper?) {
         encoder = freshEncoder
         pending = CaptureFrame()
+        closingAt = nil
         lastVoiceAt = 0
         openFrames = 0
         suppressor?.reset()
@@ -388,7 +389,12 @@ final class AudioEngine: VoiceSink {
         input.removeTap(onBus: 0)
         let tapFrames = AVAudioFrameCount(hardwareFormat.sampleRate * 0.02)
         input.installTap(onBus: 0, bufferSize: tapFrames, format: hardwareFormat) { [weak self] buffer, time in
-            self?.handleInput(buffer, time: time, converter: converter)
+            let arrival = mach_absolute_time()
+            let hostTime = time.isHostTimeValid ? time.hostTime : nil
+            guard let input = buffer.copy() as? AVAudioPCMBuffer else { return }
+            self?.processingQueue.async { [weak self] in
+                self?.handleInput(input, hostTime: hostTime, arrival: arrival, converter: converter)
+            }
         }
 
         let source = AVAudioSourceNode(format: AudioEngine.format48kMono) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
@@ -410,13 +416,17 @@ final class AudioEngine: VoiceSink {
         engine.prepare()
     }
 
-    /// Enqueue the registration between packets for the old and new listeners. The
-    /// tap can still be converting an old buffer, so tag its samples at the source.
-    func updateCapture(register: (() -> Void)? = nil) {
-        if let register, transmitTarget == .normal {
+    // Keep even a full turn through all 30 numbers ordered with queued packets.
+    func setTransmitTarget(_ target: VoiceTargetID, register: (() -> Void)?) {
+        if transmitTarget != target {
+            transmitTarget = target
+            updateCapture(register: register)
+        } else if let register {
             processingQueue.async { register() }
-            return
         }
+    }
+
+    private func updateCapture(register: (() -> Void)? = nil) {
         let generation = mach_absolute_time()
         let target = transmitTarget
         let connection = mediaConnection
@@ -427,24 +437,57 @@ final class AudioEngine: VoiceSink {
             mode = transmitMode == .voiceActivity ? .voiceActivity : .open
         }
         processingQueue.async {
-            let wasOpen = self.pending.gateOpen
-            if self.pending.select(target, generation: generation, mode: mode, endTalk: self.encode) {
-                self.encodingConnection = connection
-                self.suppressor?.reset()
-                self.encoder?.reset()
-                self.lastVoiceAt = 0
-                self.openFrames = 0
-                if wasOpen { self.publishGate(false) }
+            if mode == .closed, connection == self.encodingConnection, register == nil,
+               self.pending.mode == .open || self.pending.gateOpen {
+                // A press can fit entirely inside one tap. Finish it on the next
+                // delivery, or promptly even if the device stops delivering.
+                guard self.closingAt == nil else { return }
+                self.closingAt = generation
+                self.processingQueue.asyncAfter(deadline: .now() + 0.15) {
+                    if self.closingAt == generation { self.finishCapture() }
+                }
+            } else {
+                self.selectCapture(target, connection: connection, generation: generation, mode: mode)
+                register?()
             }
-            register?()
         }
-        captureStart.withLock { $0 = generation }
     }
 
-    private func handleInput(_ buffer: AVAudioPCMBuffer, time: AVAudioTime, converter: AVAudioConverter) {
-        let generation = captureStart.withLock { $0 }
-        // A tap delivered after a change may still start before it.
-        guard time.isHostTimeValid, time.hostTime >= generation else { return }
+    private func selectCapture(_ target: VoiceTargetID, connection: Int?, generation: UInt64, mode: CaptureFrame.Mode) {
+        closingAt = nil
+        let wasOpen = pending.gateOpen
+        if pending.select(target, generation: generation, mode: mode, endTalk: encode) {
+            encodingConnection = connection
+            suppressor?.reset()
+            encoder?.reset()
+            lastVoiceAt = 0
+            openFrames = 0
+            if wasOpen { publishGate(false) }
+        }
+    }
+
+    private func finishCapture() {
+        guard let closingAt else { return }
+        pending.samples += suppressor?.drain() ?? []
+        encodePending(padLast: true)
+        selectCapture(pending.target, connection: encodingConnection, generation: closingAt, mode: .closed)
+    }
+
+    private func handleInput(_ buffer: AVAudioPCMBuffer, hostTime: UInt64?, arrival: UInt64, converter: AVAudioConverter) {
+        let generation = pending.generation
+        let range = CaptureFrame.sampleRange(count: Int(buffer.frameLength), rate: buffer.format.sampleRate,
+                                             hostTime: hostTime, arrival: arrival, opened: generation,
+                                             closed: closingAt, seconds: AVAudioTime.seconds(forHostTime:))
+        defer { finishCapture() }
+        guard !range.isEmpty else { return }
+        if range.lowerBound > 0 {
+            let stride = Int(buffer.format.streamDescription.pointee.mBytesPerFrame)
+            for plane in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList) {
+                guard let data = plane.mData else { return }
+                memmove(data, data.advanced(by: range.lowerBound * stride), range.count * stride)
+            }
+        }
+        buffer.frameLength = AVAudioFrameCount(range.count)
         if converterGeneration != generation {
             converter.reset()
             converterGeneration = generation
@@ -465,12 +508,16 @@ final class AudioEngine: VoiceSink {
         }
         guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else { return }
         let samples = Array(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
-        processingQueue.async { [weak self] in self?.process(samples, generation: generation) }
+        pending.append(samples, generation: generation) { suppressor?.process($0) ?? $0 }
+        encodePending()
     }
 
-    private func process(_ samples: [Float], generation: UInt64) {
-        pending.append(samples, generation: generation) { suppressor?.process($0) ?? $0 }
+    private func encodePending(padLast: Bool = false) {
         let frameSize = 48 * frameMilliseconds
+        let remainder = pending.samples.count % frameSize
+        if padLast && remainder > 0 {
+            pending.samples += [Float](repeating: 0, count: frameSize - remainder)
+        }
         while pending.samples.count >= frameSize {
             let frame = Array(pending.samples[0..<frameSize])
             pending.samples.removeFirst(frameSize)

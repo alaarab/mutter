@@ -73,10 +73,6 @@ struct RootView: View {
         .onChange(of: model.session.state) { _, state in
             model.sessionStateDidChange(state)
         }
-        .onChange(of: model.session.mediaConnection) { _, connection in
-            model.audio.mediaConnection = connection
-            model.refreshPresence(immediate: true)
-        }
         .onChange(of: scenePhase) { _, phase in
             DiagnosticsLog.shared.add("app", "scene → \(phase)")
             if phase != .active { model.releaseHeldControls() }

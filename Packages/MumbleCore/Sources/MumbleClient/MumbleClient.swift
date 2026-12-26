@@ -96,7 +96,11 @@ public final class MumbleClient {
         case people(Set<Recipient>)
         case channel(VoiceTargetEntry, name: String)
     }
-    private var voiceTargets: [VoiceTargetID: Listeners] = [:]
+    // Capture uses the choice's ID. Roster changes can require a different
+    // wire number for that same choice while earlier datagrams are in flight.
+    private var voiceTarget: (id: VoiceTargetID, listeners: Listeners)?
+    private var slots = WhisperSlots()
+    private var wireTarget: VoiceTargetID?
     private(set) var registeredTargets: [VoiceTargetID: VoiceTargetEntry] = [:]
     /// Where you were when the connection dropped, until the server confirms the return.
     private(set) var lostChannel: Channel?
@@ -136,9 +140,7 @@ public final class MumbleClient {
             self.reconnectAttempt = 0
             self.isRestoringRoster = false
             self.listening = [:]
-            self.voiceTargets = [:]
             self.lostChannel = nil
-            self.mediaState = .ready
             self.channelsBefore = [:]
             self.usernameOverride = nil
             self.usernameInUseRetries = 0
@@ -152,6 +154,7 @@ public final class MumbleClient {
                 session.endpoint = endpoint
                 session.state = .connecting
             }
+            self.mediaState = .ready
             self.openControl()
         }
     }
@@ -272,6 +275,8 @@ public final class MumbleClient {
         talkers = [:]
         users = [:]
         registeredTargets = [:]
+        wireTarget = nil
+        slots = WhisperSlots()
         // Added to, because the connection can break again before every channel is back.
         channelsBefore.merge(channels) { $1 }
         channels = [:]
@@ -280,6 +285,7 @@ public final class MumbleClient {
         udpPingSamples = []
         voiceSink?.voiceStreamsDidReset()
         if !keepState {
+            voiceTarget = nil
             serverVersion = .unknown
             wireFormat = .legacy
         }
@@ -490,6 +496,7 @@ public final class MumbleClient {
 
         case .ping(let ping):
             if let timestamp = ping.timestamp {
+                slots.confirmControl(timestamp)
                 while let oldest = undeliveredTexts.first, oldest.pingStamp <= timestamp {
                     undeliveredTexts.removeFirst()
                     ui { $0.updateDelivery(of: oldest.id, to: .delivered) }
@@ -688,10 +695,6 @@ public final class MumbleClient {
         for channelID in state.listeningChannelRemove { user.listeningChannels.remove(channelID) }
         users[sessionID] = user
         if isNew || state.name != nil || state.hash != nil || state.userId != nil { registerVoiceTargets() }
-        if isSynced, sessionID == mySession, let lostChannel, state.channelId == lostChannel.id,
-           channels[lostChannel.id]?.name == lostChannel.name {
-            finishReturn(success: true)
-        }
 
         let synced = isSynced
         let me = mySession
@@ -725,6 +728,10 @@ public final class MumbleClient {
             }
         }
 
+        if isSynced, sessionID == mySession, let lostChannel, state.channelId == lostChannel.id,
+           channels[lostChannel.id]?.name == lostChannel.name {
+            finishReturn(success: true)
+        }
         if state.commentHash != nil && state.comment == nil {
             send(RequestBlobMessage(sessionComment: [sessionID]))
         }
@@ -797,6 +804,7 @@ public final class MumbleClient {
         switch packet {
         case .ping(let ping):
             if !viaTunnel {
+                slots.confirmUDP(ping.timestamp)
                 lastUDPReply = Date()
                 hasAskedForTunnel = false
                 let roundTrip = Double(nowMicros() &- ping.timestamp) / 1000.0
@@ -849,19 +857,25 @@ public final class MumbleClient {
         }
     }
 
+    func audioRoute(for target: VoiceTargetID, connection: Int?) -> (target: VoiceTargetID, allowsUDP: Bool)? {
+        guard mediaReady, connection == nil || connection == connectionNumber else { return nil }
+        if target == .normal || target == .serverLoopback { return (target, true) }
+        guard target == voiceTarget?.id, let wireTarget else { return nil }
+        return (wireTarget, slots.allowsUDP(wireTarget))
+    }
+
     public func sendAudio(opus: Data, frameCount: Int, isTerminator: Bool, target: VoiceTargetID = .normal, connection: Int? = nil) {
         queue.async {
-            guard self.mediaReady else { return }
-            if let connection, connection != self.connectionNumber { return }
+            guard let route = self.audioRoute(for: target, connection: connection) else { return }
             var packet = AudioPacket()
-            packet.target = target
+            packet.target = route.target
             packet.frameNumber = self.frameNumber
             packet.opusData = opus
             packet.isTerminator = isTerminator
             self.frameNumber &+= UInt64(max(1, frameCount))
             let encoded = VoiceCodec.encodeAudio(packet, format: self.wireFormat)
-            // A whisper must travel in order with the registrations that reuse its target ID.
-            if target == .normal, self.udpAvailable, let voice = self.voice, let encrypted = self.crypt.encrypt(encoded) {
+            if self.udpAvailable, route.allowsUDP, let voice = self.voice, let encrypted = self.crypt.encrypt(encoded) {
+                self.slots.sentAudio(packet.target)
                 voice.send(encrypted)
             } else {
                 self.send(UDPTunnelMessage(packet: encoded))
@@ -885,6 +899,7 @@ public final class MumbleClient {
         guard crypt.isValid, let voice else { return }
         let ping = UDPPing(timestamp: nowMicros())
         if let encrypted = crypt.encrypt(VoiceCodec.encodePing(ping, format: wireFormat)) {
+            slots.sentPing(ping.timestamp)
             voice.send(encrypted)
         }
     }
@@ -1340,10 +1355,17 @@ public final class MumbleClient {
         }
     }
 
+    public func clearVoiceTarget() {
+        queue.async {
+            self.voiceTarget = nil
+            self.registerVoiceTargets()
+        }
+    }
+
     /// Reaches this channel and nobody once it is gone.
     public func setVoiceTarget(_ id: VoiceTargetID, channel: UInt32, named name: String, links: Bool, children: Bool) {
         queue.async {
-            self.voiceTargets[id] = .channel(VoiceTargetEntry(channelId: channel, links: links, children: children), name: name)
+            self.voiceTarget = (id, .channel(VoiceTargetEntry(channelId: channel, links: links, children: children), name: name))
             self.registerVoiceTargets()
         }
     }
@@ -1352,14 +1374,14 @@ public final class MumbleClient {
     public func setVoiceTarget(_ id: VoiceTargetID, people: Set<String>) {
         queue.async {
             let targets = self.sessions(of: people).compactMap { self.users[$0].map(Recipient.init) }
-            self.voiceTargets[id] = .people(Set(targets))
+            self.voiceTarget = (id, .people(Set(targets)))
             self.registerVoiceTargets()
         }
     }
 
     public func setVoiceTarget(_ id: VoiceTargetID, recipients: Set<Recipient>) {
         queue.async {
-            self.voiceTargets[id] = .people(recipients)
+            self.voiceTarget = (id, .people(recipients))
             self.registerVoiceTargets()
         }
     }
@@ -1368,24 +1390,33 @@ public final class MumbleClient {
         users.values.filter { $0.session != mySession && people.contains($0.name) }.map(\.session).sorted()
     }
 
+    private func resolve(_ listeners: Listeners) -> VoiceTargetEntry? {
+        switch listeners {
+        case .people(let people):
+            let selected = users.values.filter { user in
+                user.session != mySession && people.contains { $0.matches(user) }
+            }
+            return selected.isEmpty ? nil : VoiceTargetEntry(sessions: selected.map(\.session).sorted())
+        case .channel(let channel, let name):
+            let isStillThere = channel.channelId.flatMap { channels[$0] }?.goes(by: name)
+            return isStillThere == true ? channel : nil
+        }
+    }
+
     private func registerVoiceTargets() {
         guard isSynced else { return }
-        for (id, listeners) in voiceTargets {
-            let entry: VoiceTargetEntry
-            switch listeners {
-            case .people(let people):
-                let selected = users.values.filter { user in
-                    user.session != mySession && people.contains { $0.matches(user) }
-                }
-                entry = VoiceTargetEntry(sessions: selected.map(\.session).sorted())
-            case .channel(let channel, let name):
-                let isStillThere = channel.channelId.flatMap { channels[$0] }?.goes(by: name)
-                entry = isStillThere == true ? channel : VoiceTargetEntry()
-            }
-            guard registeredTargets[id] != entry else { continue }
-            registeredTargets[id] = entry
-            send(VoiceTargetMessage(id: UInt32(id.rawValue), targets: [entry]))
+        let entry = voiceTarget.flatMap { resolve($0.listeners) }
+        if let id = voiceTarget?.id, let entry, registeredTargets[id] == entry { return }
+        if let wireTarget {
+            send(VoiceTargetMessage(id: UInt32(wireTarget.rawValue), targets: []))
+            slots.retire(wireTarget, after: lastPingStamp)
+            registeredTargets = [:]
+            self.wireTarget = nil
         }
+        guard let id = voiceTarget?.id, let entry, let slot = slots.available(startingAt: id) else { return }
+        wireTarget = slot
+        registeredTargets[id] = entry
+        send(VoiceTargetMessage(id: UInt32(slot.rawValue), targets: [entry]))
     }
 
     public func setLocalMute(session: UInt32, muted: Bool) {

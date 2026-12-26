@@ -4,6 +4,20 @@ import MumbleProtocol
 struct CaptureFrame {
     enum Mode { case closed, open, voiceActivity }
 
+    /// Round into the allowed interval. With no host time the last sample ends at arrival.
+    static func sampleRange(count: Int, rate: Double, hostTime: UInt64?, arrival: UInt64,
+                            opened: UInt64, closed: UInt64?, seconds: (UInt64) -> Double) -> Range<Int> {
+        func offset(_ time: UInt64) -> Double {
+            if let hostTime {
+                return time > hostTime ? min(Double(count), seconds(time - hostTime) * rate) : 0
+            }
+            return time < arrival ? max(0, Double(count) - seconds(arrival - time) * rate) : Double(count)
+        }
+        let first = Int(offset(opened).rounded(.up))
+        let end = closed.map { Int(offset($0).rounded(.down)) } ?? count
+        return first..<max(first, end)
+    }
+
     struct Packet {
         let samples: [Float]
         let target: VoiceTargetID

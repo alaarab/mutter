@@ -125,6 +125,92 @@ final class ReconnectTests: XCTestCase {
         client.disconnect()
     }
 
+    func testOnlyTheCurrentWhisperFollowsTheRosterAndReconnects() async {
+        let client = MumbleClient()
+        defer { client.disconnect() }
+        let first = VoiceTargetID.normal.nextWhisper
+        let second = first.nextWhisper
+        let signIn = signIn
+        let alice = frame(.userState) { $0.uint32(1, 2); $0.string(3, "Alice"); $0.uint32(4, 7) }
+        let left = frame(.userRemove) { $0.uint32(1, 2) }
+        let returned = frame(.userState) { $0.uint32(1, 3); $0.string(3, "Alice"); $0.uint32(4, 7) }
+        client.setVoiceTarget(first, channel: 4, named: "Private", links: false, children: false)
+        await inOneGo(client) {
+            (signIn + [alice]).forEach(client.handleControl)
+            XCTAssertEqual(client.audioRoute(for: first, connection: 0)?.target, first)
+        }
+        client.setVoiceTarget(second, people: ["Alice"])
+        await inOneGo(client) {
+            XCTAssertEqual(client.registeredTargets, [second: VoiceTargetEntry(sessions: [2])])
+            XCTAssertNil(client.audioRoute(for: first, connection: 0))
+            XCTAssertNil(client.audioRoute(for: second, connection: 1))
+            let route = client.audioRoute(for: second, connection: 0)
+            XCTAssertEqual(route?.target, second)
+            XCTAssertEqual(route?.allowsUDP, true)
+            client.handleControl(alice)
+            XCTAssertEqual(client.audioRoute(for: second, connection: 0)?.target, second, "unchanged roster caused another registration")
+            client.handleControl(left)
+            XCTAssertTrue(client.registeredTargets.isEmpty)
+            client.handleControl(returned)
+            XCTAssertEqual(client.registeredTargets, [second: VoiceTargetEntry(sessions: [3])])
+            XCTAssertEqual(client.audioRoute(for: second, connection: 0)?.target, second.nextWhisper)
+            client.handleControl(.closed)
+            XCTAssertTrue(client.registeredTargets.isEmpty)
+            (signIn + [alice]).forEach(client.handleControl)
+            XCTAssertEqual(client.registeredTargets, [second: VoiceTargetEntry(sessions: [2])])
+            XCTAssertEqual(client.audioRoute(for: second, connection: 0)?.target, second)
+        }
+        client.clearVoiceTarget()
+        await inOneGo(client) {
+            ([.closed] + signIn + [alice]).forEach(client.handleControl)
+            XCTAssertTrue(client.registeredTargets.isEmpty)
+            XCTAssertNil(client.audioRoute(for: second, connection: 0))
+        }
+    }
+
+    func testWhisperNumbersWrapWithoutReassigningLatePackets() {
+        var slots = WhisperSlots()
+        var id = VoiceTargetID.normal
+        for number in 1...30 {
+            id = id.nextWhisper
+            XCTAssertEqual(id.rawValue, UInt8(number))
+            XCTAssertEqual(slots.available(startingAt: id), id)
+            XCTAssertTrue(slots.allowsUDP(id))
+            if number == 1 { slots.sentAudio(id) }
+            slots.retire(id, after: 10)
+        }
+        let first = id.nextWhisper
+        XCTAssertEqual(first, VoiceTargetID(1))
+        XCTAssertEqual(slots.available(startingAt: first), first.nextWhisper)
+        slots.confirmControl(10)
+        XCTAssertFalse(slots.allowsUDP(first.nextWhisper), "new UDP could overtake the clear")
+        slots.confirmControl(11)
+        XCTAssertTrue(slots.allowsUDP(first.nextWhisper))
+        slots.sentPing(12)
+        slots.confirmUDP(12)
+        XCTAssertEqual(slots.available(startingAt: first), first.nextWhisper)
+        for _ in 0..<30 { slots.sentAudio(.normal) }
+        slots.sentPing(13)
+        slots.confirmUDP(12)
+        XCTAssertEqual(slots.available(startingAt: first), first.nextWhisper)
+        slots.confirmUDP(13)
+        XCTAssertEqual(slots.available(startingAt: first), first)
+        XCTAssertTrue(slots.allowsUDP(first))
+    }
+
+    func testRapidWhispersKeepOneSafeNumberWhileAllOthersAreInFlight() {
+        var slots = WhisperSlots()
+        for number in 1...29 {
+            let id = VoiceTargetID(UInt8(number))
+            XCTAssertTrue(slots.allowsUDP(id))
+            slots.sentAudio(id)
+            slots.retire(id, after: 0)
+        }
+        XCTAssertEqual(slots.available(startingAt: VoiceTargetID(1)), VoiceTargetID(30))
+        XCTAssertFalse(slots.allowsUDP(VoiceTargetID(30)))
+        XCTAssertTrue(slots.allowsUDP(.normal))
+    }
+
     func testMediaWaitsForTheRequestedChannelOrConsent() async {
         let client = MumbleClient()
         let (signIn, inPrivate, inRoot) = (signIn, me(in: 4), me(in: 0))
@@ -180,6 +266,30 @@ final class ReconnectTests: XCTestCase {
         client.disconnect()
     }
 
+    func testMediaNotificationFollowsTheConnectionWithoutAView() async {
+        let client = MumbleClient()
+        defer { client.disconnect() }
+        let (signIn, inPrivate) = (signIn, me(in: 4))
+        let returned = expectation(description: "returned to Private")
+        var changes: [Int?] = []
+        let session = client.session
+        session.onMediaChange = { [weak session] connection in
+            changes.append(connection)
+            if connection == 2 {
+                XCTAssertEqual(changes, [1, nil, nil, 2])
+                XCTAssertEqual(session?.myChannel?.id, 4)
+                returned.fulfill()
+            }
+        }
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
+        await inOneGo(client) {
+            (signIn + [inPrivate, .closed]).forEach(client.handleControl)
+            client.networkReturned()
+            (signIn + [inPrivate]).forEach(client.handleControl)
+        }
+        await fulfillment(of: [returned], timeout: 2)
+    }
+
     func testPresenceStaysPausedAfterRefusalUntilResume() async throws {
         let client = MumbleClient()
         defer { client.disconnect() }
@@ -188,21 +298,26 @@ final class ReconnectTests: XCTestCase {
         let (signIn, inPrivate) = (signIn, me(in: 4))
         XCTAssertFalse(session.voicePresence(gateOpen: true).isTransmitting)
         let refused = expectation(description: "refusal published")
-        client.queue.async {
+        let resumed = expectation(description: "resume published")
+        var changes: [Int?] = []
+        session.onMediaChange = { [weak session] connection in
+            changes.append(connection)
+            if session?.mediaState == .paused { refused.fulfill() }
+            if changes.count > 1, connection != nil { resumed.fulfill() }
+        }
+        await inOneGo(client) {
             (signIn + [inPrivate, .closed] + signIn + [refusal]).forEach(client.handleControl)
-            DispatchQueue.main.async { refused.fulfill() }
+            XCTAssertNil(client.audioRoute(for: .normal, connection: client.connectionNumber))
         }
         await fulfillment(of: [refused], timeout: 2)
+        XCTAssertEqual(changes, [0, nil, nil, nil])
         let paused = session.voicePresence(gateOpen: true)
         XCTAssertTrue(paused.isMediaPaused)
         XCTAssertFalse(paused.isTransmitting)
         let root = try XCTUnwrap(session.myChannel)
-        let resumed = expectation(description: "resume published")
         client.resumeMedia(in: root, connection: session.connectionNumber)
-        client.queue.async {
-            XCTAssertTrue(client.mediaReady)
-            DispatchQueue.main.async { resumed.fulfill() }
-        }
+        let ready = await inOneGo(client) { client.mediaReady }
+        XCTAssertTrue(ready)
         await fulfillment(of: [resumed], timeout: 2)
         XCTAssertFalse(session.voicePresence(gateOpen: true).isMediaPaused)
         XCTAssertTrue(session.voicePresence(gateOpen: true).isTransmitting)

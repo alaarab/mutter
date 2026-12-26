@@ -306,6 +306,22 @@ func userStreamChecks() throws {
 }
 
 private func captureChecks() {
+    func range(_ start: UInt64?, arrival: UInt64 = 150, closed: UInt64? = nil) -> Range<Int> {
+        CaptureFrame.sampleRange(count: 4800, rate: 48_000, hostTime: start, arrival: arrival,
+                                 opened: 100, closed: closed) { Double($0) / 1000 }
+    }
+    check(range(0).isEmpty, "sent sound recorded before pressing Talk")
+    check(range(50) == 2400..<4800, "lost the first half syllable")
+    check(range(100) == 0..<4800 && range(101) == 0..<4800, "cut into a new talk")
+    check(range(nil) == 2400..<4800, "missing host time did not use the tap duration")
+    check(range(nil, arrival: 99).isEmpty && range(nil, arrival: 201) == 0..<4800,
+          "missing host time leaked early sound or left the microphone dead")
+    check(range(50, closed: 125) == 2400..<3600 && range(nil, closed: 125) == 2400..<3600,
+          "release lost the last word or kept sound after release")
+    let fractional = CaptureFrame.sampleRange(count: 4410, rate: 44_100, hostTime: 99, arrival: 199,
+                                               opened: 100, closed: 101) { Double($0) / 1000 }
+    check(fractional == 45..<88, "fractional frames crossed a microphone boundary")
+
     let before = [Float](repeating: 1, count: 2880)
     let after = [Float](repeating: 2, count: 2880)
     let whisper = VoiceTargetID(1)
