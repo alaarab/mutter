@@ -1,5 +1,5 @@
 import { ICON } from './icons.js';
-import { el, avatar, activate, clickWithoutBubbling, keyedRows } from './ui.js';
+import { $, el, avatar, activate, clickWithoutBubbling, keyedRow, keyedRows } from './ui.js';
 import { compareByName } from './client.js';
 
 export const STATUS_CLASSES = ['speaking', 'deaf', 'muted', 'live', 'online'];
@@ -8,13 +8,14 @@ export function renderTree(container, ctx) {
   const focusedRow = focusedTreeRow(container);
   const rows = keyedRows(container);
   const root = ctx.client.rootChannel;
-  const treeContext = { ...ctx, roster: ctx.client.roster(), rendered: new Set(), rows };
+  const treeContext = { ...ctx, roster: ctx.roster ?? ctx.client.roster(), rendered: new Set(), rows };
   if (root && ctx.filter) {
     renderFiltered(treeContext);
   } else if (root) {
     renderChannel(root, 0, treeContext);
   }
   rows.commit();
+  updateUnread(container, ctx.unread);
   restoreRovingFocus(container, focusedRow);
 }
 
@@ -31,40 +32,38 @@ export function focusedTreeRow(container) {
 }
 
 export function restoreRovingFocus(container, focusedRow) {
-  const rows = treeRows(container);
-  if (!rows.length) {
-    return;
+  let target = keyedRow(container, focusedRow?.key ?? container.activeRowKey);
+  if (!target) {
+    const rows = treeRows(container);
+    if (!rows.length) return;
+    target = focusedRow ? rows[Math.min(focusedRow.index, rows.length - 1)] : rows.find(row => row.classList.contains('current')) ?? rows[0];
   }
-  const rememberedKey = focusedRow?.key ?? container.activeRowKey;
-  const fallbackIndex = Math.min(focusedRow?.index ?? 0, rows.length - 1);
-  const target =
-    rows.find((row) => row.rowKey === rememberedKey) ?? (focusedRow ? rows[fallbackIndex] : rows.find((row) => row.classList.contains('current'))) ?? rows[0];
-  for (const row of rows) {
-    row.tabIndex = row === target ? 0 : -1;
-  }
-  container.activeRowKey = target.rowKey;
+  setTabStop(container, target);
   if (focusedRow && document.activeElement !== target) {
     target.focus({ preventScroll: true });
   }
 }
 
-function focusTreeRow(container, row) {
-  if (!row) {
-    return;
-  }
-  for (const other of treeRows(container)) {
-    other.tabIndex = other === row ? 0 : -1;
-  }
+function setTabStop(container, row) {
+  const previous = keyedRow(container, container.activeRowKey);
+  if (previous && previous !== row) previous.tabIndex = -1;
+  if (row.tabIndex !== 0) row.tabIndex = 0;
   container.activeRowKey = row.rowKey;
-  row.focus();
 }
 
-function parentRow(rows, index) {
-  const level = Number(rows[index].getAttribute('aria-level'));
-  for (let candidate = index - 1; candidate >= 0; candidate -= 1) {
-    if (Number(rows[candidate].getAttribute('aria-level')) < level) {
-      return rows[candidate];
-    }
+// Both trees are flat lists. Skip group headings without collecting the
+// entire list on every arrow key repeat.
+function adjacentRow(row, direction) {
+  let next = row[direction];
+  while (next && next.role !== 'treeitem') next = next[direction];
+  return next;
+}
+
+function parentRow(row) {
+  const level = Number(row.getAttribute('aria-level'));
+  if (level === 1) return null;
+  for (let candidate = row.previousElementSibling; candidate; candidate = candidate.previousElementSibling) {
+    if (candidate.role === 'treeitem' && Number(candidate.getAttribute('aria-level')) < level) return candidate;
   }
   return null;
 }
@@ -73,10 +72,7 @@ export function bindTreeKeyboard(container) {
   container.addEventListener('focusin', (event) => {
     const row = event.target.closest?.('[role="treeitem"]');
     if (row && container.contains(row)) {
-      for (const other of treeRows(container)) {
-        other.tabIndex = other === row ? 0 : -1;
-      }
-      container.activeRowKey = row.rowKey;
+      setTabStop(container, row);
     }
   });
   container.addEventListener('keydown', (event) => {
@@ -84,34 +80,32 @@ export function bindTreeKeyboard(container) {
     if (row.getAttribute?.('role') !== 'treeitem' || event.altKey || event.ctrlKey || event.metaKey) {
       return;
     }
-    const rows = treeRows(container);
-    const index = rows.indexOf(row);
     const expanded = row.getAttribute('aria-expanded');
     switch (event.key) {
       case 'ArrowDown':
-        focusTreeRow(container, rows[index + 1]);
+        adjacentRow(row, 'nextElementSibling')?.focus();
         break;
       case 'ArrowUp':
-        focusTreeRow(container, rows[index - 1]);
+        adjacentRow(row, 'previousElementSibling')?.focus();
         break;
       case 'Home':
-        focusTreeRow(container, rows[0]);
+        treeRows(container)[0].focus();
         break;
       case 'End':
-        focusTreeRow(container, rows.at(-1));
+        treeRows(container).at(-1).focus();
         break;
       case 'ArrowRight':
         if (expanded === 'false') {
           row.toggleExpansion();
         } else if (expanded === 'true') {
-          focusTreeRow(container, rows[index + 1]);
+          adjacentRow(row, 'nextElementSibling')?.focus();
         }
         break;
       case 'ArrowLeft':
         if (expanded === 'true') {
           row.toggleExpansion();
         } else {
-          focusTreeRow(container, parentRow(rows, index));
+          parentRow(row)?.focus();
         }
         break;
       case 'Enter':
@@ -163,15 +157,21 @@ function renderChannel(channel, depth, ctx) {
   }
 }
 
-function channelCount(channel, count, ctx) {
-  if (ctx.isCurrent(channel) && ctx.unread) {
-    return { className: 'count unread', text: ctx.unread > 99 ? '99+' : String(ctx.unread) };
-  }
-  if (!count && !channel.maxUsers) return null;
+// Unread messages temporarily replace the occupancy, without invalidating
+// the keyed channel row or rebuilding either roster.
+export function updateUnread(container, unread) {
+  const badge = container.querySelector('.ch.current .count');
+  if (!badge) return;
+  badge.classList.toggle('unread', !!unread);
+  const text = unread ? (unread > 99 ? '99+' : String(unread)) : badge.dataset.occupancy;
+  if (badge.textContent !== text) badge.textContent = text;
+}
+
+function occupancyText(channel, count, ctx) {
+  if (!channel.maxUsers) return count ? String(count) : '';
   const direct = ctx.roster.users(channel.channelId).length;
-  if (!channel.maxUsers) return { className: 'count', text: String(count) };
   const capacity = `${direct}/${channel.maxUsers}`;
-  return { className: 'count', text: count > direct ? `${capacity} · ${count} total` : capacity };
+  return count > direct ? `${capacity} · ${count} total` : capacity;
 }
 
 function addChannelRow(channel, depth, ctx, { flat = false, collapsed = false, hasChildren = true } = {}) {
@@ -184,20 +184,20 @@ function addChannelRow(channel, depth, ctx, { flat = false, collapsed = false, h
     hasChildren,
     current: ctx.isCurrent(channel),
     temporary: !!channel.temporary,
-    count: channelCount(channel, ctx.roster.subtreeCount(channel.channelId), ctx),
+    occupancy: occupancyText(channel, ctx.roster.subtreeCount(channel.channelId), ctx),
   };
   ctx.rows.add(`channel:${channel.channelId}`, JSON.stringify(state), () => channelRow(state, ctx));
 }
 
-function channelRow(state, ctx) {
+function channelRow(state, { client, onToggle, onJoin, onChannel }) {
   const { current, collapsed, flat, hasChildren } = state;
-  const freshChannel = () => ctx.client.channels.get(state.channelId) ?? { channelId: state.channelId, name: state.name };
+  const freshChannel = () => client.channels.get(state.channelId) ?? { channelId: state.channelId, name: state.name };
   const row = el('div', { className: `ch${current ? ' current' : ''}${collapsed ? ' collapsed' : ''}`, role: 'treeitem', tabIndex: -1 });
   row.style.setProperty('--depth', state.depth);
   row.setAttribute('aria-level', String(state.depth + 1));
   if (hasChildren && !flat) {
     row.setAttribute('aria-expanded', String(!collapsed));
-    row.toggleExpansion = () => ctx.onToggle(freshChannel());
+    row.toggleExpansion = () => onToggle(freshChannel());
   }
 
   const disclosure = el('button', {
@@ -206,22 +206,24 @@ function channelRow(state, ctx) {
     innerHTML: ICON.chevron,
     tabIndex: -1,
   });
-  clickWithoutBubbling(disclosure, () => ctx.onToggle(freshChannel()));
+  clickWithoutBubbling(disclosure, () => onToggle(freshChannel()));
   row.append(disclosure, el('span', { className: 'hash', textContent: '#' }), el('span', { className: 'name', textContent: state.name }));
 
   if (state.temporary) {
     row.append(el('span', { className: 'flag', textContent: 'temp', title: 'Temporary channel' }));
   }
-  if (state.count) {
-    row.append(el('span', { className: state.count.className, textContent: state.count.text }));
+  if (state.occupancy) {
+    const badge = el('span', { className: 'count', textContent: state.occupancy });
+    badge.dataset.occupancy = state.occupancy;
+    row.append(badge);
   }
   if (!current) {
     const join = el('button', { type: 'button', className: 'join', innerHTML: ICON.join, tabIndex: -1 });
     join.dataset.tip = 'Join';
-    clickWithoutBubbling(join, () => ctx.onJoin(freshChannel()));
+    clickWithoutBubbling(join, () => onJoin(freshChannel()));
     row.append(join);
   }
-  activate(row, () => ctx.onChannel(row, freshChannel()));
+  activate(row, () => onChannel(row, freshChannel()));
   return row;
 }
 
@@ -282,9 +284,9 @@ function addUserRow(user, depth, ctx, channelName) {
   ctx.rows.add(`user:${user.session}`, JSON.stringify(state), () => userRow(state, ctx));
 }
 
-function userRow(state, ctx) {
+function userRow(state, { client, onUser, onWatch }) {
   const { isMe, statusText, statusClass, channelName } = state;
-  const freshUser = () => ctx.client.users.get(state.session) ?? { session: state.session, name: state.name };
+  const freshUser = () => client.users.get(state.session) ?? { session: state.session, name: state.name };
   const row = el('div', { className: `user${isMe ? ' me' : ''}${statusClass === 'speaking' ? ' talking' : ''}`, role: 'treeitem', tabIndex: -1 });
   row.dataset.session = state.session;
   row.style.setProperty('--depth', state.depth);
@@ -299,25 +301,33 @@ function userRow(state, ctx) {
   }
   const column = el('span', { className: 'col' }, name);
   if (channelName) {
-    const where = `#${channelName}${statusText ? ` · ${statusText}` : ''}`;
-    column.append(el('span', { className: `status ${statusClass}`, textContent: where }));
+    const where = statusLabel(channelName, statusText);
+    const status = el('span', { className: `status ${statusClass}`, textContent: where });
+    status.dataset.channel = channelName;
+    column.append(status);
   }
   row.append(presenceAvatar(state.name, statusClass, 's'), column);
 
   if (state.live) {
     const watch = el('button', { type: 'button', className: 'live-badge', innerHTML: ICON.screen, tabIndex: -1 });
     watch.dataset.tip = 'Watch their screen';
-    clickWithoutBubbling(watch, () => ctx.onWatch(freshUser()));
+    clickWithoutBubbling(watch, () => onWatch(freshUser()));
     row.append(watch);
   }
-  activate(row, () => ctx.onUser(row, freshUser()));
+  activate(row, () => onUser(row, freshUser()));
   return row;
+}
+
+function statusLabel(channel, status) {
+  if (!channel) return status;
+  return status ? `#${channel} · ${status}` : `#${channel}`;
 }
 
 export function refreshUser(user, ctx) {
   const [statusText, statusClass] = presence(user, ctx);
-  const rows = document.querySelectorAll(`.user[data-session="${user.session}"], .member[data-session="${user.session}"]`);
+  const rows = [keyedRow($('tree'), `user:${user.session}`), keyedRow($('memberList'), `member:${user.session}`)];
   for (const row of rows) {
+    if (!row) continue;
     row.rowSignature = null;
     row.classList.toggle('talking', statusClass === 'speaking');
     const avatarElement = row.querySelector('.avatar.presence');
@@ -330,8 +340,8 @@ export function refreshUser(user, ctx) {
       }
     }
     const status = row.querySelector('.status:not(.avatar)');
-    if (status && !status.textContent.startsWith('#')) {
-      status.textContent = statusText;
+    if (status) {
+      status.textContent = statusLabel(status.dataset.channel, statusText);
       status.className = `status ${statusClass}`;
     }
   }

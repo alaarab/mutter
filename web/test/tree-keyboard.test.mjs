@@ -33,6 +33,15 @@ test('the channel tree is operable by keyboard and keeps focus across roster upd
   assert.equal(tabbable, 1, 'exactly one tree row is in the tab order');
 
   await page.eval(`document.querySelector('#tree [role="treeitem"][tabindex="0"]').focus()`);
+  const changed = await page.eval(`(() => {
+    const observer = new MutationObserver(() => {});
+    observer.observe(document.querySelector('#tree'), { subtree: true, attributeFilter: ['tabindex'] });
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    const changes = observer.takeRecords().length;
+    observer.disconnect();
+    return changes;
+  })()`);
+  assert.equal(changed, 2, 'only the old and new tab stops change');
   await pressUntilFocused(page, 'ArrowDown', 'Games');
   assert.equal(await page.eval(`document.activeElement.getAttribute('aria-expanded')`), 'true');
 

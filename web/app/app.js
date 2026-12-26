@@ -10,7 +10,7 @@ import { settings, saveSettings, servers, rememberServer, forgetServer, collapse
 import { confirmCertificate } from './certificate.js';
 import { DEFAULT_IMAGE_LIMIT, sanitize, imageToHtml, messageText, plainText, openViewer } from './chat.js';
 import { DEFAULT_PORT } from '../src/mumble.js';
-import { renderTree, refreshUser, presence, bindTreeKeyboard } from './tree.js';
+import { renderTree, refreshUser, presence, bindTreeKeyboard, updateUnread } from './tree.js';
 import { MessageList, transcriptText, copyText } from './messages.js';
 import { markdownToHtml } from './markdown.js';
 import { renderMembers } from './members.js';
@@ -191,7 +191,7 @@ function chatVisible() {
 function clearUnread() {
   ui.unread = 0;
   $('backBadge').hidden = true;
-  scheduleRender();
+  updateUnread($('tree'), 0);
 }
 
 function showTab(name) {
@@ -542,8 +542,9 @@ function scheduleRender() {
 }
 
 function renderAll() {
-  renderTreeNow();
-  renderMembersNow();
+  const context = { ...treeContext(), roster: client.roster() };
+  renderTree($('tree'), context);
+  renderMembers($('memberList'), $('memberCount'), context);
   renderPanels();
   renderChannelHead();
   renderScope();
@@ -622,10 +623,6 @@ function renderTreeNow() {
 bindTreeKeyboard($('tree'));
 bindTreeKeyboard($('memberList'));
 
-function renderMembersNow() {
-  renderMembers($('memberList'), $('memberCount'), treeContext());
-}
-
 $('search').addEventListener('input', () => {
   ui.filter = $('search').value.trim().toLowerCase();
   renderTreeNow();
@@ -700,12 +697,10 @@ client.addEventListener('talking', (event) => {
   const user = client.users.get(event.detail.session);
   if (user) {
     refreshUser(user, treeContext());
+    if (document.body.dataset.tab === 'voice') room.refreshSpeaker(user);
   }
   renderTalkers();
   renderTalkers($('vsTalkers'));
-  if (document.body.dataset.tab === 'voice') {
-    room.render();
-  }
 });
 
 // Electron has no window.prompt, so the desktop app needs a dialog of our own.
@@ -862,7 +857,7 @@ client.addEventListener('text', (event) => {
     ui.unread++;
     $('backBadge').hidden = false;
     $('backBadge').textContent = ui.unread > 99 ? '99+' : String(ui.unread);
-    scheduleRender();
+    updateUnread($('tree'), ui.unread);
   }
   messages.append(message);
 });
@@ -1161,7 +1156,8 @@ function refreshMe() {
     refreshUser(client.myUser, treeContext());
   }
   if (document.body.dataset.tab === 'voice') {
-    room.render();
+    if (client.myUser) room.refreshSpeaker(client.myUser);
+    room.renderControls();
   }
 }
 

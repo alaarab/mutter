@@ -1351,6 +1351,8 @@ body[data-viewer-chrome="hidden"] .stage .screens.spotlight .screen-tile.spotlit
 
 .voice-strip .talkers {
   margin-left: 8px;
+  flex-shrink: 0;
+  max-width: 45%;
   gap: 6px;
 }
 
@@ -2057,6 +2059,13 @@ body[data-tab="screen"] #stage {
   color: var(--ink);
 }
 
+.composer textarea:placeholder-shown,
+.composer textarea::placeholder {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .scope {
   display: flex;
   align-items: center;
@@ -2216,7 +2225,14 @@ body[data-members="off"] #members {
   user-select: none;
 }
 
+.mcat > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mcat .n {
+  flex: none;
   font-weight: 600;
 }
 
@@ -2273,8 +2289,10 @@ body[data-members="off"] #members {
   min-height: 0;
   overflow-y: auto;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  align-content: center;
+  grid-template-columns: repeat(auto-fit, minmax(188px, 1fr));
+  /* Never compress the tracks below the aspect-ratio tiles in a full room. */
+  grid-auto-rows: max-content;
+  align-content: safe center;
   gap: 12px;
   padding: 16px;
 }
@@ -3721,26 +3739,21 @@ body[data-members="off"] #members {
     flex: 1;
   }
 
-  #paneChat {
-    position: relative;
-  }
-
   .voice-strip {
     display: flex;
-    position: absolute;
-    top: 10px;
-    right: 10px;
-    z-index: 5;
-    margin: 0;
+    order: -1;
+    margin: 8px 10px 6px;
     border-radius: 999px;
-    max-width: calc(100% - 20px);
-    box-shadow: var(--shadow-floating);
-    backdrop-filter: blur(12px);
     animation: rise var(--duration-standard) var(--ease);
   }
 
   .composer {
     margin: 0 10px 10px;
+  }
+
+  /* Short screens: the header and voice strip leave less room for a draft. */
+  .composer textarea {
+    max-height: clamp(44px, calc(100dvh - 180px), 200px);
   }
 
   .messages {
@@ -3773,10 +3786,6 @@ body[data-members="off"] #members {
 
   body[data-tab="channels"] .toasts {
     top: calc(var(--head-h) + 48px);
-  }
-
-  #paneChat:has(.voice-strip:not([hidden])) .code-block:not(.short) .code-head {
-    top: 56px;
   }
 
   body[data-tab="chat"]:has(.voice-strip:not([hidden])) .toasts {

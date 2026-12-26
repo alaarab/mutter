@@ -10,6 +10,11 @@ export function el(tag, props = {}, ...children) {
 
 const rowCaches = new WeakMap();
 
+export function keyedRow(container, key) {
+  const row = rowCaches.get(container)?.get(key);
+  return row?.parentNode === container ? row : null;
+}
+
 export function keyedRows(container) {
   const previous = rowCaches.get(container) ?? new Map();
   const next = new Map();

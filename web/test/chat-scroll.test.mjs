@@ -82,12 +82,13 @@ test('moves group only within the same destination channel', { timeout: 60_000 }
   const environment = await startEnvironment();
   t.after(() => environment.close());
   const reader = await openClient(environment, 'Reader');
-  const notices = await reader.eval(`(() => {
+  const notices = await reader.eval(`(async () => {
     for (const [name, channelId] of [['Alpha', 1], ['Bravo', 2], ['Charlie', 2]]) {
       const presence = { kind: 'move', name, channelId, channelName: 'Lounge' };
       const detail = { id: crypto.randomUUID(), date: new Date(), scope: { system: true }, presence };
       mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
     }
+    await Promise.resolve(); // Presence names are fitted together at the end of the burst.
     return [...document.querySelectorAll('#messages .row.system .content:has(.who)')].map(content => content.textContent);
   })()`);
   assert.deepEqual(notices, ['Alpha moved to Lounge', 'Bravo and Charlie moved to Lounge']);
@@ -217,4 +218,30 @@ test('the "New messages" line stands above the first unread message until the ch
   await reader.eval(`mutter.showTab('chat')`);
   assert.deepEqual(await reader.eval(afterLine), ['fourth unread'], 'going past the chat is not reading it');
   assert.deepEqual(reader.errors(), []);
+});
+
+test('chat bursts settle once and fit each group of joins only once', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Reader');
+  const result = await page.eval(`(async () => {
+    const box = document.querySelector('#messages');
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollHeight').get;
+    let reads = 0;
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, get() { reads++; return height.call(this); } });
+    const emit = fields => mutter.client.dispatchEvent(new CustomEvent('text', {
+      detail: { date: new Date(), id: crypto.randomUUID(), ...fields }
+    }));
+    for (let i = 0; i < 60; i++) emit({ senderName: 'Robin', senderSession: 99, html: 'Hello ' + i });
+    for (let i = 0; i < 40; i++) emit({ scope: { system: true }, presence: { kind: 'join', name: 'Guest ' + i } });
+    await Promise.resolve();
+    delete box.scrollHeight;
+    const group = box.lastElementChild;
+    return { reads, names: group.title.split('\\n').length, abbreviated: !!group.querySelector('.others'),
+      bottom: box.scrollHeight - box.clientHeight - box.scrollTop < 2 };
+  })()`);
+  assert.ok(result.reads <= 2, 'no per-message scroll measurements');
+  assert.equal(result.names, 40);
+  assert.ok(result.abbreviated && result.bottom);
+  assert.deepEqual(page.errors(), []);
 });
