@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inspector.WindowInspector
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -85,7 +86,8 @@ class TextFieldsTest {
         ui.waitUntil(5000) {
             ui.runOnUiThread {
                 connection =
-                    ui.activity.window.decorView.findFocus()?.onCreateInputConnection(info)
+                    WindowInspector.getGlobalWindowViews().firstOrNull { it.hasWindowFocus() }
+                        ?.findFocus()?.onCreateInputConnection(info)
             }
             connection != null
         }

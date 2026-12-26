@@ -421,7 +421,7 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                 item {
                                     OutlinedSecureTextField(
                                         turnPassword,
-                                        Modifier.fillMaxWidth(),
+                                        Modifier.fillMaxWidth().reportsDotsFor(turnPassword),
                                         label = { Text("TURN password") },
                                         textObfuscationMode = TextObfuscationMode.Hidden,
                                         keyboardOptions = SecretKeyboard,

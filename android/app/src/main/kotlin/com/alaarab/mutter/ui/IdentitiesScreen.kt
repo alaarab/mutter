@@ -179,7 +179,7 @@ fun IdentitiesScreen(app: MutterApplication) {
             SectionLabel("Import .p12")
             OutlinedSecureTextField(
                 password,
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().reportsDotsFor(password),
                 label = { Text("Certificate password") },
                 textObfuscationMode = TextObfuscationMode.Hidden,
                 keyboardOptions = SecretKeyboard,

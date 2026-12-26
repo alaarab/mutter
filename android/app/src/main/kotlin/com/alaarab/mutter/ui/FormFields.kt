@@ -11,6 +11,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -18,6 +19,11 @@ import androidx.compose.ui.unit.dp
 /** Tells the keyboard not to learn, suggest or correct what is typed. */
 internal val SecretKeyboard =
     KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password)
+
+/** A secure field draws dots, but gives accessibility services the letters without this. */
+internal fun Modifier.reportsDotsFor(state: TextFieldState) = semantics {
+    editableText = AnnotatedString("•".repeat(state.text.length))
+}
 
 @Composable
 fun FormField(
@@ -41,7 +47,7 @@ fun FormField(
     if (secret) {
         BasicSecureTextField(
             state,
-            modifier,
+            modifier.reportsDotsFor(state),
             textStyle = style,
             cursorBrush = cursor,
             textObfuscationMode = TextObfuscationMode.Hidden,
