@@ -10,12 +10,17 @@ import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import org.webrtc.*
 
+private const val OFFER_TIMEOUT_MILLISECONDS = 25_000L
+private const val WATCH_JITTER_MARGIN_MILLISECONDS = 250L
+
 data class ActiveShare(
     val id: String,
     val sender: Int,
     val title: String,
     val camera: Boolean,
-)
+) {
+    fun screenOwner(state: SessionState) = if (camera) null else state.users[sender]?.name
+}
 
 class ShareViewer(
     private val runtime: WebRtcRuntime,
@@ -27,12 +32,15 @@ class ShareViewer(
     val watching = MutableStateFlow<ActiveShare?>(null)
     val video = MutableStateFlow<VideoTrack?>(null)
     val status = MutableStateFlow("Connecting…")
+    val canRetry = MutableStateFlow(false)
     val egl: EglBase
         get() = runtime.egl
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var peer: PeerConnection? = null
-    private var tag = 0L
+    private val watchLimiter = WatchLimiter()
+    private var request: Job? = null
+    private var tag: Long? = null
     private var ready = false
     private val pendingIce = mutableListOf<IceCandidate>()
     private val foundIce = mutableListOf<IceCandidate>()
@@ -43,6 +51,7 @@ class ShareViewer(
         scope.launch {
             client.state.collect { state ->
                 if (!state.connected) return@collect
+                watchLimiter.forgetAllExcept(state.users.keys)
                 shares.update { list -> list.filter { isInMyChannel(state, it.sender) } }
                 if (watching.value?.let { isInMyChannel(state, it.sender) } == false) stop()
             }
@@ -58,7 +67,7 @@ class ShareViewer(
                     val camera = message.optString("kind") == "camera"
                     val title =
                         if (camera) "${name ?: "Someone"}'s camera"
-                        else message.optString("title", name ?: "Screen")
+                        else message.optString("title").ifBlank { "Screen" }
                     val share = ActiveShare(id, sender, title.take(512), camera)
                     shares.update {
                         val others = it.filterNot { old -> old.id == id && old.sender == sender }
@@ -73,10 +82,13 @@ class ShareViewer(
             }
             "offer" ->
                 if (
-                    watching.value?.let { it.id == id && it.sender == sender } == true &&
+                    tag != null &&
+                        watching.value?.let { it.id == id && it.sender == sender } == true &&
                         !isForAnotherWatch(message, tag)
-                )
+                ) {
+                    request?.cancel()
                     accept(message.optString("sdp"), watchTag(message))
+                }
             "ice" ->
                 if (watching.value?.let { it.id == id && it.sender == sender } == true)
                     readIceCandidates(message).forEach { candidate ->
@@ -86,18 +98,45 @@ class ShareViewer(
         }
     }
 
-    fun watch(share: ActiveShare) {
+    private fun canWatch(share: ActiveShare): Boolean {
         val state = client.state.value
-        if (!state.mediaReady || !isInMyChannel(state, share.sender)) return
+        return state.mediaReady && isInMyChannel(state, share.sender)
+    }
+
+    fun watch(share: ActiveShare) {
+        if (!canWatch(share)) return
         stop()
         watching.value = share
-        status.value = "Connecting…"
-        tag = Random.nextInt(Int.MAX_VALUE).toLong()
-        send("watch", JSONObject().withWatchTag(tag))
+        request =
+            scope.launch {
+                val wait = watchLimiter.delayMillis(share.sender)
+                if (wait > 0) {
+                    status.value = "Waiting to try again…"
+                    delay(wait + WATCH_JITTER_MARGIN_MILLISECONDS)
+                    if (!canWatch(share)) return@launch stop()
+                }
+                if (!watchLimiter.allow(share.sender)) return@launch stop()
+                status.value = "Connecting…"
+                tag = Random.nextInt(Int.MAX_VALUE).toLong()
+                send("watch", JSONObject().withWatchTag(tag))
+                delay(OFFER_TIMEOUT_MILLISECONDS)
+                leave()
+                status.value = "No response from the sharer."
+                canRetry.value = true
+            }
+    }
+
+    private fun leave() {
+        if (tag == null) return
+        signals.drop("watch")
+        send("leave")
+        tag = null
     }
 
     fun stop() {
-        send("leave")
+        request?.cancel()
+        canRetry.value = false
+        leave()
         closePeer()
         pendingIce.clear()
         watching.value = null
@@ -105,6 +144,7 @@ class ShareViewer(
 
     fun reset() {
         stop()
+        watchLimiter.clear()
         shares.value = emptyList()
         signals.clear()
     }
@@ -144,7 +184,11 @@ class ShareViewer(
         signals.send(
             listOf(share.sender),
             fields.put("t", type).put("id", share.id),
-            if (type == "answer") "answer:${share.sender}:${share.id}" else null,
+            when (type) {
+                "watch" -> "watch"
+                "answer" -> "answer:${share.sender}:${share.id}"
+                else -> null
+            },
         )
     }
 

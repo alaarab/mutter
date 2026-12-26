@@ -1,6 +1,7 @@
 package com.alaarab.mutter
 
 import android.app.NotificationManager
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -8,9 +9,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.alaarab.mutter.data.MediaState
 import com.alaarab.mutter.data.Server
+import com.alaarab.mutter.protocol.MumbleConnection
 import com.alaarab.mutter.protocol.Proto
 import com.alaarab.mutter.protocol.VoicePacket
+import com.alaarab.mutter.sharing.ScreenSharer
+import com.alaarab.mutter.sharing.SignalChannel
 import com.alaarab.mutter.sharing.SignalCodec
+import com.alaarab.mutter.sharing.WebRtcRuntime
 import com.alaarab.mutter.ui.decodedImages
 import com.alaarab.mutter.ui.photoHtml
 import java.io.ByteArrayOutputStream
@@ -31,6 +36,9 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.webrtc.CapturerObserver
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoCapturer
 
 class RobustnessTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
@@ -186,6 +194,161 @@ class RobustnessTest {
         ui.onNodeWithText("Resume voice and sharing in Root").performClick()
         ui.onNodeWithText("Watch Slides").assertIsEnabled().performClick()
         ui.runOnIdle { assertEquals("test", app.shares.watching.value?.id) }
+    }
+
+    private class TestScreen : VideoCapturer {
+        var stopped = false
+
+        override fun initialize(
+            helper: SurfaceTextureHelper,
+            context: Context,
+            observer: CapturerObserver,
+        ) {}
+        override fun startCapture(width: Int, height: Int, framesPerSecond: Int) {}
+        override fun changeCaptureFormat(width: Int, height: Int, framesPerSecond: Int) {}
+        override fun stopCapture() {
+            stopped = true
+        }
+        override fun dispose() {}
+        override fun isScreencast() = true
+    }
+
+    private inner class SharePeer(val label: String) : AutoCloseable {
+        val client = MumbleConnection(app.store, app.identities)
+        val signals = SignalChannel(client, app.scope)
+        val received = CopyOnWriteArrayList<String>()
+        val session get() = requireNotNull(client.state.value.me)
+
+        init {
+            signals.listen { _, message -> received.add(message.getString("t")) }
+            client.onPlugin = signals::receive
+            client.connect(server.copy(id = "$name-$label", username = label))
+            try {
+                ui.waitUntil(15000) {
+                    client.state.value.connected && app.client.state.value.someone(label) != null
+                }
+            } catch (failure: Throwable) {
+                close()
+                throw failure
+            }
+        }
+
+        fun send(type: String, id: String) {
+            val message = JSONObject().put("t", type).put("id", id).put("title", ScreenSharer.TITLE)
+            signals.send(listOf(requireNotNull(app.client.state.value.me)), message)
+        }
+
+        override fun close() = client.disconnect()
+    }
+
+    @Test
+    fun movingTheSharerEndsCaptureBeforeTheNewChannelCanWatch() {
+        connect()
+        val me = requireNotNull(app.client.state.value.me)
+        SharePeer("Origin").use { origin ->
+            SharePeer("Destination").use { destination ->
+                app.client.join(1)
+                origin.client.join(1)
+                ui.waitUntil(5000) {
+                    val state = app.client.state.value
+                    state.self?.channel == 1 && state.users[origin.session]?.channel == 1
+                }
+                val screen = TestScreen()
+                ui.runOnIdle { assertTrue(app.sharer.start(screen, 640, 360, 15, ScreenSharer.TITLE)) }
+                ui.waitUntil(5000) { "announce" in origin.received }
+                val id = requireNotNull(app.sharer.sharing.value).id
+                destination.client.action(9, Proto().number(1, me).number(5, 0))
+                destination.send("watch", id)
+                ui.waitUntil(5000) {
+                    "stop" in origin.received && app.client.state.value.self?.channel == 0
+                }
+                ui.runOnIdle {
+                    assertTrue(screen.stopped)
+                    assertFalse(app.sharer.isSharing)
+                    assertNull(app.sharer.sharing.value)
+                }
+                ui.onNodeWithText("Screen sharing stopped because you changed channels.")
+                    .assertIsDisplayed()
+                val marker = """{"t":"stop","id":"marker"}"""
+                app.client.sendPlugin(listOf(destination.session), SignalCodec().encode(marker.toByteArray()).single())
+                ui.waitUntil(5000) { "stop" in destination.received }
+                assertEquals(listOf("stop"), destination.received)
+            }
+        }
+    }
+
+    @Test
+    fun identicalScreenTitlesIdentifyAndWatchTheSelectedSender() {
+        connect()
+        SharePeer("First").use { first ->
+            SharePeer("Second").use { second ->
+                val peers = listOf(first, second)
+                peers.forEach { it.send("announce", "same") }
+                ui.waitUntil(5000) { app.shares.shares.value.size == 2 }
+                for (peer in peers) {
+                    ui.onNode(hasText("Watch Phone screen") and hasText(peer.label))
+                        .performScrollTo().performClick()
+                    ui.onNodeWithText("${peer.label} · Phone screen").assertIsDisplayed()
+                    assertEquals(peer.session, app.shares.watching.value?.sender)
+                    ui.waitUntil(5000) { "watch" in peer.received }
+                    ui.onNodeWithText("Close").performClick()
+                }
+                peers.forEach { assertEquals(1, it.received.count { type -> type == "watch" }) }
+            }
+        }
+    }
+
+    @Test
+    fun aFifthRapidWatchWaitsThenConnects() {
+        connect()
+        SharePeer("Screen").use { peer ->
+            val runtime = WebRtcRuntime(app)
+            val sharer = ScreenSharer(app, runtime, app.store, peer.client, peer.signals)
+            val settings = app.store.settings.value
+            try {
+                ui.runOnIdle {
+                    app.store.updateSettings { it.copy(stun = "", turn = "") }
+                    assertTrue(sharer.start(TestScreen(), 640, 360, 15, ScreenSharer.TITLE))
+                }
+                ui.waitUntil(5000) { app.shares.shares.value.size == 1 }
+                ui.runOnIdle {
+                    val share = app.shares.shares.value.single()
+                    repeat(4) {
+                        app.shares.watch(share)
+                        app.shares.stop()
+                    }
+                    app.shares.watch(share)
+                    assertEquals("Waiting to try again…", app.shares.status.value)
+                }
+                ui.waitUntil(1500) { peer.received.count { it == "watch" } == 4 }
+                ui.waitUntil(15000) { sharer.sharing.value?.viewers == 1 }
+                assertEquals(5, peer.received.count { it == "watch" })
+            } finally {
+                ui.runOnIdle {
+                    app.shares.stop()
+                    sharer.stop()
+                    runtime.factory.dispose()
+                    runtime.egl.release()
+                    app.store.saveSettings(settings)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun anUnansweredWatchOffersAnotherAttempt() {
+        connect()
+        SharePeer("Silent").use { peer ->
+            peer.send("announce", "quiet")
+            ui.waitUntil(5000) { app.shares.shares.value.size == 1 }
+            ui.onNodeWithText("Watch Phone screen").performClick()
+            ui.waitUntil(5000) { "watch" in peer.received }
+            ui.waitUntil(30000) { app.shares.status.value == "No response from the sharer." }
+            ui.onNodeWithText("No response from the sharer.").assertIsDisplayed()
+            ui.onNodeWithText("Try again").performClick()
+            ui.waitUntil(5000) { peer.received.count { it == "watch" } == 2 }
+            assertEquals("Connecting…", app.shares.status.value)
+        }
     }
 
     @Test
