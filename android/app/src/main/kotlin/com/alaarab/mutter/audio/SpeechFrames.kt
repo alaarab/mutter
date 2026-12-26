@@ -1,6 +1,8 @@
 package com.alaarab.mutter.audio
 
 import com.alaarab.mutter.data.SessionState
+import com.alaarab.mutter.data.User
+import com.alaarab.mutter.data.WhisperHold
 import com.alaarab.mutter.data.WhisperTarget
 
 internal class CaptureGate(
@@ -8,19 +10,27 @@ internal class CaptureGate(
     mode: String,
     focusAvailable: Boolean,
     held: Boolean,
-    whisperHeld: Boolean,
-    val whisper: WhisperTarget?,
+    hold: WhisperHold,
+    private val opening: Any? = null,
 ) {
+    val whisper = hold.audience
+    val origin = state.self
     val allowed =
-        focusAvailable && state.mediaReady &&
-            state.self?.let { !it.selfMute && !it.selfDeaf && !it.mute && !it.suppress } == true
+        !hold.blocked && focusAvailable && state.mediaReady &&
+            origin?.let { !it.selfMute && !it.selfDeaf && !it.mute && !it.suppress } == true
     val target =
         when {
             !allowed -> null
-            whisperHeld -> 1
+            hold.held -> 1
             mode == "continuous" || mode == "vad" || mode == "ptt" && held -> 0
             else -> null
         }
+
+    fun openedAfter(previous: CaptureGate?): Boolean =
+        target != null &&
+            (previous == null || previous.target != target || previous.opening !== opening ||
+                origin?.sameRoomAs(previous.origin) != true ||
+                target == 1 && previous.whisper != whisper)
 
     fun samples(
         before: CaptureGate,
@@ -28,10 +38,24 @@ internal class CaptureGate(
         pcm: ShortArray,
         silence: ShortArray,
     ): ShortArray {
-        if (frame.silent || before.target == null) return silence
+        if (frame.silent || before.target == null || before.opening !== opening) return silence
         if (before.target == 1 && frame.target != 1) return silence
+        if (origin?.sameRoomAs(before.origin) != true) return silence
         if (target == 1 && (before.target != 1 || before.whisper != whisper)) return silence
         return pcm
+    }
+}
+
+internal class CaptureBuffer(capacity: Int, private val readAvailable: (ShortArray) -> Int) {
+    private val queued = ShortArray(capacity)
+    private var previous: CaptureGate? = null
+
+    fun observe(gate: CaptureGate) {
+        if (gate.openedAfter(previous)) {
+            val count = readAvailable(queued)
+            check(count >= 0) { "Microphone read failed ($count)" }
+        }
+        previous = gate
     }
 }
 
@@ -41,6 +65,7 @@ data class SpeechFrame(
     val end: Boolean = false,
     val silent: Boolean = false,
     val whisper: WhisperTarget? = null,
+    val origin: User? = null,
 )
 
 /**
@@ -60,11 +85,13 @@ class SpeechFrames {
         wanted: Int?,
         allowed: Boolean,
         whisper: WhisperTarget? = null,
+        origin: User? = null,
     ): List<SpeechFrame> = buildList {
         val previous = current
         if ((whisperTail > 0 || previous == 1) && audience != whisper) {
-            whisperTail = maxOf(0, whisperTail - 1)
-            if (previous == 1) add(SpeechFrame(1, end = true, silent = true, whisper = audience))
+            whisperTail = if (allowed) maxOf(0, whisperTail - 1) else 0
+            if (previous == 1)
+                add(SpeechFrame(1, end = true, silent = true, whisper = audience, origin = origin))
             current = null
             return@buildList
         }
@@ -80,11 +107,12 @@ class SpeechFrames {
                     end = true,
                     silent = target != null || !allowed,
                     whisper = audience,
+                    origin = origin,
                 )
             )
         if (target != null) {
             audience = if (target == 1) whisper else null
-            add(SpeechFrame(target, whisper = audience))
+            add(SpeechFrame(target, whisper = audience, origin = origin))
         }
         current = target
     }

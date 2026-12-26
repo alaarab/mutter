@@ -6,6 +6,7 @@ import { populateVisualFixture } from './visual-fixture.mjs';
 
 const servers = [];
 const authenticationAttempts = new Map();
+const fullOnce = new Set();
 const voiceTransport = new Map();
 const voicePackets = new Map();
 const heldReturns = new Map();
@@ -22,6 +23,7 @@ for (const options of [
   const authenticate = server.authenticate.bind(server);
   server.authenticate = (user, message) => {
     authenticationAttempts.set(message.username, (authenticationAttempts.get(message.username) ?? 0) + 1);
+    if (fullOnce.delete(message.username)) return server.reject(user, 6, 'Server full');
     authenticate(user, message);
   };
   const receive = server.onDatagram.bind(server);
@@ -75,6 +77,9 @@ const control = net.createServer((socket) => {
         case 'denyReturn':
           heldReturns.get(command.name).finish(command.action === 'confirmReturn');
           heldReturns.delete(command.name);
+          break;
+        case 'fullOnce':
+          fullOnce.add(command.name);
           break;
         case 'drop':
           for (const server of servers) {

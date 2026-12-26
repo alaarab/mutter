@@ -28,6 +28,12 @@ import kotlinx.coroutines.flow.update
 internal fun reconnectDelay(attempt: Int): Long =
     (1000L shl attempt.coerceIn(0, 5)).coerceAtMost(30000)
 
+private const val REJECT_USERNAME_IN_USE = 5
+private const val REJECT_SERVER_FULL = 6
+
+internal fun canReconnect(synced: Boolean, rejection: Int?) =
+    synced && (rejection == null || rejection == REJECT_USERNAME_IN_USE || rejection == REJECT_SERVER_FULL)
+
 class MumbleConnection(private val store: AppStore, private val identities: Identities) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val controlSends = Dispatchers.IO.limitedParallelism(1)
@@ -43,9 +49,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     private var flagsWrite: Job? = null
     private val mutableFlagsUnsaved = MutableStateFlow(false)
     val flagsUnsaved = mutableFlagsUnsaved.asStateFlow()
-    @Volatile
-    internal var whisperTarget: WhisperTarget? = null
-        private set
+    @Volatile internal var whisperHold = WhisperHold()
+    @Volatile internal var captureOpening = Any()
     private val arrivals = AtomicLong(kotlin.random.Random.nextLong())
     private val networks = MutableStateFlow(0)
     private val lastVoiceAt = ConcurrentHashMap<Int, Long>()
@@ -71,7 +76,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     fun connect(server: Server) {
         synchronized(stateLock) {
             stopConnection()
-            whisperTarget = null
+            whisperHold = WhisperHold()
             generation++
             val previous = state.value
             val last = previous.server
@@ -131,17 +136,16 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 // A server that just hangs up gives an EOFException, which has no message.
                 val reason = error.message ?: "The connection was closed."
                 note(reason)
-                val usernameInUse = error is Rejected && error.type == REJECT_USERNAME_IN_USE
-                if (usernameInUse && synced) {
+                val rejection = (error as? Rejected)?.type
+                if (rejection == REJECT_USERNAME_IN_USE && synced) {
                     usernameInUseRetries++
                     if (usernameInUseRetries >= USERNAME_RETRIES_BEFORE_RENAME)
                         usernameOverride = "${current.username}$usernameInUseRetries"
                 }
                 if (
-                    !synced ||
+                    !canReconnect(synced, rejection) ||
                         error is MissingIdentity ||
-                        error is UntrustedCertificate ||
-                        (error is Rejected && !usernameInUse)
+                        error is UntrustedCertificate
                 ) {
                     stopAfterFailure(link, reason)
                     return@coroutineScope
@@ -332,6 +336,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     }
 
     private fun updateSelfFlags() {
+        if (state.value.self?.selfMute == true && !desiredMute) captureOpening = Any()
         mutableState.update { state ->
             state.self?.let { user ->
                 state.copy(
@@ -357,13 +362,16 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     fun whisper(target: WhisperTarget) {
         val current = state.value
         val selected =
-            if (target.people.isEmpty()) target.copy()
+            if (target.people.isEmpty()) target
             else target.copy(
                 people = emptySet(),
                 recipients = target.people.mapNotNull { current.someone(it)?.recipient }.toSet(),
             )
-        whisperTarget = selected
+        whisperHold = whisperHold.select(selected)
     }
+
+    internal val textAvailable
+        get() = active?.pace?.textAvailable == true
 
     /** Sends to your channel, or only to the person named [direct]. Returns why it could not. */
     fun sendText(html: String, direct: Recipient? = null): String? =
@@ -389,32 +397,21 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         val link = active
         val current = state.value
         if (link == null || !current.connected) return "Not connected. The message was not sent."
-        val person = direct?.let {
-            val user = current.someone(it.name) ?: return "Recipient left"
-            if (!it.matches(user)) return "Choose the recipient again."
-            user
+        val message = current.outgoingMessage(html, direct, channel)
+        if (message == null) {
+            return if (direct != null && current.someone(direct.name) == null) "Recipient left"
+            else "Choose the recipient again."
         }
-        val recipient = person?.session
+        val person = current.users[message.direct]
         // The last one is kept for a mute change.
         if (!link.pace.spend(keeping = 1))
             return "The server takes about one message a second. Try again in a moment."
         val text = Proto().text(5, html)
-        if (recipient != null) text.number(2, recipient) else text.number(3, channel)
-        val message =
-            ChatMessage(
-                sender = current.me,
-                name = current.self?.name ?: "Me",
-                html = html,
-                channel = if (recipient == null) channel else null,
-                direct = recipient,
-                own = true,
-                destination = person?.recipient,
-                channelName = current.channels[channel]?.name,
-            )
+        if (message.direct != null) text.number(2, message.direct) else text.number(3, channel)
         link.unconfirmed[message.id] = Long.MAX_VALUE
         addMessage(message, insteadOf?.id)
         scope.launch(controlSends) {
-            if (person != null && state.value.currentUser(person)?.let(person.recipient::matches) != true) {
+            if (person != null && state.value.currentUser(person) == null) {
                 link.unconfirmed.remove(message.id)
                 mutableState.update { state ->
                     state.copy(messages = state.messages.map {
@@ -460,21 +457,18 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         end: Boolean = false,
         target: Int = 0,
         whisper: WhisperTarget? = null,
+        origin: User? = state.value.self,
     ) {
         val link = active ?: return
-        val self = state.value.self ?: return
-        if (
-            !state.value.mediaReady ||
-                (!end && (self.selfMute || self.selfDeaf || self.mute || self.suppress))
-        )
-            return
+        val current = state.value
+        if (whisperHold.blocked || !current.canSendAudio(origin, end)) return
         val packet = VoiceWire.audio(opus, link.sequence.getAndAdd(2), end, target, link.modern)
         if (target == 1) {
             if (whisper == null) return
-            runCatching { link.whispers.send(state.value, whisper, packet) }.onFailure { link.close() }
+            runCatching { link.whispers.send(current, whisper, packet) }.onFailure { link.close() }
             return
         }
-        if (state.value.udp && link.crypt.valid) {
+        if (current.udp && link.crypt.valid) {
             if (runCatching { link.sendUdp(packet) }.isSuccess) return
             publish(link) { it.copy(udp = false) }
         }
@@ -847,6 +841,10 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                         val user =
                             if (isMe) told.copy(selfMute = desiredMute, selfDeaf = desiredDeaf)
                             else told
+                        if (isMe && old != null &&
+                            (old.mute && !user.mute || old.suppress && !user.suppress ||
+                                old.channel != user.channel))
+                            captureOpening = Any()
                         val choice = if (old == null) s.localChoices[user.name] else null
                         val updated = s.copy(users = s.users + (session to user.with(choice)))
                         if (isMe && f.has(5)) updated.confirmReturn() else updated
@@ -857,20 +855,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     requestMissingText(link)
                 }
             }
-            11 -> {
-                val actor = f.int(1)
-                val recipients = f.numbers(2)
-                val direct = if (recipients.isNotEmpty()) actor else null
-                addMessage(
-                    ChatMessage(
-                        sender = actor,
-                        name = state.value.users[actor]?.name ?: "Server",
-                        html = SessionLimits.messageHtml(f.text(5)),
-                        channel = f.numbers(3).firstOrNull() ?: f.numbers(4).firstOrNull(),
-                        direct = direct,
-                    )
-                )
-            }
+            11 -> addMessage(state.value.incomingMessage(f))
             12 -> {
                 val reason = denialText(f.int(5), f.text(4)).take(2000)
                 // Let sendText finish assigning the ping stamp even on a very fast refusal.
@@ -1066,7 +1051,6 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         const val SPEAKING = Long.MAX_VALUE
         private const val SPEECH_TIMEOUT_MILLIS = 300L
         private const val MAX_DATAGRAM = 2048
-        private const val REJECT_USERNAME_IN_USE = 5
         private const val USERNAME_RETRIES_BEFORE_RENAME = 2
         private const val SELF_FLAGS_CHECK_MILLIS = 2000L
         private const val SELF_FLAGS_TRIES = 5

@@ -6,11 +6,76 @@ import com.alaarab.mutter.data.MediaState
 import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.data.User
 import com.alaarab.mutter.data.WhisperTarget
+import com.alaarab.mutter.ui.photoHtml
 import org.junit.Assert.*
 import org.junit.Test
 
 class RosterTest {
     private fun Proto.fields() = Proto.parse(build())
+
+    @Test
+    fun aHeldWhisperRegistersReturningSessionsBeforeSendingAudio() {
+        val user = User(7, name = "Alice", registered = 42)
+        val audience = WhisperTarget(recipients = setOf(user.recipient))
+        val writes = mutableListOf<Pair<Int, ByteArray>>()
+        val sender = WhisperSender { type, packet -> writes.add(type to packet) }
+        val empty = SessionState()
+        val back = empty.copy(users = mapOf(8 to user.copy(session = 8)))
+        sender.send(empty, audience, byteArrayOf(1))
+        sender.send(back, audience, byteArrayOf(2))
+        sender.send(back, audience, byteArrayOf(3))
+        sender.send(empty, audience, byteArrayOf(4))
+        assertEquals(listOf(19, 19, 1, 1, 19), writes.map { it.first })
+        assertTrue(Proto.parse(writes.first().second).messages(2).isEmpty())
+        assertEquals(listOf(8), Proto.parse(writes[1].second).messages(2).single().numbers(1))
+        assertArrayEquals(byteArrayOf(2), writes[2].second)
+        assertTrue(Proto.parse(writes.last().second).messages(2).isEmpty())
+    }
+
+    @Test
+    fun privateTextPhotosAndRetriesFollowTheAccountEvenWhenItsNameIsReused() {
+        val alice = User(7, name = "Alice", registered = 42, arrival = 1)
+        val renamed = alice.updatedBy(Proto().text(3, "Alicia").fields())
+        val other = User(8, name = "Alice", registered = 43, arrival = 2)
+        val state = SessionState("connected", users = mapOf(8 to other, 7 to renamed))
+        assertEquals(0, state.outgoingMessage("public", null, 0)?.channel)
+        assertEquals(renamed, state.resolve(alice.recipient))
+        assertEquals(renamed, state.currentUser(alice))
+        val returned = renamed.copy(session = 9, arrival = 3)
+        val later = state.copy(users = mapOf(8 to other, 9 to returned))
+        assertNull(later.currentUser(alice))
+        for (html in listOf("private draft", photoHtml(byteArrayOf(1, 2, 3)))) {
+            val sent = requireNotNull(state.outgoingMessage(html, alice.recipient, 0))
+            assertEquals(7, sent.direct)
+            assertEquals(renamed.recipient, sent.destination)
+            assertNull(sent.channel)
+            val retry = requireNotNull(later.outgoingMessage(sent.html, sent.destination, 0))
+            assertEquals(9, retry.direct)
+            assertEquals(returned.recipient, retry.destination)
+            assertNull(retry.channel)
+            assertNull(later.copy(users = mapOf(8 to other)).outgoingMessage(html, alice.recipient, 0))
+        }
+        val guest = alice.copy(registered = -1)
+        for (changed in listOf(guest.copy(name = "Alicia"), guest.copy(arrival = 4))) {
+            val now = state.copy(users = mapOf(7 to changed))
+            assertNull(now.resolve(guest.recipient))
+            assertNull(now.currentUser(guest))
+        }
+    }
+
+    @Test
+    fun anOldDirectMessageCannotOpenTheSheetOfAReplacementGuest() {
+        val sam = User(7, name = "Sam", arrival = 1)
+        val call = SessionState("connected", me = 1, users = mapOf(7 to sam))
+        val message = call.incomingMessage(Proto().number(1, 7).number(2, 1).text(5, "Hi").fields())
+        assertEquals(7, message.direct)
+        val author = requireNotNull(message.author)
+        assertEquals(sam, call.resolve(author))
+        for (session in listOf(7, 9)) {
+            val replacement = sam.copy(session = session, arrival = 2)
+            assertNull(call.copy(users = mapOf(session to replacement)).resolve(author))
+        }
+    }
 
     @Test
     fun anOpenUserSheetCannotFollowAReusedSessionEvenWithTheSameName() {

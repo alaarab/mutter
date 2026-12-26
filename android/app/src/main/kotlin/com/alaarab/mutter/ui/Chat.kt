@@ -33,7 +33,6 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.alaarab.mutter.MutterApplication
 import com.alaarab.mutter.data.Recipient
 import com.alaarab.mutter.data.SessionState
+import com.alaarab.mutter.data.User
 import com.alaarab.mutter.data.readBounded
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -68,9 +68,14 @@ private val draftSaver =
     )
 
 internal val recipientSaver =
-    listSaver<Recipient?, Any>(
-        save = { if (it == null) emptyList() else listOf(it.name, it.account, it.hash, it.arrival) },
-        restore = { Recipient(it[0] as String, it[1] as Int, it[2] as String, it[3] as Long) },
+    Saver<Recipient?, Any>(
+        save = { it?.run { arrayListOf(name, account, hash, arrival) } },
+        restore = { saved ->
+            if (saved is List<*> && saved.size == 4 && saved[0] is String &&
+                saved[1] is Int && saved[2] is String && saved[3] is Long)
+                Recipient(saved[0] as String, saved[1] as Int, saved[2] as String, saved[3] as Long)
+            else Recipient(saved as? String ?: "", -1, "", 0)
+        },
     )
 
 @Composable
@@ -80,7 +85,7 @@ fun ChatScreen(
     direct: Recipient?,
     onDirectClose: () -> Unit,
     onDirect: (Recipient) -> Unit,
-    onUser: (Int) -> Unit,
+    onUser: (User) -> Unit,
 ) {
     val p = LocalPalette.current
     val landscape = windowSizeDp().height < 500.dp
@@ -88,7 +93,8 @@ fun ChatScreen(
     val draft = rememberSaveable(saver = draftSaver) { TextFieldState() }
     var error by remember { mutableStateOf<String?>(null) }
     var processing by remember { mutableStateOf(false) }
-    val recipientLeft = state.hasLeft(direct)
+    val person = direct?.let(state::resolve)
+    val recipientLeft = state.connected && direct != null && person == null
     val canSend = draft.text.isNotBlank() && state.connected && !recipientLeft
     fun send() {
         val text = draft.text.toString().trim()
@@ -130,7 +136,8 @@ fun ChatScreen(
                             when {
                                 app.client.generation != call ->
                                     "You left that server before the photo was ready."
-                                now.hasLeft(recipient) -> "Choose the recipient again."
+                                recipient != null && now.resolve(recipient) == null ->
+                                    "Choose the recipient again."
                                 now.connected &&
                                     recipient == null &&
                                     (now.channel?.id != channel ||
@@ -220,7 +227,7 @@ fun ChatScreen(
                             else
                                 Box(
                                     Modifier.clickable(onClickLabel = "View ${message.name}") {
-                                        state.someone(message.name)?.session?.let(onUser)
+                                        message.author?.let(state::resolve)?.let(onUser)
                                     }
                                 ) {
                                     Avatar(message.name, size = 30)
@@ -347,7 +354,7 @@ fun ChatScreen(
                 val scopeColor = if (direct != null) p.whisper else p.accent
                 val destination =
                     if (recipientLeft) "Recipient left"
-                    else if (direct != null) direct.name
+                    else if (direct != null) person?.name ?: direct.name
                     else state.channel?.name ?: "Channel"
                 Row(
                     Modifier.widthIn(max = if (compact) 84.dp else 112.dp)
@@ -446,9 +453,6 @@ fun ChatScreen(
         }
     }
 }
-
-private fun SessionState.hasLeft(recipient: Recipient?) =
-    connected && recipient != null && someone(recipient.name)?.let(recipient::matches) != true
 
 private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: Int): String {
     val bytes =

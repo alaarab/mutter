@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.net.Uri
+import android.text.InputType
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -78,12 +80,12 @@ class TextFieldsTest {
         fetchSemanticsNode().config[SemanticsProperties.EditableText].text
 
     /** The connection an input method gets for the focused field. */
-    private fun ime(): InputConnection {
+    private fun ime(info: EditorInfo = EditorInfo()): InputConnection {
         var connection: InputConnection? = null
         ui.waitUntil(5000) {
             ui.runOnUiThread {
                 connection =
-                    ui.activity.window.decorView.findFocus()?.onCreateInputConnection(EditorInfo())
+                    ui.activity.window.decorView.findFocus()?.onCreateInputConnection(info)
             }
             connection != null
         }
@@ -122,6 +124,7 @@ class TextFieldsTest {
         field.performClick()
         val expected = mutableListOf<String>()
         repeat(6) { round ->
+            ui.waitUntil(5000) { app.client.textAvailable }
             val text = "round $round zebra quick lazy foxes jump over eleven sleeping hounds"
             ime().swiftly(text)
             // Half by the arrow, half by the keyboard's own Send.
@@ -136,6 +139,7 @@ class TextFieldsTest {
         assertEquals(expected, sent())
 
         // A word still being composed is sent too, and does not come back afterwards.
+        ui.waitUntil(5000) { app.client.textAvailable }
         ime().let { keyboard -> ui.runOnUiThread { keyboard.setComposingText("unfinished", 1) } }
         ui.onNodeWithContentDescription("Send message").performClick()
         ui.waitUntil(5000) { sent().last() == "unfinished" }
@@ -145,6 +149,7 @@ class TextFieldsTest {
         assertEquals("", field.shown())
 
         // Plain key events, as from a hardware keyboard.
+        ui.waitUntil(5000) { app.client.textAvailable }
         instrumentation.sendStringSync("the quick brown fox 0123456789")
         ui.waitForIdle()
         assertEquals("the quick brown fox 0123456789", field.shown())
@@ -182,6 +187,7 @@ class TextFieldsTest {
         ui.onNodeWithText("Edit").performClick()
         val field = hasContentDescription("Password (optional)") and hasSetTextAction()
         scrollTo(field).performClick()
+        assertKeyboardTreatsItAsAPassword()
         instrumentation.sendStringSync(PASSWORD)
         ui.waitForIdle()
         assertHidden(ui.onNode(field), PASSWORD.length)
@@ -205,6 +211,7 @@ class TextFieldsTest {
         instrumentation.sendStringSync(name)
         ui.waitUntil(5000) { app.store.settings.value.turnUser == name }
         scrollTo(hasText("TURN password") and hasSetTextAction()).performClick()
+        assertKeyboardTreatsItAsAPassword()
         instrumentation.sendStringSync(PASSWORD)
         ui.waitUntil(5000) { app.store.settings.value.turnPassword == PASSWORD }
         assertHidden(ui.onNode(hasText("TURN password") and hasSetTextAction()), PASSWORD.length)
@@ -242,6 +249,7 @@ class TextFieldsTest {
             scrollTo(name).performClick()
             instrumentation.sendStringSync("Typed identity")
             scrollTo(secret).performClick()
+            assertKeyboardTreatsItAsAPassword()
             instrumentation.sendStringSync("wrong")
             scrollTo(hasText("Choose certificate file")).performClick()
             ui.waitUntil(5000) { picker.hits == 1 }
@@ -276,7 +284,27 @@ class TextFieldsTest {
         val node = field.fetchSemanticsNode()
         assertTrue("Not marked as a password", node.config.contains(SemanticsProperties.Password))
         assertEquals("Typed letters are missing", length, field.shown().length)
-        ui.onAllNodesWithText(PASSWORD, substring = true).assertCountEquals(0)
+        ui.waitForIdle()
+        val root = instrumentation.uiAutomation.rootInActiveWindow
+        assertNotNull("No window to read", root)
+        val exposed = root.withChildren().filter { it.text?.contains(PASSWORD) == true }.toList()
+        assertTrue("Other apps can read the password", exposed.isEmpty())
+    }
+
+    private fun AccessibilityNodeInfo.withChildren(): Sequence<AccessibilityNodeInfo> = sequence {
+        yield(this@withChildren)
+        for (index in 0 until childCount) getChild(index)?.let { yieldAll(it.withChildren()) }
+    }
+
+    /** Anything but a password type lets the keyboard correct and learn what is typed. */
+    private fun assertKeyboardTreatsItAsAPassword() {
+        val info = EditorInfo()
+        ime(info)
+        assertEquals(
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            info.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION),
+        )
+        assertEquals(0, info.inputType and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
     }
 
     private fun protectedCertificate(): File {

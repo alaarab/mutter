@@ -255,6 +255,36 @@ class RobustnessTest {
     }
 
     @Test
+    fun aFullServerOnReconnectPreservesTheRoomMuteAndDeafen() {
+        connect()
+        ui.runOnIdle { app.client.join(1) }
+        ui.waitUntil(5000) { app.client.state.value.self?.channel == 1 }
+        ui.runOnIdle { app.client.deafen(true) }
+        val previous = app.client.state.value.me
+        control("fullOnce")
+        control("drop")
+        ui.waitUntil(10000) { app.client.state.value.reconnectAttempt == 2 }
+        ui.waitUntil(15000) {
+            val state = app.client.state.value
+            state.mediaReady && state.me != previous && state.self?.channel == 1
+        }
+        assertEquals(3, control("stats").getInt("authentications"))
+        val self = requireNotNull(app.client.state.value.self)
+        assertTrue(self.selfMute)
+        assertTrue(self.selfDeaf)
+    }
+
+    @Test
+    fun aFullServerOnFirstLoginIsTerminal() {
+        control("fullOnce")
+        begin()
+        ui.runOnIdle { app.client.answerTrust(true) }
+        ui.waitUntil(5000) { app.client.state.value.status == "disconnected" }
+        assertEquals("Server full", app.client.state.value.error)
+        assertEquals(1, control("stats").getInt("authentications"))
+    }
+
+    @Test
     fun droppedConnectionsReconnectWithoutUnmuting() {
         connect()
         ui.runOnIdle { app.client.deafen(true) }

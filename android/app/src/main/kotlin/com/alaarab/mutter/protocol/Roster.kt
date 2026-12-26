@@ -1,8 +1,10 @@
 package com.alaarab.mutter.protocol
 
 import com.alaarab.mutter.data.Channel
+import com.alaarab.mutter.data.ChatMessage
 import com.alaarab.mutter.data.LocalChoice
 import com.alaarab.mutter.data.MediaState
+import com.alaarab.mutter.data.Recipient
 import com.alaarab.mutter.data.SessionLimits
 import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.data.User
@@ -95,40 +97,81 @@ internal fun SessionState.confirmReturn(): SessionState {
 internal fun SessionState.pauseReturn(): SessionState =
     if (restoring == null) this else copy(media = MediaState.Paused, restoring = null)
 
+internal fun SessionState.canSendAudio(origin: User?, end: Boolean): Boolean {
+    val user = self ?: return false
+    return mediaReady && user.sameRoomAs(origin) &&
+        (end || !user.selfMute && !user.selfDeaf && !user.mute && !user.suppress)
+}
+
 private fun SessionState.isStillThere(channel: Int, name: String) =
     channels[channel]?.goesBy(name) == true
 
-private fun SessionState.listeners(target: WhisperTarget): List<Int> =
-    if (target.recipients.isEmpty()) target.people.mapNotNull { someone(it)?.session }
-    else target.recipients.mapNotNull { person ->
-        someone(person.name)?.takeIf(person::matches)?.session
-    }
-
-/** Whether [target] has anyone to hear it now. */
-fun SessionState.canHear(target: WhisperTarget): Boolean =
-    listeners(target).isNotEmpty() ||
-        target.channel?.let { isStillThere(it, target.channelName) } == true
-
-/** The VoiceTarget message that points target 1 at [target], or at nobody when they are all gone. */
-fun SessionState.registrationOf(target: WhisperTarget): Proto {
-    val people = listeners(target)
-    val receivers = Proto()
-    people.forEach { receivers.number(1, it) }
-    if (target.channel != null && isStillThere(target.channel, target.channelName))
-        receivers.number(2, target.channel).bool(5, target.children)
-    return Proto().number(1, 1).apply { if (canHear(target)) message(2, receivers) }
+internal fun SessionState.outgoingMessage(html: String, direct: Recipient?, channel: Int): ChatMessage? {
+    val person = direct?.let { resolve(it) ?: return null }
+    return ChatMessage(
+        sender = me,
+        name = self?.name ?: "Me",
+        html = html,
+        channel = if (person == null) channel else null,
+        direct = person?.session,
+        own = true,
+        destination = person?.recipient,
+        channelName = channels[channel]?.name,
+    )
 }
 
+internal fun SessionState.incomingMessage(f: Fields): ChatMessage {
+    val actor = f.int(1)
+    val author = users[actor]?.recipient
+    return ChatMessage(
+        sender = actor,
+        author = author,
+        name = author?.name ?: "Server",
+        html = SessionLimits.messageHtml(f.text(5)),
+        channel = f.numbers(3).firstOrNull() ?: f.numbers(4).firstOrNull(),
+        direct = actor.takeIf { f.numbers(2).isNotEmpty() },
+    )
+}
+
+private fun SessionState.listeners(target: WhisperTarget): List<Int> =
+    if (target.recipients.isEmpty()) target.people.mapNotNull { someone(it)?.session }
+    else target.recipients.mapNotNull { resolve(it)?.session }
+
+private data class Registration(val sessions: List<Int>, val channel: Int?, val children: Boolean) {
+    val audible = sessions.isNotEmpty() || channel != null
+
+    fun message(): Proto {
+        val receivers = Proto()
+        sessions.forEach { receivers.number(1, it) }
+        if (channel != null) receivers.number(2, channel).bool(5, children)
+        return Proto().number(1, 1).apply { if (audible) message(2, receivers) }
+    }
+}
+
+private fun SessionState.registration(target: WhisperTarget) =
+    Registration(
+        listeners(target),
+        target.channel?.takeIf { isStillThere(it, target.channelName) },
+        target.children,
+    )
+
+/** Whether [target] has anyone to hear it now. */
+fun SessionState.canHear(target: WhisperTarget): Boolean = registration(target).audible
+
+/** The VoiceTarget message that points target 1 at [target], or at nobody when they are all gone. */
+fun SessionState.registrationOf(target: WhisperTarget): Proto = registration(target).message()
+
 internal class WhisperSender(private val write: (Int, ByteArray) -> Unit) {
-    private var registered: WhisperTarget? = null
+    private var registered: Registration? = null
 
     @Synchronized
     fun send(state: SessionState, audience: WhisperTarget, packet: ByteArray) {
-        if (registered !== audience) {
-            write(19, state.registrationOf(audience).build())
-            registered = audience
+        val registration = state.registration(audience)
+        if (registration != registered) {
+            write(19, registration.message().build())
+            registered = registration
         }
-        write(1, packet)
+        if (registration.audible) write(1, packet)
     }
 }
 

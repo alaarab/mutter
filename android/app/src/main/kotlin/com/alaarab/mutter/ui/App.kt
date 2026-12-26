@@ -111,10 +111,10 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
             pendingServer = null
         }
 
-    fun showUser(id: Int) {
-        user = session.users[id] ?: return
+    fun showUser(selected: User) {
+        user = selected
         sheet = "user"
-        session.users[id]?.channel?.let { app.client.action(20, Proto().number(1, it)) }
+        app.client.action(20, Proto().number(1, selected.channel))
     }
     fun connect(server: Server) {
         val permissions = buildList {
@@ -312,7 +312,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                         }
                                     },
                                     onJoin = app.client::join,
-                                    onUser = ::showUser,
+                                    onUser = { session.users[it]?.let(::showUser) },
                                     onChannel = {
                                         channel = it
                                         app.client.action(20, Proto().number(1, it))

@@ -5,7 +5,7 @@ set -euo pipefail
 
 sdk="${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}"
 image="system-images/android-36/google_apis/x86_64"
-tests="${ANDROID_TEST_CLASSES:-com.alaarab.mutter.TextFieldsTest,com.alaarab.mutter.EditorTest,com.alaarab.mutter.RobustnessTest}"
+tests="${ANDROID_TEST_CLASSES:-com.alaarab.mutter.TextFieldsTest,com.alaarab.mutter.EditorTest,com.alaarab.mutter.RobustnessTest,com.alaarab.mutter.ChatRestorationTest}"
 adb=("$sdk/platform-tools/adb" -s emulator-5584)
 results="$PWD/android-results"
 work="$(mktemp -d)"

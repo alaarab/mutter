@@ -87,12 +87,16 @@ data class User(
 ) {
     val recipient
         get() = Recipient(name, registered, hash, arrival)
+
+    fun sameRoomAs(other: User?) =
+        other != null && session == other.session && arrival == other.arrival && channel == other.channel
 }
 
 data class Recipient(val name: String, val account: Int, val hash: String, val arrival: Long) {
     fun matches(user: User): Boolean =
-        name == user.name && when {
+        when {
             account >= 0 -> account == user.registered
+            name != user.name -> false
             hash.isNotBlank() -> hash == user.hash
             else -> arrival != 0L && arrival == user.arrival
         }
@@ -106,6 +110,18 @@ data class WhisperTarget(
     val channelName: String = "",
     val children: Boolean = false,
 )
+
+internal data class WhisperHold(
+    val audience: WhisperTarget? = null,
+    val held: Boolean = false,
+    val blocked: Boolean = false,
+) {
+    fun select(target: WhisperTarget) =
+        if (target == audience) this else copy(audience = target, blocked = blocked || held)
+
+    fun button(down: Boolean) =
+        if (down == held) this else copy(held = down, blocked = blocked && !down)
+}
 
 /** How loud someone is for you alone. */
 data class LocalChoice(val mute: Boolean, val volume: Float)
@@ -124,6 +140,7 @@ data class ChatMessage(
     /** The connection was lost before the server had it. */
     val isLost: Boolean = false,
     val refusal: String? = null,
+    val author: Recipient? = null,
 )
 
 data class CertificatePrompt(
@@ -184,12 +201,15 @@ data class SessionState(
     fun currentUser(selected: User?): User? {
         if (!connected || selected == null) return null
         return users[selected.session]?.takeIf {
-            it.arrival == selected.arrival && it.name == selected.name
+            it.arrival == selected.arrival && selected.recipient.matches(it)
         }
     }
 
     /** Someone else by their name, which is theirs alone here. Session numbers pass to other people. */
     fun someone(name: String): User? = users.values.firstOrNull { it.name == name && it.session != me }
+
+    fun resolve(recipient: Recipient): User? =
+        users.values.firstOrNull { it.session != me && recipient.matches(it) }
 
     fun can(permission: Long, channel: Int? = null): Boolean {
         val value = if (channel == null) permissions else channels[channel]?.permissions ?: 0L
