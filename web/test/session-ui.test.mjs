@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep, CANVAS_SHARE } from './harness.mjs';
+import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep, CANVAS_SHARE, CONTROLLED_FRAMER } from './harness.mjs';
 import { startFakeServer } from './fake-server.mjs';
 import { frame, MessageType } from '../src/mumble.js';
 import { Writer } from '../src/protobuf.js';
@@ -237,6 +237,13 @@ test('releasing Command ends push to talk when the talk key release is missing',
   await page.key('MetaLeft', 'Meta');
   assert.equal(await page.eval('mutter.audio.pttPressed'), false);
   await page.waitFor('!mutter.audio.isTransmitting');
+  const pointer = type => page.eval(`document.getElementById('pttBtn').dispatchEvent(new PointerEvent('${type}'))`);
+  await pointer('pointerdown');
+  await page.waitFor('mutter.audio.isTransmitting');
+  await page.key('MetaLeft', 'Meta');
+  assert.equal(await page.eval('mutter.audio.pttPressed && mutter.audio.isTransmitting'), true);
+  await pointer('pointerup');
+  await page.waitFor('!mutter.audio.pttPressed && !mutter.audio.isTransmitting');
   assert.deepEqual(page.errors(), []);
 });
 
@@ -288,28 +295,9 @@ test('opening excludes closed samples and explicit stops send silence before the
     beforeConnect: page => page.eval(`(async () => {
       mutter.settings.transmitMode = 'ptt';
       mutter.settings.noiseSuppression = 'off';
-      const queued = [];
-      window.AudioWorkletProcessor = class {
-        port = { postMessage: data => queued.push(data) };
-      };
-      window.registerProcessor = (name, processor) => {
-        if (name === 'mutter-framer') window.Framer = processor;
-      };
-      await import('/app/worklets.js');
-      window.AudioWorkletNode = class extends AudioWorkletNode {
-        constructor(context, name, options) {
-          super(context, name, options);
-          if (name !== 'mutter-framer') return;
-          const framer = new Framer();
-          const port = { postMessage: data => framer.port.onmessage({ data }) };
-          Object.defineProperty(this, 'port', { value: port });
-          window.feed = samples => framer.process([[samples]]);
-          window.deliver = () => queued.splice(0).forEach(data => port.onmessage({ data }));
-        }
-      };
+      ${CONTROLLED_FRAMER}
       window.packets = [];
       window.peaks = [];
-      window.encoded = 0;
       const decoder = new AudioDecoder({
         output(audio) {
           const samples = new Float32Array(audio.numberOfFrames);
@@ -324,11 +312,6 @@ test('opening excludes closed samples and explicit stops send silence before the
         decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: packets.length * 20000, data: bytes }));
         packets.push(end);
       };
-      const encode = AudioEncoder.prototype.encode;
-      AudioEncoder.prototype.encode = function (frame) {
-        encoded++;
-        encode.call(this, frame);
-      };
     })()`),
   });
   await page.waitFor('!!window.feed && mutter.audio.running');
@@ -340,23 +323,69 @@ test('opening excludes closed samples and explicit stops send silence before the
     const beforeSound = await page.eval(`(() => {
       const { audio } = mutter;
       const marker = Float32Array.from({ length: 1600 }, (_, i) => 0.75 * Math.sin(i / 6));
-      const before = encoded;
+      const before = encoded.length;
       feed(marker);
       ${open};
       feed(new Float32Array(320));
       deliver();
       ${close};
-      const count = encoded - before;
+      deliver();
+      const count = encoded.length - before;
       feed(marker.subarray(0, 960));
       deliver();
       return count;
     })()`);
     assert.equal(beforeSound, 2, close);
-    await page.waitFor('peaks.length === encoded', { label: 'decoded both outgoing packets' });
+    await page.waitFor('peaks.length === encoded.length', { label: 'decoded both outgoing packets' });
     assert.deepEqual(await page.eval('packets.slice(-2)'), [false, true], close);
     const peaks = await page.eval('window.peaks.slice(-2)');
     assert.ok(peaks.every(peak => peak < 0.01), `${open} / ${close} leaked the marker: ${peaks}`);
   }
+  for (const [full, crossing] of [[2, false], [0, false], [0, true]]) {
+    const frames = await page.eval(`(() => {
+      const before = encoded.length;
+      mutter.audio.setPTT(true);
+      feed(new Float32Array(${full} * 960).fill(0.125));
+      deliver();
+      feed(new Float32Array(896).fill(0.25));
+      if (${crossing}) window.beforeFinish = () => feed(new Float32Array(128).fill(-0.5));
+      mutter.audio.setPTT(false);
+      feed(new Float32Array(960).fill(-0.5));
+      deliver();
+      return encoded.slice(before).map(frame => [frame[0], frame[895], frame[896], Math.min(...frame)]);
+    })()`);
+    assert.deepEqual(frames, [
+      ...Array(full).fill([0.125, 0.125, 0.125, 0.125]),
+      [0.25, 0.25, 0, 0], [0, 0, 0, 0],
+    ]);
+  }
+  await page.waitFor('peaks.length === encoded.length');
+  assert.deepEqual(await page.eval('packets.slice(-8)'), [false, false, false, true, false, true, false, true]);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('voice activity sends both confirming frames and discards isolated or muted attempts', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker', {
+    beforeConnect: page => page.eval(`(async () => {
+      ${CONTROLLED_FRAMER}
+      Object.assign(mutter.settings, { transmitMode: 'vad', noiseSuppression: 'off', autoSensitivity: false });
+    })()`),
+  });
+  await page.waitFor('!!window.feed && mutter.audio.running');
+  assert.deepEqual(await page.eval(`(() => {
+    const say = value => { feed(new Float32Array(960).fill(value)); deliver(); };
+    say(0.5);
+    say(0);
+    say(0.75);
+    mutter.audio.setMuted(true);
+    mutter.audio.setMuted(false);
+    say(0.125);
+    const before = encoded.length;
+    say(0.25);
+    return [before, ...encoded.map(frame => frame[0])];
+  })()`), [0, 0.125, 0.25]);
   assert.deepEqual(page.errors(), []);
 });
 

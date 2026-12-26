@@ -18,6 +18,12 @@ const OPAQUE_LABEL = /^[\w+/=-]{16,}$/;
 
 const splitList = (text) => (text ?? '').split(/[\s,]+/).filter(Boolean);
 
+export function turnHosts(url) {
+  const hosts = splitList(url).map(entry =>
+    entry.replace(/^turns?:(?:\/\/)?/i, '').split('?')[0].replace(/:\d+$/, '').toLowerCase());
+  return [...new Set(hosts)].sort().join(' ');
+}
+
 function refillWatchBucket(buckets, session, now) {
   const bucket = buckets.get(session) ?? { tokens: WATCH_BUCKET.burst, at: now, warned: false };
   bucket.tokens = Math.min(WATCH_BUCKET.burst, bucket.tokens + ((now - bucket.at) / 1000) * WATCH_BUCKET.rate);

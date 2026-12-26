@@ -1,6 +1,6 @@
 import { MumbleClient } from './client.js';
 import { AudioEngine, MICROPHONE_BLOCKED } from './audio.js';
-import { ScreenShare, probeIce } from './share.js';
+import { ScreenShare, probeIce, turnHosts } from './share.js';
 import { mountStage } from './stage.js';
 import { mountRoom } from './room.js';
 import { applyTheme } from './themes.js';
@@ -1279,12 +1279,12 @@ window.addEventListener('keydown', (event) => {
   if (event.code === settings.pttKey && ui.inSession && !blockedByTyping) {
     event.preventDefault();
     if (!event.repeat) {
-      audio.setPTT(true);
+      audio.setPTT(true, 'keyboard');
     }
   }
 });
 window.addEventListener('keyup', (event) => {
-  if (audio.pttPressed && (event.code === settings.pttKey || event.key === 'Meta')) {
+  if (audio.pttSource === 'keyboard' && (event.code === settings.pttKey || event.key === 'Meta')) {
     event.preventDefault();
     audio.setPTT(false);
   }
@@ -1501,10 +1501,6 @@ $('outSelect').onchange = async () => {
   saveSettings();
 };
 
-function turnHost(url) {
-  return url.replace(/^turns?:(?:\/\/)?/i, '').split('?')[0].replace(/:\d+$/, '').toLowerCase();
-}
-
 for (const [id, key] of [
   ['turnUrl', 'url'],
   ['turnUser', 'username'],
@@ -1512,7 +1508,7 @@ for (const [id, key] of [
 ]) {
   $(id).onchange = () => {
     const value = $(id).value.trim();
-    if (key === 'url' && settings.turn.url && turnHost(settings.turn.url) !== turnHost(value)) {
+    if (key === 'url' && settings.turn.url && turnHosts(settings.turn.url) !== turnHosts(value)) {
       $('turnUser').value = settings.turn.username = '';
       $('turnPass').value = settings.turn.credential = '';
     }

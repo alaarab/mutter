@@ -94,6 +94,28 @@ test('TURN credentials follow the relay host across changes of scheme, port and 
   }
   await change('turnUrl', 'turns:other.invalid:443?transport=tcp');
   assert.deepEqual(await page.eval(credentials), ['', '', '', '']);
+  const first = 'turn:a.invalid:3478?transport=udp';
+  await change('turnUrl', first + ',turn:b.invalid:3478');
+  await change('turnUser', 'Guest');
+  await change('turnPass', 'second');
+  await change('turnUrl', 'turns:B.invalid:443 ' + first);
+  assert.deepEqual(await page.eval(credentials), ['Guest', 'second', 'Guest', 'second']);
+  await change('turnUrl', first + ',turn:b.invalid:3478');
+  await change('turnUrl', first + ',turn:c.invalid:3478');
+  assert.deepEqual(await page.eval(credentials), ['', '', '', '']);
+  assert.deepEqual(await page.eval(`(async () => {
+    let servers;
+    window.RTCPeerConnection = class {
+      constructor(config) { servers = config.iceServers; }
+      createDataChannel() {}
+      createOffer() {}
+      setLocalDescription() { this.onicecandidate({ candidate: null }); }
+      close() {}
+    };
+    const { probeIce } = await import('/app/share.js');
+    await probeIce({ turn: mutter.settings.turn });
+    return servers;
+  })()`), [{ urls: first }, { urls: 'turn:c.invalid:3478' }]);
 });
 
 test('browser recovers malformed saved data and treats server hostnames consistently', { timeout: 60_000 }, async t => {
