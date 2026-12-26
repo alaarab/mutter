@@ -2,6 +2,7 @@ name: design
 
 on:
   push:
+    branches: [main]
     paths: ['design/**', 'scripts/generate-themes.mjs', 'web/app/**', 'Mutter/Shared/ThemeCatalog.swift', 'Mutter/Resources/Assets.xcassets/**', '.github/workflows/design.yml']
   pull_request:
     paths: ['design/**', 'scripts/generate-themes.mjs', 'web/app/**', 'Mutter/Shared/ThemeCatalog.swift', 'Mutter/Resources/Assets.xcassets/**', '.github/workflows/design.yml']
