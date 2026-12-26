@@ -844,6 +844,8 @@ test('two open tabs keep what the other one saved', { timeout: 60_000 }, async (
   const two = await openClient(environment, 'Bravo');
   const store = (page, script) => page.eval(`import('/app/store.js').then(async (store) => { ${script} })`);
   await store(two, `store.rememberServer({ host: 'other.example', port: 64738, username: 'Bravo' }); store.settings.pttKey = 'F13'; store.saveSettings();`);
+  // Chrome passes what one tab saved to the other's process a moment later.
+  await one.waitFor(`localStorage.getItem('mutter.servers')?.includes('other.example') && localStorage.getItem('mutter.settings')?.includes('F13')`);
   await store(one, `store.rememberServer({ host: 'third.example', port: 64738, username: 'Alpha' }); store.settings.textSize = 17; store.saveSettings();`);
   const saved = await one.eval(`['mutter.servers', 'mutter.settings'].map((key) => JSON.parse(localStorage.getItem(key)))`);
   assert.deepEqual(saved[0].map(({ host }) => host), ['third.example', 'other.example', '127.0.0.1']);
