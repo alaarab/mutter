@@ -135,16 +135,13 @@ final class AppModel {
     }
 
     func connect(_ server: SavedServer) {
-        var target = server
-        if target.username.isEmpty { target.username = settings.defaultUsername.isEmpty ? "Mutter" : settings.defaultUsername }
+        let target = servers.connectionTarget(server, defaultUsername: settings.defaultUsername)
         if session.state.isActive, activeServer?.joinsLike(target) == true {
             isSessionMinimized = false
             client.reconnectNow()
             return
         }
-        var options = ConnectionOptions(username: target.username, password: servers.password(for: target))
-        options.tokens = target.tokens
-        options.expectedFingerprint = target.certificateFingerprint ?? servers.pinnedFingerprint(for: target.endpoint)
+        var options = servers.connectionOptions(for: target)
         options.osVersion = UIDevice.current.systemVersion
         options.clientRelease = "Mutter \(Bundle.main.shortVersion ?? "0.1")"
         options.selfDeaf = settings.rememberedSelfDeaf
@@ -179,13 +176,7 @@ final class AppModel {
 
     func quickConnect(host: String, port: UInt16, username: String) {
         let endpoint = ServerEndpoint(host: host, port: port)
-        if let existing = servers.server(for: endpoint, username: username) {
-            connect(existing)
-            return
-        }
-        let server = SavedServer(name: "", host: host, port: port, username: username, isFavorite: false)
-        servers.upsert(server)
-        connect(server)
+        connect(servers.quickConnectServer(for: endpoint, username: username, defaultUsername: settings.defaultUsername))
     }
 
     var isShowingLostSession: Bool {
@@ -414,7 +405,7 @@ final class AppModel {
 
     private func startPresence() {
         remote.activate()
-        liveActivity.start(serverName: activeServer?.displayName ?? session.endpoint?.displayString ?? "Mutter", state: presenceState())
+        liveActivity.start(state: presenceState())
         presenceTimer?.invalidate()
         presenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshPresence() }
@@ -431,16 +422,14 @@ final class AppModel {
 
     private func presenceState() -> VoiceActivityAttributes.ContentState {
         VoiceActivityAttributes.ContentState(
-            channelName: session.myChannel?.name ?? "",
-            speakers: Array(session.talkingUsers.filter { $0.session != session.mySession }.map { $0.name }.prefix(4)),
+            server: activeServer,
+            session: session,
             isMuted: isMuted,
             isDeafened: isDeafened,
             isTransmitting: audio.isTransmitting,
-            onlineCount: session.users.count,
             isPushToTalk: settings.transmitMode == .pushToTalk,
             isWhispering: isWhisperingNow,
-            theme: settings.theme.rawValue,
-            isReconnecting: session.isConnected ? nil : true
+            theme: settings.theme.rawValue
         )
     }
 
@@ -450,7 +439,7 @@ final class AppModel {
         let state = presenceState()
         let published = liveActivity.update(state, immediate: immediate)
         remote.setNowPlaying(
-            server: activeServer?.displayName ?? "Mutter",
+            server: state.serverName,
             channel: state.channelName,
             muted: state.isMuted,
             speakers: state.speakers
@@ -499,8 +488,9 @@ final class AppModel {
         guard unseenCount > 0 else { return }
         for notice in session.notices.suffix(unseenCount) {
             switch notice {
-            case .textMessage(let message):
-                if scenePhase != .active && settings.notifyOnMessage {
+            case .textMessage(let id):
+                if scenePhase != .active, settings.notifyOnMessage,
+                   let message = session.messages.last(where: { $0.id == id }) {
                     postNotification(title: message.senderName, body: HTMLText.plainText(message.html))
                 }
             case .userJoined, .userLeft, .userMoved:

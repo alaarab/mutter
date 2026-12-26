@@ -144,9 +144,6 @@ struct ServerEditView: View {
         server.identityID = identityID
         server.isFavorite = isFavorite
         server.accentIndex = accentIndex
-        if let original, original.host != server.host || original.port != server.port {
-            server.certificateFingerprint = nil
-        }
         guard model.servers.save(server, password: password) else { showSaveError(); return }
         dismiss()
         if connect { model.connect(server) }

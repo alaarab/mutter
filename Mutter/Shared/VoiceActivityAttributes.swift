@@ -1,8 +1,8 @@
-import ActivityKit
 import Foundation
 
-struct VoiceActivityAttributes: ActivityAttributes {
+struct VoiceActivityAttributes: Codable {
     struct ContentState: Codable, Hashable {
+        var serverName: String
         var channelName: String
         var speakers: [String]
         var isMuted: Bool
@@ -14,6 +14,10 @@ struct VoiceActivityAttributes: ActivityAttributes {
         var theme: String? = nil
         var isReconnecting: Bool? = nil
     }
-
-    var serverName: String
 }
+
+#if os(iOS)
+import ActivityKit
+
+extension VoiceActivityAttributes: ActivityAttributes {}
+#endif

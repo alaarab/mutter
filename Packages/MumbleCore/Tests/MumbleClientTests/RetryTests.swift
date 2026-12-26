@@ -1,3 +1,4 @@
+import MumbleProtocol
 import XCTest
 @testable import MumbleClient
 
@@ -34,6 +35,31 @@ final class RetryTests: XCTestCase {
         session.appendMessage(ownMessage(.sent))
         XCTAssertEqual(session.messages.count, 80)
         XCTAssertEqual(session.messages.last?.html, "hello")
+    }
+
+    func testIncomingImageNoticesDoNotKeepEvictedBodies() async {
+        let client = MumbleClient()
+        let published = expectation(description: "incoming images published")
+        client.queue.async {
+            let image = String(repeating: "A", count: 120_000)
+            for index in 0..<200 {
+                let html = "\(index)<img src=\"data:image/png;base64,\(image)\">"
+                let text = TextMessageMessage(message: html, channelIds: [0])
+                let frame = ControlFrame(type: MessageType.textMessage.rawValue, payload: text.encodePayload())
+                client.handleControl(.frame(frame))
+            }
+            DispatchQueue.main.async { published.fulfill() }
+        }
+        await fulfillment(of: [published], timeout: 10)
+        let messages = client.session.messages
+        let ids = client.session.notices.compactMap { notice -> UUID? in
+            if case .textMessage(let id) = notice { return id }
+            return nil
+        }
+        XCTAssertEqual(Set(ids).count, 200)
+        XCTAssertEqual(messages.count, 66)
+        XCTAssertEqual(Array(ids.suffix(messages.count)), messages.map(\.id))
+        XCTAssertLessThanOrEqual(messages.reduce(0) { $0 + $1.html.utf8.count }, 8_000_000)
     }
 
     func testOnlyALostMessageCanBeRetried() {

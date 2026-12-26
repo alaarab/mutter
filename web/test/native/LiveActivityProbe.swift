@@ -1,7 +1,42 @@
 import Foundation
+import MumbleClient
 
 @main struct LiveActivityProbe {
-    static func main() {
+    @MainActor static func switchServers() async throws {
+        let client = MumbleClient()
+        defer {
+            client.disconnect()
+            IntentBridge.shared.handler = nil
+        }
+        IntentBridge.shared.handler = { action in
+            if action == .toggleMute { client.setSelfMute(true) }
+        }
+        var previous: VoiceActivityAttributes.ContentState?
+        var freshness = LiveActivityFreshness()
+        let now = Date()
+        for (name, port) in zip(["A", "B"], CommandLine.arguments.dropFirst()) {
+            let server = SavedServer(name: name, host: "127.0.0.1", port: UInt16(port)!, username: "Listener")
+            let before = client.session.connectionNumber
+            client.connect(to: server.endpoint, options: ConnectionOptions(username: server.username))
+            try await waitForConnection(client, after: before)
+            let state = VoiceActivityAttributes.ContentState(
+                server: server, session: client.session, isMuted: false, isDeafened: false,
+                isTransmitting: false, isPushToTalk: true, isWhispering: false, theme: nil)
+            precondition(state.serverName == name && client.session.endpoint == server.endpoint)
+            precondition(freshness.shouldPublish(stateChanged: previous != state, at: now))
+            freshness.recordPublish(at: now)
+            previous = try JSONDecoder().decode(VoiceActivityAttributes.ContentState.self, from: JSONEncoder().encode(state))
+        }
+        precondition(previous?.serverName == "B" && previous?.channelName == "Root")
+        await IntentBridge.shared.dispatch(.toggleMute)
+        for _ in 0..<200 {
+            if client.session.me?.isSelfMuted == true { return }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        fatalError("Timed out waiting for the second server to acknowledge mute")
+    }
+
+    @MainActor static func main() async throws {
         let start = Date(timeIntervalSince1970: 1_000_000)
         var freshness = LiveActivityFreshness()
         precondition(freshness.needsKeepAlive(at: start), "Nothing published yet means the first update must go out")
@@ -24,6 +59,7 @@ import Foundation
         freshness.reset()
         precondition(freshness.lastPublishedAt == nil)
         precondition(freshness.needsKeepAlive(at: keepAliveTime))
+        if CommandLine.arguments.count == 3 { try await switchServers() }
         print("PASS live activity freshness")
     }
 }

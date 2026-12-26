@@ -263,7 +263,7 @@ public enum SessionNotice: Hashable, Sendable {
     case userLeft(name: String, reason: String?, wasKicked: Bool, wasBanned: Bool)
     case userMoved(name: String, toChannel: String, byActor: String?)
     case permissionDenied(String)
-    case textMessage(ChatMessage)
+    case textMessage(id: UUID)
     case disconnected(reason: String?)
     case connected
     case info(String)
@@ -279,7 +279,7 @@ public enum SessionNotice: Hashable, Sendable {
             if let actor { return "\(actor) moved \(name) to \(channel)" }
             return "\(name) moved to \(channel)"
         case .permissionDenied(let message): return message
-        case .textMessage(let message): return "\(message.senderName): \(message.html)"
+        case .textMessage: return "New message"
         case .disconnected(let reason): return reason.map { "Disconnected: \($0)" } ?? "Disconnected"
         case .connected: return "Connected"
         case .info(let message): return message

@@ -21,10 +21,15 @@ struct SavedServer: Identifiable, Codable, Hashable {
 
     var displayName: String { name.isEmpty ? host : name }
 
+    func effectiveUsername(defaultUsername: String) -> String {
+        if !username.isEmpty { return username }
+        return defaultUsername.isEmpty ? "Mutter" : defaultUsername
+    }
+
     /// Whether connecting would only repeat the call to `other`.
     func joinsLike(_ other: SavedServer) -> Bool {
         id == other.id && endpoint.matches(other.endpoint) && username == other.username
-            && identityID == other.identityID && tokens == other.tokens
+            && identityID == other.identityID && tokens == other.tokens && credentialRevision == other.credentialRevision
     }
 }
 
@@ -134,6 +139,8 @@ final class ServerStore {
         guard canSaveCredentials else { return false }
         let previous = self.server(withID: server.id)
         var next = server
+        let endpointChanged = previous.map { !$0.endpoint.matches(server.endpoint) } ?? false
+        if endpointChanged { next.certificateFingerprint = nil }
         next.credentialRevision = previous?.credentialRevision
         let changed = password != nil || (previous?.tokens ?? []) != next.tokens
         var changes: [CredentialChange] = []
@@ -165,6 +172,10 @@ final class ServerStore {
             updated.append(next)
         }
         guard persist(updated, changing: changes) else { return false }
+        if endpointChanged {
+            status[next.id] = nil
+            unreachable.remove(next.id)
+        }
         if changed, let previous { retireCredentials(previous) }
         return true
     }
@@ -190,8 +201,29 @@ final class ServerStore {
         servers.first { $0.id == id }
     }
 
-    func server(for endpoint: ServerEndpoint, username: String) -> SavedServer? {
-        servers.first { $0.endpoint.matches(endpoint) && $0.username == username }
+    func quickConnectServer(for endpoint: ServerEndpoint, username: String, defaultUsername: String) -> SavedServer {
+        let matches = servers.filter { $0.endpoint.matches(endpoint) }
+        if let exact = matches.first(where: { $0.username == username }) { return exact }
+        let recent = SavedServer(name: "", host: endpoint.host, port: endpoint.port, username: username, isFavorite: false)
+        let effective = recent.effectiveUsername(defaultUsername: defaultUsername)
+        if let saved = matches.first(where: { $0.effectiveUsername(defaultUsername: defaultUsername) == effective }) {
+            return saved
+        }
+        upsert(recent)
+        return recent
+    }
+
+    func connectionTarget(_ saved: SavedServer, defaultUsername: String) -> SavedServer {
+        var target = server(withID: saved.id) ?? saved
+        target.username = target.effectiveUsername(defaultUsername: defaultUsername)
+        return target
+    }
+
+    func connectionOptions(for target: SavedServer) -> ConnectionOptions {
+        var options = ConnectionOptions(username: target.username, password: password(for: target))
+        options.tokens = target.tokens
+        options.expectedFingerprint = target.certificateFingerprint ?? pinnedFingerprint(for: target.endpoint)
+        return options
     }
 
     func pinnedFingerprint(for endpoint: ServerEndpoint) -> Data? {
@@ -232,18 +264,20 @@ final class ServerStore {
     @MainActor
     func refreshStatus() async {
         let list = servers
-        await withTaskGroup(of: (UUID, ServerPingResult?).self) { group in
+        await withTaskGroup(of: (UUID, ServerEndpoint, ServerPingResult?).self) { group in
             for server in list {
-                group.addTask { (server.id, await ServerPinger.ping(server.endpoint)) }
+                group.addTask { (server.id, server.endpoint, await ServerPinger.ping(server.endpoint)) }
             }
-            for await (id, result) in group {
-                if let result {
-                    status[id] = result
-                    unreachable.remove(id)
-                } else {
-                    unreachable.insert(id)
-                }
+            for await (id, endpoint, result) in group {
+                guard !Task.isCancelled else { return }
+                recordStatus(result, for: id, endpoint: endpoint)
             }
         }
+    }
+
+    func recordStatus(_ result: ServerPingResult?, for id: UUID, endpoint: ServerEndpoint) {
+        guard server(withID: id)?.endpoint.matches(endpoint) == true else { return }
+        status[id] = result
+        if result == nil { unreachable.insert(id) } else { unreachable.remove(id) }
     }
 }

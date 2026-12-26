@@ -763,7 +763,7 @@ public final class MumbleClient {
     private func publish(_ message: ChatMessage) {
         ui { session in
             session.appendMessage(message)
-            session.appendNotice(.textMessage(message))
+            session.appendNotice(.textMessage(id: message.id))
         }
     }
 

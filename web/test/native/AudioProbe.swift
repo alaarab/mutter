@@ -305,6 +305,75 @@ func userStreamChecks() throws {
     print("PASS: playout keeps time across losses and never steps the output gain")
 }
 
+func startupChecks() throws {
+    enum Failure: Error { case afterActivation, afterTap, afterSource }
+    for failure in [Failure.afterActivation, .afterTap, .afterSource] {
+        let resources = AudioResources()
+        var active = false
+        var tapped = false
+        var attached = false
+        var deactivations = 0
+        do {
+            try resources.start(activate: { active = true }, deactivate: {
+                check(!tapped && !attached, "deactivated before tearing down the graph")
+                active = false
+                deactivations += 1
+            }) {
+                if failure == .afterActivation { throw failure }
+                tapped = true
+                resources.stopInput = { tapped = false }
+                if failure == .afterTap { throw failure }
+                attached = true
+                resources.detachSource = { attached = false }
+                throw failure
+            }
+            preconditionFailure("startup failure was swallowed")
+        } catch let error as Failure {
+            check(error == failure && !active && !tapped && !attached, "partial start survived: \(failure)")
+        }
+        resources.stop()
+        resources.stop()
+        check(deactivations == 1, "disconnect deactivated twice")
+    }
+}
+
+func interruptionChecks() {
+    let playout = VoicePlayout()
+    func phrase(_ frame: UInt64) {
+        var packet = AudioPacket()
+        packet.senderSession = 1
+        packet.frameNumber = frame
+        packet.opusData = Data([2, UInt8(truncatingIfNeeded: frame)])
+        packet.isTerminator = true
+        playout.receiveAudio(packet)
+    }
+    func block() -> [Float] {
+        var output = [Float](repeating: 0, count: 480)
+        for speaker in playout.activeStreams {
+            output.withUnsafeMutableBufferPointer {
+                _ = speaker.mix(into: $0.baseAddress!, frames: $0.count, masterGain: 1)
+            }
+        }
+        return output
+    }
+
+    playout.resume()
+    playout.setVolume(0.5, for: 1)
+    phrase(0)
+    check(block().max() == OpusDecoderWrapper.level * 0.5, "no initial audio")
+    // Half the decoded packet is still queued. Five seconds pass without a render callback.
+    playout.suspend()
+    phrase(100)
+    check(playout.activeStreams.isEmpty, "interrupted audio created a stream")
+    playout.resume()
+    check(block().allSatisfy { $0 == 0 }, "old speech played on resume")
+    phrase(500)
+    check(block().max() == OpusDecoderWrapper.level * 0.5, "fresh speech lost its volume")
+    playout.reset()
+    phrase(502)
+    check(block().max() == OpusDecoderWrapper.level, "session number inherited another user's volume")
+}
+
 @main struct AudioProbe {
     static func main() throws {
         var capture = CaptureFrame()
@@ -315,6 +384,8 @@ func userStreamChecks() throws {
         check(capture.target == .normal && capture.samples == [Float](repeating: 0, count: 960),
               "partial 60 ms whisper reached the channel")
         check(!capture.select(.normal) && capture.samples.count == 960, "discarded same-target audio")
+        try startupChecks()
+        interruptionChecks()
         jitterBufferChecks()
         try userStreamChecks()
     }
