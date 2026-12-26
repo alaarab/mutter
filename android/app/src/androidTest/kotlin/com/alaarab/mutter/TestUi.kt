@@ -1,10 +1,11 @@
 package com.alaarab.mutter
 
-import android.view.KeyEvent
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.platform.app.InstrumentationRegistry
 
@@ -47,16 +48,25 @@ fun MutterApplication.forgetTestServers(host: String) {
         .forEach { store.deleteServer(it.id) }
 }
 
+/**
+ * Hides the keyboard and waits until it stays away. Not with the Back key: just after the phone
+ * was turned the keyboard is already visible but does not take Back yet, so Back leaves the page.
+ */
 fun AndroidComposeTestRule<*, MainActivity>.dismissKeyboard() {
-    fun visible() =
-        ViewCompat.getRootWindowInsets(activity.window.decorView)
-            ?.isVisible(WindowInsetsCompat.Type.ime()) == true
-    if (runOnIdle { visible() }) {
-        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        waitUntil(5000) { !visible() }
-    }
-    waitUntil(5000) {
-        onAllNodesWithTag("sessionNavigation").fetchSemanticsNodes().isNotEmpty()
+    val keyboard = WindowInsetsCompat.Type.ime()
+    var goneSince: Long? = null
+    waitUntil(10000) {
+        val visible = runOnUiThread {
+            val view = activity.window.decorView
+            val visible = ViewCompat.getRootWindowInsets(view)?.isVisible(keyboard) == true
+            if (visible) WindowCompat.getInsetsController(activity.window, view).hide(keyboard)
+            visible
+        }
+        val now = SystemClock.uptimeMillis()
+        goneSince =
+            if (visible || onAllNodesWithTag("sessionNavigation").fetchSemanticsNodes().isEmpty()) null
+            else goneSince ?: now
+        goneSince?.let { now - it >= 500 } == true
     }
     waitForIdle()
 }
