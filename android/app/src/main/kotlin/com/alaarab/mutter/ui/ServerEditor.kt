@@ -1,13 +1,14 @@
 package com.alaarab.mutter.ui
 
+import android.os.Bundle
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -22,9 +23,14 @@ import com.alaarab.mutter.MutterApplication
 import com.alaarab.mutter.data.*
 import kotlinx.coroutines.launch
 
-// TextFieldState's usual saver puts the field contents in the activity bundle.
+internal const val MAX_SAVED_FIELD = 8192
+
 class EditorSecrets : ViewModel() {
-    class Fields(server: Server, lost: Boolean) {
+    class Fields(server: Server, lost: Boolean, saved: Bundle?) {
+        val name = TextFieldState(saved?.getString("name", "") ?: server.name)
+        val host = TextFieldState(saved?.getString("host", "") ?: server.host)
+        val port = TextFieldState(saved?.getString("port", "") ?: server.port.toString())
+        val username = TextFieldState(saved?.getString("username", "") ?: server.username)
         val password = TextFieldState(if (lost) "" else server.password)
         val tokens = TextFieldState(if (lost) "" else server.tokens.joinToString(", "))
         var needsReview by mutableStateOf(lost)
@@ -33,11 +39,36 @@ class EditorSecrets : ViewModel() {
     private var edit: String? = null
     private var fields: Fields? = null
 
-    fun open(id: String, server: Server, changedEndpoint: Boolean): Fields {
+    fun open(id: String, server: Server, lost: Boolean, saved: Bundle? = null): Fields {
         if (id == edit) fields?.let { return it }
         edit = id
-        return Fields(server, changedEndpoint).also { fields = it }
+        return Fields(server, lost, saved).also { fields = it }
     }
+
+    fun saver(id: String, server: Server) = Saver<Fields, Bundle>(
+        save = { fields ->
+            Bundle().apply {
+                fun saveField(key: String, field: TextFieldState) {
+                    if (field.text.length <= MAX_SAVED_FIELD) putString(key, field.text.toString())
+                    else putBoolean("review", true)
+                }
+                saveField("name", fields.name)
+                saveField("host", fields.host)
+                saveField("port", fields.port)
+                saveField("username", fields.username)
+                if (
+                    getBoolean("review") ||
+                        fields.needsReview ||
+                        !server.host.equals(getString("host")?.trim(), ignoreCase = true) ||
+                        getString("port")?.trim()?.toIntOrNull() != server.port ||
+                        getString("username") != server.username ||
+                        !fields.password.text.contentEquals(server.password) ||
+                        !fields.tokens.text.contentEquals(server.tokens.joinToString(", "))
+                ) putBoolean("review", true)
+            }
+        },
+        restore = { open(id, server, it.getBoolean("review"), it) },
+    )
 
     fun close(id: String) {
         if (id == edit) fields = null
@@ -56,23 +87,21 @@ fun ServerEditor(
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) = key(server.id) {
-    val name = rememberTextFieldState(server.name)
-    val host = rememberTextFieldState(server.host)
-    val port = rememberTextFieldState(server.port.toString())
-    val username = rememberTextFieldState(server.username)
     val activity = requireNotNull(LocalActivity.current)
     val edit = rememberSaveable { java.util.UUID.randomUUID().toString() }
     val secrets = remember(activity) {
         ViewModelProvider(activity as ViewModelStoreOwner)[EditorSecrets::class.java]
     }
-    val fields = remember(edit) {
-        val changed = !server.host.equals(host.text.toString().trim(), ignoreCase = true) ||
-            port.text.toString().trim().toIntOrNull() != server.port
-        secrets.open(edit, server, changed)
+    val fields = rememberSaveable(saver = secrets.saver(edit, server)) {
+        secrets.open(edit, server, false)
     }
     DisposableEffect(edit) {
         onDispose { if (!activity.isChangingConfigurations) secrets.close(edit) }
     }
+    val name = fields.name
+    val host = fields.host
+    val port = fields.port
+    val username = fields.username
     val password = fields.password
     val tokens = fields.tokens
     var identity by rememberSaveable { mutableStateOf(server.identity) }
@@ -85,6 +114,7 @@ fun ServerEditor(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     fun submit(action: (Server) -> Unit) {
+        if (fields.needsReview) return
         focus.clearFocus()
         keyboard?.hide()
         val edited =
@@ -112,7 +142,7 @@ fun ServerEditor(
         AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text("Review this login") },
-            text = { Text("The address changed and your edits to the password and tokens were lost. Enter them again if needed.") },
+            text = { Text("Check the server details. The password, access tokens and any oversized fields were cleared. Enter them again if needed.") },
             confirmButton = { TextButton(onClick = { fields.needsReview = false }) { Text("Review") } },
             dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         )

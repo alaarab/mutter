@@ -100,8 +100,10 @@ fun VoiceControls(
     val ownShare by app.sharer.sharing.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refreshMicrophone() }
     val level by app.audio.level.collectAsStateWithLifecycle()
-    val talking by app.audio.transmitting.collectAsStateWithLifecycle()
-    val paused by app.audio.pausedByAnotherApp.collectAsStateWithLifecycle()
+    val transmitting by app.audio.transmitting.collectAsStateWithLifecycle()
+    val lostFocus by app.audio.pausedByAnotherApp.collectAsStateWithLifecycle()
+    val talking = state.mediaReady && transmitting
+    val paused = state.mediaReady && lostFocus
     val preferences by app.store.settings.collectAsStateWithLifecycle()
     val motion = LocalCatalog.current
     val haptic = LocalHapticFeedback.current
@@ -151,6 +153,8 @@ fun VoiceControls(
                 }
                 Text(
                     when {
+                        state.media == MediaState.Restoring -> "Returning to your channel"
+                        state.media == MediaState.Paused -> "Voice paused"
                         paused -> "Paused by another app · Tap to resume"
                         state.self?.selfDeaf == true -> "Deafened"
                         muted -> "Muted"
