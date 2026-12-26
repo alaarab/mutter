@@ -357,7 +357,9 @@ private func captureChecks() {
         check(tap(start, arrival: 1500, opened: 1501).range.isEmpty, "accepted a tap delivered before opening")
         check(tap(start, arrival: 1500, opened: 1101).range.isEmpty, "delivery delay could expose earlier samples")
         let delayed = tap(start, arrival: 1500, opened: 1100)
-        check(delayed.range.isEmpty && !delayed.reachedClose, "sent pre-press or undated audio")
+        let dated = start.map { $0 <= 1500 } ?? false
+        check((dated ? delayed.range.isEmpty : delayed.range == 0..<4800) && !delayed.reachedClose,
+              "sent audio from before the press, or missing host time left the microphone dead")
         let late = tap(start, arrival: 1500, opened: 1100, closed: 1499)
         check(late.range.isEmpty && !late.reachedClose, "unknown timing crossed or prematurely finished a release")
     }

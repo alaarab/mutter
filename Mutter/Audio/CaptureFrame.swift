@@ -8,7 +8,12 @@ struct CaptureFrame {
     static func sampleRange(count: Int, rate: Double, hostTime: UInt64?, arrival: UInt64,
                             opened: UInt64, closed: UInt64?, seconds: (UInt64) -> Double) -> (range: Range<Int>, reachedClose: Bool) {
         let duration = Double(count) / rate
-        guard let hostTime, hostTime <= arrival else { return (0..<0, false) }
+        guard let hostTime, hostTime <= arrival else {
+            // Without a start time the whole buffer must fit, even with 300 ms of delivery delay.
+            guard arrival >= opened, seconds(arrival - opened) >= duration + 0.3,
+                  arrival <= (closed ?? .max) else { return (0..<0, false) }
+            return (0..<count, false)
+        }
         func offset(_ time: UInt64) -> Double {
             time > hostTime ? seconds(time - hostTime) : 0
         }
