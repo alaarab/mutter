@@ -227,6 +227,60 @@ test('push to talk lasts exactly as long as the key or the button is held', { ti
   assert.deepEqual(page.errors(), []);
 });
 
+test('releasing Command ends push to talk when the talk key release is missing', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker');
+  await page.eval(`mutter.settings.transmitMode = 'ptt'; document.activeElement.blur()`);
+  await page.key('Space', ' ', { up: false });
+  await page.waitFor('mutter.audio.pttPressed && mutter.audio.isTransmitting');
+  await page.key('MetaLeft', 'Meta');
+  assert.equal(await page.eval('mutter.audio.pttPressed'), false);
+  await page.waitFor('!mutter.audio.isTransmitting');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('the last packet carries silence after mute, deafen or talk key release and sound after voice activity', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker', {
+    initScript: `
+      window.AudioEncoder = class extends AudioEncoder {
+        constructor(init) {
+          super(init);
+          this.output = init.output;
+        }
+        encode(frame) {
+          const samples = new Float32Array(frame.numberOfFrames);
+          frame.copyTo(samples, { planeIndex: 0 });
+          this.output(new EncodedAudioChunk({ type: 'key', timestamp: frame.timestamp, data: samples }));
+        }
+      };
+    `,
+    beforeConnect: page => page.eval(`{
+      mutter.settings.noiseSuppression = 'off';
+      mutter.settings.autoSensitivity = false;
+      mutter.client.sendAudio = (bytes, frames, end) => {
+        const samples = new Float32Array(bytes.buffer);
+        window.lastPacket = { end, silent: samples.every(sample => sample === 0), length: samples.length };
+      };
+    }`),
+  });
+  for (const [mode, stop, silent] of [
+    ['continuous', 'mutter.audio.setMuted(true)', true],
+    ['continuous', 'mutter.audio.setDeafened(true)', true],
+    ['ptt', 'mutter.audio.setPTT(false)', true],
+    ['vad', 'mutter.settings.vadThresholdDb = 0', false],
+  ]) {
+    await page.eval(`mutter.settings.transmitMode = '${mode}'; mutter.audio.setMuted(false); mutter.audio.setPTT(${mode === 'ptt'})`);
+    await page.waitFor('window.lastPacket && !lastPacket.end && !lastPacket.silent');
+    await page.eval(stop);
+    await page.waitFor('lastPacket.end');
+    assert.deepEqual(await page.eval('lastPacket'), { end: true, silent, length: 960 }, stop);
+  }
+  assert.deepEqual(page.errors(), []);
+});
+
 test('talking again before the last packet is out still counts as talking', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

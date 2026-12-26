@@ -19,6 +19,7 @@ const CAPTURE_STALL_MS = 150;
 const STALL_LOG_INTERVAL_MS = 2000;
 const DEVICE_LIST_TIMEOUT_MS = 2000;
 const OUTPUT_RETRY_MS = 500;
+const MICROPHONE_RETRY_MS = [500, 1000, 2000];
 const ENCODER_RETRY_MS = 500;
 const BLOCKED_START_MS = 500;
 export const MICROPHONE_BLOCKED = 'Microphone blocked';
@@ -543,7 +544,7 @@ export class AudioEngine extends EventTarget {
     this.#stream = null;
   }
 
-  async #openMicrophone(deviceId = this.settings.inputDeviceId) {
+  async #openMicrophone(deviceId = this.settings.inputDeviceId, retry = 0) {
     const request = ++this.#microphoneRequest;
     this.#source?.disconnect();
     this.#stopStream();
@@ -557,12 +558,19 @@ export class AudioEngine extends EventTarget {
         return;
       }
       if (deviceId && error.name !== 'NotAllowedError') {
-        return this.#openMicrophone('');
+        return this.#openMicrophone('', retry);
       }
       this.captureError = captureErrorText(error);
       this.#endTransmission();
       this.#diag(`microphone unavailable: ${error.name} ${error.message} — playback only`);
       this.#emit('state');
+      if (error.name !== 'NotAllowedError' && retry < MICROPHONE_RETRY_MS.length) {
+        setTimeout(() => {
+          if (request === this.#microphoneRequest && this.running && !this.#isHeldBack) {
+            this.#openMicrophone(this.settings.inputDeviceId, retry + 1);
+          }
+        }, MICROPHONE_RETRY_MS[retry]);
+      }
       return;
     }
     if (request !== this.#microphoneRequest || !this.running) {
@@ -617,12 +625,18 @@ export class AudioEngine extends EventTarget {
     if (!this.running || this.#isHeldBack) {
       return;
     }
+    const context = this.#context;
     const devices = await this.devices();
-    if (!this.running) {
+    if (context !== this.#context || this.#isHeldBack) {
       return;
     }
     const isPresent = (id) => devices.some((device) => device.deviceId === id);
-    if (this.#lacksChosenOutput() && isPresent(this.settings.outputDeviceId)) {
+    if (context.state !== 'running') {
+      await this.#applySink();
+      if (context !== this.#context) return;
+      await context.resume().catch(() => {});
+      if (context !== this.#context) return;
+    } else if (this.#lacksChosenOutput() && isPresent(this.settings.outputDeviceId)) {
       this.#applySink();
     }
     const chosen = this.settings.inputDeviceId;
@@ -674,6 +688,9 @@ export class AudioEngine extends EventTarget {
     }
     if (this.#encoder?.state !== 'configured') {
       return;
+    }
+    if (this.#closing && (this.muted || this.deafened || this.settings.transmitMode === 'ptt')) {
+      samples.fill(0);
     }
     this.#encodeFrame(samples);
   }

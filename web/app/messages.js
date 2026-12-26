@@ -285,7 +285,7 @@ export class MessageList {
     if (group?.messages.length > 1) {
       group.messages.shift();
       row.dataset.id = group.messages[0].id;
-      renderPresence(row, group);
+      renderPresence(group);
       return;
     }
     const before = row.previousElementSibling;
@@ -347,6 +347,7 @@ export function copyText(text) {
 // coloured once, here, when the row is built.
 function addCodeBlocks(content, onExpand) {
   for (const pre of content.querySelectorAll('pre')) {
+    if (pre.querySelector('pre')) continue;
     const text = pre.textContent;
     const code = pre.querySelector(':scope > code');
     const given = code?.className.match(/^language-(.+)$/)?.[1] ?? null;

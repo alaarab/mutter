@@ -348,8 +348,10 @@ function fillForm(server) {
 
 function readForm() {
   clearMovedPassword();
+  const endpoint = formEndpoint();
+  if ($('password').value) passwordEndpoint = endpoint;
   return {
-    ...formEndpoint(),
+    ...endpoint,
     username: $('username').value.trim(),
     password: $('password').value || undefined,
     remember: $('remember').checked,
@@ -1277,7 +1279,7 @@ window.addEventListener('keydown', (event) => {
   }
 });
 window.addEventListener('keyup', (event) => {
-  if (event.code === settings.pttKey && audio.pttPressed) {
+  if (audio.pttPressed && (event.code === settings.pttKey || event.key === 'Meta')) {
     event.preventDefault();
     audio.setPTT(false);
   }
@@ -1493,13 +1495,23 @@ $('outSelect').onchange = async () => {
   document.querySelectorAll('video.remote').forEach((video) => audio.applySink(video));
   saveSettings();
 };
+
+function turnHost(url) {
+  return url.replace(/^turns?:(?:\/\/)?/i, '').split('?')[0].replace(/:\d+$/, '').toLowerCase();
+}
+
 for (const [id, key] of [
   ['turnUrl', 'url'],
   ['turnUser', 'username'],
   ['turnPass', 'credential'],
 ]) {
   $(id).onchange = () => {
-    settings.turn[key] = $(id).value.trim();
+    const value = $(id).value.trim();
+    if (key === 'url' && settings.turn.url && turnHost(settings.turn.url) !== turnHost(value)) {
+      $('turnUser').value = settings.turn.username = '';
+      $('turnPass').value = settings.turn.credential = '';
+    }
+    settings.turn[key] = value;
     saveSettings();
   };
 }

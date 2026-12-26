@@ -415,6 +415,50 @@ test('unplugging the chosen headset falls back to the defaults and plugging it i
   assert.deepEqual(page.errors(), []);
 });
 
+test('the returning output resumes before capture and a busy microphone recovers without another device change', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openWithDevices(environment, 'Speaker');
+  await page.eval(`(async () => {
+    const context = window.audioContexts.at(-1);
+    const resume = context.resume.bind(context);
+    context.resume = async () => {
+      if (window.unplugged.has('')) {
+        window.failedResume = true;
+        throw new DOMException('No output', 'NotFoundError');
+      }
+      return resume();
+    };
+    await window.unplugOutput('');
+  })()`);
+  await page.waitFor('window.failedResume');
+  await page.eval(`(async () => {
+    const context = window.audioContexts.at(-1);
+    window.unplugged.add('every microphone');
+    await mutter.audio.setInputDevice('');
+    window.recovery = [];
+    const apply = context.setSinkId.bind(context);
+    context.setSinkId = id => {
+      window.recovery.push('output');
+      return apply(id);
+    };
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    let busy = true;
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      window.recovery.push('capture while ' + context.state);
+      if (busy) {
+        busy = false;
+        throw new DOMException('Busy', 'NotReadableError');
+      }
+      return open(constraints);
+    };
+    window.plugIn();
+  })()`);
+  await page.waitFor(`${LIVE_TRACKS} === 1 && !mutter.audio.captureError`, { label: 'microphone reopened' });
+  assert.deepEqual(await page.eval('window.recovery'), ['output', 'capture while running', 'capture while running']);
+  assert.deepEqual(page.errors(), []);
+});
+
 test('losing the only microphone stops transmitting until one is plugged in', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
