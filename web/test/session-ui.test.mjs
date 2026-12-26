@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep, CANVAS_SHARE } from './harness.mjs';
+import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep, CANVAS_SHARE, CONTROLLED_FRAMER } from './harness.mjs';
 import { startFakeServer } from './fake-server.mjs';
 import { frame, MessageType } from '../src/mumble.js';
 import { Writer } from '../src/protobuf.js';
+import { SignalAssembler } from '../src/rtcsignal.js';
 
 const RECORD_ENCODER = `
   window.encoderBitrates = [];
@@ -158,6 +159,71 @@ test('a new channel is named in the app, without window.prompt', { timeout: 60_0
   assert.deepEqual(page.errors(), []);
 });
 
+test('leaving during the desktop permission check never opens the picker', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const result = await page.eval(`(async () => {
+    const permission = Promise.withResolvers();
+    window.mutterScreenCapture = { getPermissionError: () => permission.promise };
+    let opened = 0;
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      opened++;
+      return document.createElement('canvas').captureStream();
+    };
+    const start = document.getElementById('shareBtn').onclick();
+    mutter.client.disconnect();
+    permission.resolve(null);
+    await start;
+    return { opened, sharing: !!mutter.share.sharing };
+  })()`);
+  assert.deepEqual(result, { opened: 0, sharing: false });
+});
+
+test('a watch requested while paused reaches the sharer once after consent', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment({ chromeArgs: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+  t.after(() => environment.close());
+  const { server } = environment;
+  const viewer = await openClient(environment, 'Viewer');
+  const sharer = await openClient(environment, 'Sharer');
+  await viewer.eval('mutter.client.joinChannel(3)');
+  await viewer.waitFor('mutter.client.myUser.channelId === 3');
+  server.channels.delete(3);
+  server.drop('Viewer');
+  await viewer.waitFor("mutter.client.mediaState === 'paused' && !document.getElementById('resumeMedia').hidden");
+  const sent = t.mock.method(server, 'onPlugin');
+  await sharer.eval(CANVAS_SHARE);
+  await viewer.waitFor('!!document.querySelector(".offer .watch")');
+  await viewer.click('.offer .watch');
+  assert.equal(await viewer.eval('mutter.share.watching.state'), 'paused');
+  await viewer.click('#resumeMedia');
+  await viewer.waitFor(`mutter.share.watching?.state === 'connected' && document.querySelector('video.remote')?.videoWidth === 640`,
+    { timeout: 20_000, label: 'the requested screen plays' });
+  const assembler = new SignalAssembler();
+  const watches = [];
+  for (const { arguments: [user, packet] } of sent.mock.calls) {
+    if (user.name !== 'Viewer') continue;
+    const message = await assembler.push(user.session, packet.data);
+    if (message?.t === 'watch') watches.push(packet.receiverSessions);
+  }
+  assert.deepEqual(watches, [[server.userNamed('Sharer').session]]);
+});
+
+test('an old Watch action closes the profile and keeps chat visible after sharing ends', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+  await bravo.eval(CANVAS_SHARE);
+  await page.waitFor('mutter.share.available.size === 1 && document.querySelectorAll(".member").length === 2');
+  await page.eval(`[...document.querySelectorAll('.member')].find(member => member.textContent.includes('Bravo')).click()`);
+  await bravo.click('#shareBtn');
+  await page.waitFor('document.getElementById("screenBtn").hidden && !mutter.share.available.size');
+  await page.eval(`[...document.querySelectorAll('#popover .action')].find(button => button.textContent.includes('Watch their screen')).click()`);
+  assert.equal(await page.eval('document.body.dataset.tab'), 'chat');
+  assert.equal(await page.eval('document.getElementById("popover").inert'), true);
+});
+
 test('a relay without its password or a mistyped server does not stop screen sharing', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment({ chromeArgs: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
   t.after(() => environment.close());
@@ -224,6 +290,168 @@ test('push to talk lasts exactly as long as the key or the button is held', { ti
     await press('mouseReleased', button);
     await page.waitFor('!mutter.audio.isTransmitting');
   });
+  assert.deepEqual(page.errors(), []);
+});
+
+test('releasing Command ends push to talk when the talk key release is missing', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker');
+  await page.eval(`mutter.settings.transmitMode = 'ptt'; document.activeElement.blur()`);
+  await page.key('Space', ' ', { up: false });
+  await page.waitFor('mutter.audio.pttPressed && mutter.audio.isTransmitting');
+  await page.key('MetaLeft', 'Meta');
+  assert.equal(await page.eval('mutter.audio.pttPressed'), false);
+  await page.waitFor('!mutter.audio.isTransmitting');
+  const pointer = type => page.eval(`document.getElementById('pttBtn').dispatchEvent(new PointerEvent('${type}'))`);
+  await pointer('pointerdown');
+  await page.waitFor('mutter.audio.isTransmitting');
+  await page.key('MetaLeft', 'Meta');
+  assert.equal(await page.eval('mutter.audio.pttPressed && mutter.audio.isTransmitting'), true);
+  await pointer('pointerup');
+  await page.waitFor('!mutter.audio.pttPressed && !mutter.audio.isTransmitting');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('the last packet carries silence after mute, deafen or talk key release and sound after voice activity', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker', {
+    initScript: `
+      window.AudioEncoder = class extends AudioEncoder {
+        constructor(init) {
+          super(init);
+          this.output = init.output;
+        }
+        encode(frame) {
+          const samples = new Float32Array(frame.numberOfFrames);
+          frame.copyTo(samples, { planeIndex: 0 });
+          this.output(new EncodedAudioChunk({ type: 'key', timestamp: frame.timestamp, data: samples }));
+        }
+      };
+    `,
+    beforeConnect: page => page.eval(`{
+      mutter.settings.noiseSuppression = 'off';
+      mutter.settings.autoSensitivity = false;
+      mutter.client.sendAudio = (bytes, frames, end) => {
+        const samples = new Float32Array(bytes.buffer);
+        window.lastPacket = { end, silent: samples.every(sample => sample === 0), length: samples.length };
+      };
+    }`),
+  });
+  for (const [mode, stop, silent] of [
+    ['continuous', 'mutter.audio.setMuted(true)', true],
+    ['continuous', 'mutter.audio.setDeafened(true)', true],
+    ['ptt', 'mutter.audio.setPTT(false)', true],
+    ['vad', 'mutter.settings.vadThresholdDb = 0', false],
+  ]) {
+    await page.eval(`mutter.settings.transmitMode = '${mode}'; mutter.audio.setMuted(false); mutter.audio.setPTT(${mode === 'ptt'})`);
+    await page.waitFor('window.lastPacket && !lastPacket.end && !lastPacket.silent');
+    await page.eval(stop);
+    await page.waitFor('lastPacket.end');
+    assert.deepEqual(await page.eval('lastPacket'), { end: true, silent, length: 960 }, stop);
+  }
+  assert.deepEqual(page.errors(), []);
+});
+
+test('opening excludes closed samples and explicit stops send silence before the next microphone frame', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker', {
+    beforeConnect: page => page.eval(`(async () => {
+      mutter.settings.transmitMode = 'ptt';
+      mutter.settings.noiseSuppression = 'off';
+      ${CONTROLLED_FRAMER}
+      window.packets = [];
+      window.peaks = [];
+      const decoder = new AudioDecoder({
+        output(audio) {
+          const samples = new Float32Array(audio.numberOfFrames);
+          audio.copyTo(samples, { planeIndex: 0, format: 'f32-planar' });
+          audio.close();
+          peaks.push(Math.max(...samples.map(Math.abs)));
+        },
+        error(error) { throw error; },
+      });
+      decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+      mutter.client.sendAudio = (bytes, frames, end) => {
+        decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: packets.length * 20000, data: bytes }));
+        packets.push(end);
+      };
+    })()`),
+  });
+  await page.waitFor('!!window.feed && mutter.audio.running');
+  for (const [open, close] of [
+    ['audio.setPTT(true)', 'audio.setMuted(true)'],
+    ['audio.setMuted(false)', 'audio.setDeafened(true)'],
+    ['audio.setMuted(false)', 'audio.setPTT(false)'],
+  ]) {
+    const beforeSound = await page.eval(`(() => {
+      const { audio } = mutter;
+      const marker = Float32Array.from({ length: 1600 }, (_, i) => 0.75 * Math.sin(i / 6));
+      const before = encoded.length;
+      feed(marker);
+      ${open};
+      feed(new Float32Array(320));
+      deliver();
+      ${close};
+      deliver();
+      const count = encoded.length - before;
+      feed(marker.subarray(0, 960));
+      deliver();
+      return count;
+    })()`);
+    assert.equal(beforeSound, 2, close);
+    await page.waitFor('peaks.length === encoded.length', { label: 'decoded both outgoing packets' });
+    assert.deepEqual(await page.eval('packets.slice(-2)'), [false, true], close);
+    const peaks = await page.eval('window.peaks.slice(-2)');
+    assert.ok(peaks.every(peak => peak < 0.01), `${open} / ${close} leaked the marker: ${peaks}`);
+  }
+  for (const [full, crossing] of [[2, false], [0, false], [0, true]]) {
+    const frames = await page.eval(`(() => {
+      const before = encoded.length;
+      mutter.audio.setPTT(true);
+      feed(new Float32Array(${full} * 960).fill(0.125));
+      deliver();
+      feed(new Float32Array(896).fill(0.25));
+      if (${crossing}) window.beforeFinish = () => feed(new Float32Array(128).fill(-0.5));
+      mutter.audio.setPTT(false);
+      feed(new Float32Array(960).fill(-0.5));
+      deliver();
+      return encoded.slice(before).map(frame => [frame[0], frame[895], frame[896], Math.min(...frame)]);
+    })()`);
+    assert.deepEqual(frames, [
+      ...Array(full).fill([0.125, 0.125, 0.125, 0.125]),
+      [0.25, 0.25, 0, 0], [0, 0, 0, 0],
+    ]);
+  }
+  await page.waitFor('peaks.length === encoded.length');
+  assert.deepEqual(await page.eval('packets.slice(-8)'), [false, false, false, true, false, true, false, true]);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('voice activity sends both confirming frames and discards isolated or muted attempts', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker', {
+    beforeConnect: page => page.eval(`(async () => {
+      ${CONTROLLED_FRAMER}
+      Object.assign(mutter.settings, { transmitMode: 'vad', noiseSuppression: 'off', autoSensitivity: false });
+    })()`),
+  });
+  await page.waitFor('!!window.feed && mutter.audio.running');
+  assert.deepEqual(await page.eval(`(() => {
+    const say = value => { feed(new Float32Array(960).fill(value)); deliver(); };
+    say(0.5);
+    say(0);
+    say(0.75);
+    mutter.audio.setMuted(true);
+    mutter.audio.setMuted(false);
+    say(0.125);
+    const before = encoded.length;
+    say(0.25);
+    return [before, ...encoded.map(frame => frame[0])];
+  })()`), [0, 0.125, 0.25]);
   assert.deepEqual(page.errors(), []);
 });
 

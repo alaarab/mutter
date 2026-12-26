@@ -469,7 +469,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
   }
 
   function audioButton(tile, name) {
-    if (!tile.hasAudio) {
+    if (!tile.hasAudio || share.settings.shareAudio === false) {
       return [];
     }
     const button = iconButton('volume', '', () => {
@@ -504,14 +504,12 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     }
     tile.name = client.users.has(sender) ? nameOf(sender) : tile.name ?? nameOf(sender);
     const name = tile.name;
-    tile.hasAudio = hasLiveAudio(viewer);
-    if (tile.hasAudio && tile.audioDecidedFor !== viewer) {
-      tile.audioDecidedFor = viewer;
-      if (!tile.mutedByUser) {
-        tile.muted = anotherStreamIsAudible(tile);
-      }
+    const live = hasLiveAudio(viewer);
+    if (live && !tile.hasAudio && !tile.mutedByUser) {
+      tile.muted = anotherStreamIsAudible(tile);
     }
-    tile.video.muted = !!tile.muted;
+    tile.hasAudio = live;
+    tile.video.muted = !live || share.settings.shareAudio === false || tile.muted;
     tile.stats = el('span', { className: 'stats' });
     const inHeader = phoneTile === tile.key;
     tile.menuHost = inHeader ? viewerControls : tile.element;
@@ -567,6 +565,7 @@ export function mountStage({ share, client, stage, tabs, showTab, toast, applySi
     const interrupted = viewer.state === 'disconnected';
     const stillConnecting = performance.now() - viewer.startedAt >= STILL_CONNECTING_MS;
     const heading = viewer.state === 'waiting' ? 'Too many watch requests. Retrying shortly…'
+      : viewer.state === 'paused' ? 'Media paused'
       : failed ? (phoneTile === viewer.sender ? 'Couldn’t connect' : `Couldn’t connect to ${name}’s screen`)
       : interrupted ? 'Connection interrupted, reconnecting…'
       : stillConnecting ? 'Still connecting…' : 'Connecting…';

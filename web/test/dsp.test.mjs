@@ -243,6 +243,19 @@ function levelDrop(before, after) {
   }
   sameAs(framesFrom(neural), reference, 'rnnoise');
   console.log(' ok  the capture worklet frames exactly what the suppressors produce');
+
+  for (const level of ['off', 'strong', 'neural']) {
+    const framer = new Framer();
+    if (level === 'neural') framer.port.onmessage({ data: { type: 'rnnoise', bytes } });
+    framer.port.onmessage({ data: { type: 'suppress', level } });
+    framer.process([[samples.subarray(0, 14 * QUANTUM)]]);
+    framer.port.onmessage({ data: { type: 'boundary', epoch: 1 } });
+    framer.process([[new Float32Array(FRAME)]]);
+    const opened = framer.port.sent.filter(message => message.epoch === 1);
+    assert.equal(opened.length, 1, level);
+    assert.ok(opened[0].samples.every(value => value === 0), level);
+  }
+  console.log(' ok  the first packet after opening excludes closed samples in every suppression path');
 }
 
 console.log('\nPASS');

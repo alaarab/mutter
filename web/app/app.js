@@ -1,6 +1,6 @@
 import { MumbleClient } from './client.js';
 import { AudioEngine, MICROPHONE_BLOCKED } from './audio.js';
-import { ScreenShare, probeIce } from './share.js';
+import { ScreenShare, probeIce, turnHosts } from './share.js';
 import { mountStage } from './stage.js';
 import { mountRoom } from './room.js';
 import { applyTheme } from './themes.js';
@@ -348,8 +348,10 @@ function fillForm(server) {
 
 function readForm() {
   clearMovedPassword();
+  const endpoint = formEndpoint();
+  if ($('password').value) passwordEndpoint = endpoint;
   return {
-    ...formEndpoint(),
+    ...endpoint,
     username: $('username').value.trim(),
     password: $('password').value || undefined,
     remember: $('remember').checked,
@@ -561,6 +563,7 @@ client.addEventListener('users', scheduleRender);
 client.addEventListener('server', scheduleRender);
 share.addEventListener('available', scheduleRender);
 share.addEventListener('state', scheduleRender);
+share.addEventListener('channelchange', () => toast('You stopped sharing', 'leave'));
 for (const eventName of ['cameras', 'feed']) {
   share.addEventListener(eventName, () => {
     if (document.body.dataset.tab === 'voice') {
@@ -612,6 +615,7 @@ function openChannelMenu(anchor, channel) {
 }
 
 function watchUser(user) {
+  if (!share.available.has(user.session)) return;
   share.watch(user.session);
   showTab('screen');
 }
@@ -1091,6 +1095,10 @@ function renderMePanel() {
     status.textContent = 'Deafened';
   } else if (audio.muted) {
     status.textContent = 'Muted';
+  } else if (client.mediaState === 'restoring') {
+    status.textContent = 'Restoring channel…';
+  } else if (client.mediaState === 'paused') {
+    status.textContent = 'Media paused';
   } else {
     status.textContent = TRANSMIT_STATUS[settings.transmitMode]?.() ?? '';
   }
@@ -1125,6 +1133,7 @@ function renderPanels() {
   room.updateTalk(keyHint);
   $('pttBtn').classList.toggle('active', audio.pttPressed);
   $('meter').hidden = settings.transmitMode === 'ptt';
+  $('meterFill').classList.toggle('open', audio.isTransmitting);
   $('meter').classList.toggle('muted', audio.muted);
   $('micStatus').textContent = microphoneStatus();
   $('shareBtn').classList.toggle('active', !!share.sharing);
@@ -1164,6 +1173,7 @@ function refreshMe() {
 audio.addEventListener('state', refreshMe);
 audio.addEventListener('selfstate', () => saveSettings());
 audio.addEventListener('transmit', refreshMe);
+client.addEventListener('media', refreshMe);
 
 const meterPercent = (db) => Math.max(0, Math.min(100, ((db - METER_FLOOR_DB) / METER_RANGE_DB) * 100));
 
@@ -1182,7 +1192,6 @@ audio.addEventListener('level', () => {
   const level = meterPercent(audio.inputLevelDb);
   const mark = meterPercent(audio.thresholdDb);
   $('meterFill').style.width = `${level}%`;
-  $('meterFill').classList.toggle('open', audio.isTransmitting);
   $('meterMark').style.left = `${mark}%`;
   $('meterMark').hidden = settings.transmitMode !== 'vad';
   if (!$('settings').hidden) {
@@ -1272,12 +1281,12 @@ window.addEventListener('keydown', (event) => {
   if (event.code === settings.pttKey && ui.inSession && !blockedByTyping) {
     event.preventDefault();
     if (!event.repeat) {
-      audio.setPTT(true);
+      audio.setPTT(true, 'keyboard');
     }
   }
 });
 window.addEventListener('keyup', (event) => {
-  if (event.code === settings.pttKey && audio.pttPressed) {
+  if (audio.pttSource === 'keyboard' && (event.code === settings.pttKey || event.key === 'Meta')) {
     event.preventDefault();
     audio.setPTT(false);
   }
@@ -1315,7 +1324,10 @@ $('shareBtn').onclick = async () => {
     return;
   }
   try {
+    const connection = client.connectionSignal;
+    const channelId = client.myUser?.channelId;
     const permissionError = await globalThis.mutterScreenCapture?.getPermissionError?.().catch(() => null);
+    if (!client.isConnected || connection !== client.connectionSignal || channelId !== client.myUser?.channelId) return;
     if (permissionError) {
       toast(permissionError, 'warn');
       return;
@@ -1395,7 +1407,7 @@ $('pttKeyBtn').onclick = () => {
 
 function renderSettings() {
   bindSegmented('transmitMode', settings.transmitMode, (value) => {
-    settings.transmitMode = value;
+    audio.setTransmitMode(value);
   });
   $('transmitHint').textContent = TRANSMIT_HINT[settings.transmitMode]();
   if (!ui.recordingKey) {
@@ -1490,16 +1502,24 @@ $('micSelect').onchange = async () => {
 };
 $('outSelect').onchange = async () => {
   await audio.setOutputDevice($('outSelect').value);
-  document.querySelectorAll('video.remote').forEach((video) => audio.applySink(video));
   saveSettings();
 };
+audio.addEventListener('output', () => {
+  document.querySelectorAll('video.remote').forEach((video) => audio.applySink(video));
+});
+
 for (const [id, key] of [
   ['turnUrl', 'url'],
   ['turnUser', 'username'],
   ['turnPass', 'credential'],
 ]) {
   $(id).onchange = () => {
-    settings.turn[key] = $(id).value.trim();
+    const value = $(id).value.trim();
+    if (key === 'url' && settings.turn.url && turnHosts(settings.turn.url) !== turnHosts(value)) {
+      $('turnUser').value = settings.turn.username = '';
+      $('turnPass').value = settings.turn.credential = '';
+    }
+    settings.turn[key] = value;
     saveSettings();
   };
 }
@@ -1508,7 +1528,7 @@ $('stunUrl').onchange = () => {
   saveSettings();
 };
 $('shareAudio').onchange = () => {
-  settings.shareAudio = $('shareAudio').checked;
+  share.setShareAudio($('shareAudio').checked);
   saveSettings();
 };
 

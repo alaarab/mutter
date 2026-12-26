@@ -1,5 +1,5 @@
 import { NoiseSuppressor, feedBlocks } from './dsp.js';
-import { JitterPolicy } from './jitter.js';
+import { JitterPolicy, UNDERRUN_CONFIRM_MS } from './jitter.js';
 
 const FRAME_SAMPLES = 960;
 const RNNOISE_BLOCK = 480;
@@ -20,7 +20,6 @@ const FADE_SAMPLES = 96;
 const RENDER_QUANTUM = 128;
 const TICKS_PER_SECOND = SAMPLE_RATE / RENDER_QUANTUM;
 const CALM_SECONDS_BEFORE_SHRINK = 15;
-const UNDERRUN_CONFIRM_MS = 300;
 const UNDERRUN_CONFIRM_TICKS = Math.round((UNDERRUN_CONFIRM_MS * SAMPLES_PER_MILLISECOND) / RENDER_QUANTUM);
 
 class Framer extends AudioWorkletProcessor {
@@ -28,6 +27,7 @@ class Framer extends AudioWorkletProcessor {
     super();
     this.frame = new Float32Array(FRAME_SAMPLES);
     this.frameFill = 0;
+    this.epoch = 0;
     this.vad = 0;
     this.level = 'strong';
     this.suppressor = new NoiseSuppressor('strong');
@@ -48,6 +48,27 @@ class Framer extends AudioWorkletProcessor {
         this.setLevel(data.level);
       } else if (data.type === 'rnnoise') {
         this.loadRnnoise(data.bytes);
+      } else if (data.type === 'finish') {
+        if (this.usingRnnoise) {
+          this.denoise(new Float32Array(2 * RNNOISE_BLOCK));
+        } else if (this.level !== 'off') {
+          this.suppressor.processInto(new Float32Array(this.suppressor.inputBuffer.length), this.collectBound);
+        }
+        if (this.frameFill) {
+          this.frame.fill(0, this.frameFill);
+          this.emitFrame();
+          this.frameFill = 0;
+        }
+        this.port.postMessage({ type: 'finished', epoch: this.epoch });
+      } else if (data.type === 'boundary') {
+        this.epoch = data.epoch;
+        this.frame.fill(0);
+        this.vad = 0;
+        this.suppressor.clearSamples();
+        this.rnnoiseInput.fill(0);
+        if (this.rnnoise) {
+          this.rnnoise.exports.rnnoise_init(this.rnnoise.state, 0);
+        }
       }
     };
     this.port.onmessageerror = () => {
@@ -126,6 +147,9 @@ class Framer extends AudioWorkletProcessor {
     if (!channel) {
       return true;
     }
+    // RNNoise returns the preceding block. Timestamp the samples, including that delay.
+    const buffered = this.usingRnnoise ? this.rnnoiseFill + RNNOISE_BLOCK : this.suppressor.inputFill;
+    this.frameStart = (globalThis.currentFrame ?? 0) - this.frameFill - buffered;
     if (this.usingRnnoise) {
       this.denoise(channel);
     } else {
@@ -136,7 +160,8 @@ class Framer extends AudioWorkletProcessor {
 
   emitFrame() {
     const vad = this.usingRnnoise ? this.vad : NO_VAD;
-    this.port.postMessage({ samples: this.frame.slice(), vad });
+    this.port.postMessage({ samples: this.frame.slice(), vad, epoch: this.epoch, start: this.frameStart });
+    this.frameStart += FRAME_SAMPLES;
     this.vad = 0;
   }
 }
@@ -193,6 +218,7 @@ class Mixer extends AudioWorkletProcessor {
       write: 0,
       gain,
       primed: false,
+      waitedSamples: 0,
       ending: false,
       fadeIn: 0,
       lastSample: 0,
@@ -285,11 +311,13 @@ class Mixer extends AudioWorkletProcessor {
         user.lowWater = Math.min(user.lowWater, available);
       }
       if (!user.primed) {
-        const ready = available >= this.policy.target || (user.ending && available > 0);
-        if (!ready) {
+        const buffering = available < this.policy.target && user.waitedSamples < this.policy.target;
+        if (!available || (!user.ending && buffering)) {
+          if (available > 0) user.waitedSamples += left.length;
           this.rampOut(user, left, 0);
           continue;
         }
+        user.waitedSamples = 0;
         user.primed = true;
         user.fadeIn = FADE_SAMPLES;
       }

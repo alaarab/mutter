@@ -1,4 +1,5 @@
 import { bitrateWithin, missingPackets, SAMPLES_PER_SEQUENCE_UNIT } from '../src/voice.js';
+import { UNDERRUN_CONFIRM_MS } from './jitter.js';
 
 const SAMPLE_RATE = 48_000;
 const FRAME_MS = 20;
@@ -6,7 +7,6 @@ const FRAME_SAMPLES = 960;
 const FRAMES_PER_PACKET = FRAME_MS / 10;
 const MICROS_PER_SEQUENCE_UNIT = 10_000;
 const HANGOVER_MS = 400;
-const OPEN_FRAMES = 2;
 const VAD_OPEN = 0.5;
 const VAD_HOLD = 0.3;
 const NO_VAD = -1;
@@ -19,6 +19,7 @@ const CAPTURE_STALL_MS = 150;
 const STALL_LOG_INTERVAL_MS = 2000;
 const DEVICE_LIST_TIMEOUT_MS = 2000;
 const OUTPUT_RETRY_MS = 500;
+const MICROPHONE_RETRY_MS = [500, 1000, 2000];
 const ENCODER_RETRY_MS = 500;
 const BLOCKED_START_MS = 500;
 export const MICROPHONE_BLOCKED = 'Microphone blocked';
@@ -28,12 +29,23 @@ const CONCEAL_FLOOR = 0.4;
 const CONCEAL_FADE_SAMPLES = 96;
 const REORDER_WAIT_MS = 30;
 const MAX_REORDER_DEPTH = 1;
-// Desktop Mumble counts from zero again after five seconds of silence. An earlier
-// frame number this far back, or this long after the last packet, is a new count.
+// Desktop Mumble can start counting from zero again after silence.
 const LATE_TOLERANCE_UNITS = 100;
 const RESTART_AFTER_MS = 1000;
+const RECENT_PACKETS = 8;
 const OPUS_COMPLEXITY = 10;
 const EXPECTED_PACKET_LOSS_PERCENT = 10;
+const OPUS_FRAME_MS = [
+  10, 20, 40, 60, 10, 20, 40, 60, 10, 20, 40, 60, 10, 20, 10, 20,
+  2.5, 5, 10, 20, 2.5, 5, 10, 20, 2.5, 5, 10, 20, 2.5, 5, 10, 20,
+];
+
+function opusSequenceUnits(opus) {
+  const config = opus[0] >> 3;
+  const code = opus[0] & 3;
+  const frames = code === 0 ? 1 : code === 3 ? opus[1] & 63 : 2;
+  return Math.max(1, Math.round(frames * OPUS_FRAME_MS[config] / 10));
+}
 
 function rmsDb(samples) {
   let sum = 0;
@@ -86,7 +98,8 @@ export class AudioEngine extends EventTarget {
   noiseFloorDb = -60;
   effectiveThresholdDb = -38;
   isTransmitting = false;
-  pttPressed = false;
+  pttSource = null;
+  get pttPressed() { return this.pttSource !== null; }
   muted = false;
   deafened = false;
   running = false;
@@ -97,6 +110,7 @@ export class AudioEngine extends EventTarget {
   #context = null;
   #mixer = null;
   #framer = null;
+  #captureEpoch = 0;
   #stream = null;
   #source = null;
   #encoder = null;
@@ -108,7 +122,8 @@ export class AudioEngine extends EventTarget {
   #pendingTerminators = [];
   #timestamp = 0;
   #levelTick = 0;
-  #openFrames = 0;
+  #vadCandidate = null;
+  #pttRelease = null;
   #lastFrameAt = 0;
   #lastStallLogAt = 0;
   #rnnoiseBytes = null;
@@ -117,6 +132,7 @@ export class AudioEngine extends EventTarget {
   #starting = null;
   #isHeldBack = false;
   #microphoneRequest = 0;
+  #recoveringDevices = null;
 
   constructor(client, settings) {
     super();
@@ -127,6 +143,8 @@ export class AudioEngine extends EventTarget {
     client.addEventListener('voice', (event) => this.#onVoice(event.detail));
     client.addEventListener('users', () => this.#pruneDecoders());
     client.addEventListener('server', () => this.#reconfigureEncoder());
+    client.addEventListener('state', () => this.#syncMedia());
+    client.addEventListener('media', () => this.#syncMedia());
     navigator.mediaDevices?.addEventListener('devicechange', () => this.#onDeviceChange());
   }
 
@@ -180,6 +198,15 @@ export class AudioEngine extends EventTarget {
     }
     this.#context = context;
     context.onerror = () => this.#recoverOutput(context);
+    context.onstatechange = () => {
+      if (this.#context !== context) return;
+      if (context.state !== 'running') {
+        this.#interruptCapture();
+        this.#clearPlayback();
+      } else {
+        this.#retryMicrophone();
+      }
+    };
     try {
       this.#createMixer();
       this.#createFramer();
@@ -240,6 +267,8 @@ export class AudioEngine extends EventTarget {
   async stop() {
     this.#generation++;
     this.#microphoneRequest++;
+    this.#recoveringDevices = null;
+    this.captureError = null;
     if (!this.running && !this.#context) {
       return;
     }
@@ -249,19 +278,13 @@ export class AudioEngine extends EventTarget {
     this.#framer?.disconnect();
     this.#stopStream();
     this.#closeQuietly(this.#encoder);
-    for (const decoder of this.#decoders.values()) {
-      this.#closeQuietly(decoder);
-    }
-    this.#decoders.clear();
-    for (const receiver of this.#receivers.values()) {
-      clearTimeout(receiver.flushTimer);
-    }
-    this.#receivers.clear();
+    this.#clearPlayback();
     this.#context = null;
     this.#mixer = null;
     this.#framer = null;
     this.#source = null;
     this.#encoder = null;
+    this.#endTransmission();
     this.#gateOpen = false;
     this.#closing = false;
     this.#pendingTerminators = [];
@@ -308,7 +331,7 @@ export class AudioEngine extends EventTarget {
   }
 
   applySink(element) {
-    element.setSinkId?.(this.settings.outputDeviceId || '').catch(() => {});
+    element.setSinkId?.(this.#context?.sinkId ?? this.settings.outputDeviceId ?? '').catch(() => {});
   }
 
   setBitrate(bitsPerSecond) {
@@ -329,10 +352,11 @@ export class AudioEngine extends EventTarget {
   }
 
   setMuted(on) {
+    if (!on && this.muted) this.#captureBoundary();
     this.muted = on;
     this.client.setSelfMute(on);
     if (on) {
-      this.#closeGate();
+      this.#endTransmission();
     } else {
       this.setDeafened(false, false);
     }
@@ -348,7 +372,7 @@ export class AudioEngine extends EventTarget {
     }
     if (on) {
       this.muted = true;
-      this.#closeGate();
+      this.#endTransmission();
     }
     this.#rememberSelfState();
     this.#emit('state');
@@ -363,9 +387,53 @@ export class AudioEngine extends EventTarget {
     this.#emit('selfstate');
   }
 
-  setPTT(pressed) {
-    this.pttPressed = pressed;
+  setPTT(pressed, source = 'button') {
+    if (pressed === this.pttPressed) return;
+    if (pressed && (this.settings.transmitMode === 'ptt' || !this.#gateOpen)) this.#captureBoundary();
+    this.pttSource = pressed ? source : null;
+    if (!pressed && this.settings.transmitMode === 'ptt') {
+      if (this.#source && this.#context.state === 'running' && !this.muted && this.client.mediaState === 'ready') {
+        this.#pttRelease = {
+          sample: Math.round(this.#context.currentTime * SAMPLE_RATE),
+          timer: setTimeout(() => this.#endTransmission(), CAPTURE_STALL_MS),
+        };
+        this.#framer.port.postMessage({ type: 'finish' });
+      } else {
+        this.#endTransmission();
+      }
+    }
     this.#emit('state');
+  }
+
+  setTransmitMode(mode) {
+    if (mode !== this.settings.transmitMode) this.#endTransmission();
+    if (this.settings.transmitMode === 'ptt' && mode !== 'ptt' && !this.pttPressed) {
+      this.#captureBoundary();
+    }
+    this.settings.transmitMode = mode;
+  }
+
+  #syncMedia() {
+    if (this.client.mediaState === 'ready') {
+      this.#captureBoundary();
+    } else {
+      this.#gateOpen = false;
+      this.#closing = false;
+      this.#endTransmission();
+      this.#setTransmitting(false);
+    }
+  }
+
+  #captureBoundary() {
+    this.#vadCandidate = null;
+    if (this.#pttRelease) this.#endTransmission();
+    this.#framer?.port.postMessage({ type: 'boundary', epoch: ++this.#captureEpoch });
+  }
+
+  #interruptCapture() {
+    this.#endTransmission();
+    this.#setTransmitting(false);
+    this.#captureBoundary();
   }
 
   setUserVolume(session, gain) {
@@ -426,11 +494,24 @@ export class AudioEngine extends EventTarget {
   }
 
   #createFramer() {
-    this.#framer = new AudioWorkletNode(this.#context, 'mutter-framer', { numberOfInputs: 1, numberOfOutputs: 0 });
-    this.#framer.port.onmessage = ({ data }) => {
+    const framer = new AudioWorkletNode(this.#context, 'mutter-framer', { numberOfInputs: 1, numberOfOutputs: 0 });
+    this.#framer = framer;
+    this.#captureEpoch = 0;
+    framer.port.onmessage = ({ data }) => {
+      if (this.#framer !== framer) return;
       if (data.type === 'rnnoise') {
         this.#onRnnoiseStatus(data);
-      } else {
+      } else if (data.epoch === this.#captureEpoch && this.#context.state === 'running') {
+        if (data.type === 'finished') {
+          if (this.#pttRelease) this.#endTransmission();
+          return;
+        }
+        if (this.#pttRelease) {
+          // A render quantum can cross the release before the worklet gets the message.
+          const count = this.#pttRelease.sample - data.start;
+          if (count <= 0) return;
+          if (count < FRAME_SAMPLES) data.samples.fill(0, count);
+        }
         this.#onFrame(data.samples, data.vad);
       }
     };
@@ -543,9 +624,17 @@ export class AudioEngine extends EventTarget {
     this.#stream = null;
   }
 
-  async #openMicrophone(deviceId = this.settings.inputDeviceId) {
+  #retryMicrophone(retry = 0) {
+    if (this.running && !this.#isHeldBack && !this.#recoveringDevices && this.#context.state === 'running' &&
+        this.captureError && this.captureError !== MICROPHONE_BLOCKED) {
+      this.#openMicrophone(this.settings.inputDeviceId, retry);
+    }
+  }
+
+  async #openMicrophone(deviceId = this.settings.inputDeviceId, retry = 0) {
     const request = ++this.#microphoneRequest;
     this.#source?.disconnect();
+    if (this.#source) this.#interruptCapture();
     this.#stopStream();
     this.#source = null;
     this.captureError = null;
@@ -557,12 +646,17 @@ export class AudioEngine extends EventTarget {
         return;
       }
       if (deviceId && error.name !== 'NotAllowedError') {
-        return this.#openMicrophone('');
+        return this.#openMicrophone('', retry);
       }
       this.captureError = captureErrorText(error);
       this.#endTransmission();
       this.#diag(`microphone unavailable: ${error.name} ${error.message} — playback only`);
       this.#emit('state');
+      if (error.name !== 'NotAllowedError' && retry < MICROPHONE_RETRY_MS.length) {
+        setTimeout(() => {
+          if (request === this.#microphoneRequest) this.#retryMicrophone(retry + 1);
+        }, MICROPHONE_RETRY_MS[retry]);
+      }
       return;
     }
     if (request !== this.#microphoneRequest || !this.running) {
@@ -585,6 +679,7 @@ export class AudioEngine extends EventTarget {
     const context = this.#context;
     const id = this.settings.outputDeviceId;
     if (!context?.setSinkId) {
+      this.#emit('output');
       return;
     }
     try {
@@ -594,6 +689,7 @@ export class AudioEngine extends EventTarget {
       this.#diag(`output device rejected, using the system default: ${error.message}`);
       await context.setSinkId('').catch(() => {});
     }
+    if (this.#context === context) this.#emit('output');
   }
 
   #lacksChosenOutput() {
@@ -605,6 +701,7 @@ export class AudioEngine extends EventTarget {
   async #recoverOutput(context) {
     this.#diag('the output device failed, using the system default');
     await context.setSinkId?.('').catch(() => {});
+    if (this.#context === context) this.#emit('output');
     setTimeout(() => {
       if (this.#context === context) {
         context.resume().catch(() => {});
@@ -617,20 +714,30 @@ export class AudioEngine extends EventTarget {
     if (!this.running || this.#isHeldBack) {
       return;
     }
-    const devices = await this.devices();
-    if (!this.running) {
+    const context = this.#context;
+    const recovery = this.devices();
+    this.#recoveringDevices = recovery;
+    const devices = await recovery;
+    if (this.#recoveringDevices !== recovery) return;
+    if (this.#isHeldBack) {
+      this.#recoveringDevices = null;
       return;
     }
     const isPresent = (id) => devices.some((device) => device.deviceId === id);
-    if (this.#lacksChosenOutput() && isPresent(this.settings.outputDeviceId)) {
-      this.#applySink();
+    if (context.state !== 'running') {
+      await this.#applySink();
+      if (this.#recoveringDevices !== recovery) return;
+      await context.resume().catch(() => {});
+    } else if (this.#lacksChosenOutput() && isPresent(this.settings.outputDeviceId)) {
+      await this.#applySink();
     }
+    if (this.#recoveringDevices !== recovery) return;
+    this.#recoveringDevices = null;
     const chosen = this.settings.inputDeviceId;
     const current = this.#stream?.getAudioTracks()[0].getSettings().deviceId;
     const chosenIsBack = current && chosen && current !== chosen && isPresent(chosen);
-    if (chosenIsBack || (this.captureError && this.captureError !== MICROPHONE_BLOCKED)) {
-      this.#openMicrophone();
-    }
+    if (chosenIsBack) this.#openMicrophone();
+    else this.#retryMicrophone();
   }
 
   #noteCaptureStall() {
@@ -668,23 +775,31 @@ export class AudioEngine extends EventTarget {
       this.#emit('level');
     }
     this.#trackNoiseFloor(db);
-    this.#updateGate(this.#wantsToTransmit(db, vad));
+    const wants = this.#wantsToTransmit(db, vad);
+    const first = this.#vadCandidate;
+    this.#vadCandidate = null;
+    if (wants && !this.#gateOpen && this.settings.transmitMode === 'vad' && !this.pttPressed && !first) {
+      this.#vadCandidate = samples;
+      return;
+    }
+    this.#updateGate(wants);
     if (!this.#gateOpen && !this.#closing) {
       return;
     }
     if (this.#encoder?.state !== 'configured') {
       return;
     }
+    if (this.#closing && (this.muted || this.deafened || this.settings.transmitMode === 'ptt')) {
+      samples.fill(0);
+    }
+    if (wants && first) this.#encodeFrame(first);
     this.#encodeFrame(samples);
   }
 
   #updateGate(wants) {
     const now = performance.now();
-    this.#openFrames = wants ? this.#openFrames + 1 : 0;
-    const bypassesDebounce = this.settings.transmitMode !== 'vad' || this.pttPressed;
     const hangover = this.settings.transmitMode === 'ptt' ? 0 : HANGOVER_MS;
-    const shouldOpen = wants && (this.#gateOpen || this.#openFrames >= OPEN_FRAMES || bypassesDebounce);
-    if (shouldOpen) {
+    if (wants) {
       this.#lastVoiceAt = now;
       if (!this.#gateOpen) {
         this.#gateOpen = true;
@@ -714,14 +829,14 @@ export class AudioEngine extends EventTarget {
 
   #wantsToTransmit(db, vad) {
     // Its last frames can arrive after the microphone is gone, with no other to end what they start.
-    if (this.muted || this.captureError || !this.client.isConnected) {
+    if (this.muted || this.captureError || this.client.mediaState !== 'ready') {
       return false;
     }
     switch (this.settings.transmitMode) {
       case 'continuous':
         return true;
       case 'ptt':
-        return this.pttPressed;
+        return this.pttPressed || !!this.#pttRelease;
       default:
         if (this.pttPressed) {
           return true;
@@ -742,8 +857,10 @@ export class AudioEngine extends EventTarget {
     }
   }
 
-  // Without a microphone no frame comes to carry the terminator, so send one of silence.
   #endTransmission() {
+    clearTimeout(this.#pttRelease?.timer);
+    this.#pttRelease = null;
+    this.#vadCandidate = null;
     this.#closeGate();
     if (this.#closing && this.#encoder?.state === 'configured') {
       this.#encodeFrame(new Float32Array(FRAME_SAMPLES));
@@ -757,26 +874,42 @@ export class AudioEngine extends EventTarget {
     }
   }
 
+  #canPlay() {
+    if (this.#context?.state === 'running') return true;
+    this.#clearPlayback();
+    return false;
+  }
+
   #onVoice(packet) {
-    if (!this.running || this.deafened) {
+    if (!this.running || this.deafened || !this.#canPlay()) {
       return;
     }
     this.stats.packetsIn++;
-    if (!packet.opus.length) {
-      if (packet.isTerminator) {
-        this.#endWithoutAudio(packet.session);
-      }
-      return;
-    }
+    if (!packet.opus.length && (!packet.isTerminator || !this.#receivers.has(packet.session))) return;
     const receiver = this.#receiverFor(packet.session);
     const sequence = Number(packet.frameNumber);
     const now = performance.now();
-    if (receiver.nextSequence !== null && sequence < receiver.nextSequence) {
+    const gap = now - receiver.lastPacketAt;
+    const restart = receiver.restart;
+    receiver.restart = null;
+    if (restart && sequence === restart.next && now - restart.at <= UNDERRUN_CONFIRM_MS &&
+        (sequence < receiver.nextSequence || restart.sequence === 0)) {
+      this.#restartCount(receiver);
+      this.#play(receiver, restart.packet, restart.sequence);
+    } else if (receiver.nextSequence !== null && sequence < receiver.nextSequence) {
       const behind = receiver.nextSequence - sequence;
-      if (behind <= LATE_TOLERANCE_UNITS && now - receiver.lastPacketAt < RESTART_AFTER_MS) {
+      if (!packet.opus.length || (behind <= LATE_TOLERANCE_UNITS && gap < RESTART_AFTER_MS)) return;
+      const previous = receiver.recent.get(sequence);
+      const duplicate = previous?.length === packet.opus.length && previous.every((byte, i) => byte === packet.opus[i]);
+      if (duplicate && sequence !== 0) return;
+      // A repeated zero or a count with its first packet missing needs a second packet.
+      if (sequence !== 0 || duplicate) {
+        receiver.restart = { packet, sequence, next: sequence + opusSequenceUnits(packet.opus), at: now };
         return;
       }
       this.#restartCount(receiver);
+    } else if (packet.opus.length && gap > UNDERRUN_CONFIRM_MS) {
+      receiver.lastSequence = null;
     }
     receiver.lastPacketAt = now;
     receiver.pending.set(sequence, packet);
@@ -785,20 +918,10 @@ export class AudioEngine extends EventTarget {
 
   #restartCount(receiver) {
     this.#drainPending(receiver, true);
+    receiver.recent.clear();
     receiver.nextSequence = null;
     receiver.lastSequence = null;
     receiver.queue.push({ broke: true });
-  }
-
-  #endWithoutAudio(session) {
-    const receiver = this.#receivers.get(session);
-    if (!receiver) {
-      return;
-    }
-    this.#drainPending(receiver, true);
-    receiver.nextSequence = null;
-    receiver.queue.push({ ending: true });
-    this.#emitReady(receiver);
   }
 
   #receiverFor(session) {
@@ -807,6 +930,8 @@ export class AudioEngine extends EventTarget {
       receiver = {
         session,
         nextSequence: null,
+        restart: null,
+        recent: new Map(),
         lastSequence: null,
         lastPacketAt: 0,
         lastPcm: null,
@@ -824,16 +949,25 @@ export class AudioEngine extends EventTarget {
   #drainPending(receiver, flushing) {
     while (receiver.pending.size) {
       const lowest = Math.min(...receiver.pending.keys());
-      const inOrder = receiver.nextSequence === null || lowest === receiver.nextSequence;
+      const inOrder = receiver.lastSequence === null || lowest === receiver.nextSequence;
       if (!inOrder && !flushing && receiver.pending.size <= MAX_REORDER_DEPTH) {
         receiver.flushTimer ??= setTimeout(() => {
           receiver.flushTimer = null;
-          this.#drainPending(receiver, true);
+          if (this.#canPlay()) this.#drainPending(receiver, true);
         }, REORDER_WAIT_MS);
         return;
       }
       const packet = receiver.pending.get(lowest);
       receiver.pending.delete(lowest);
+      if (!packet.opus.length) {
+        if (receiver.lastSequence !== null) {
+          receiver.nextSequence = lowest;
+          receiver.lastSequence = null;
+          receiver.queue.push({ ending: true });
+          this.#emitReady(receiver);
+        }
+        continue;
+      }
       if (!inOrder) {
         this.#scheduleConcealment(receiver, lowest);
       }
@@ -867,8 +1001,11 @@ export class AudioEngine extends EventTarget {
     const timestamp = sequence * MICROS_PER_SEQUENCE_UNIT;
     decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp, data: packet.opus }));
     receiver.queue.push({ pcm: null, isTerminator: packet.isTerminator });
-    receiver.lastSequence = sequence;
-    receiver.nextSequence = packet.isTerminator ? null : sequence + receiver.unitsPerPacket;
+    receiver.recent.set(sequence, packet.opus);
+    if (receiver.recent.size > RECENT_PACKETS) receiver.recent.delete(receiver.recent.keys().next().value);
+    receiver.lastSequence = packet.isTerminator ? null : sequence;
+    receiver.unitsPerPacket = opusSequenceUnits(packet.opus);
+    receiver.nextSequence = sequence + receiver.unitsPerPacket;
   }
 
   #decoderFor(session) {
@@ -877,8 +1014,15 @@ export class AudioEngine extends EventTarget {
       return decoder;
     }
     decoder = new AudioDecoder({
-      output: (audio) => this.#onDecoded(session, audio),
+      output: (audio) => {
+        if (this.#decoders.get(session) !== decoder || !this.#canPlay()) {
+          audio.close();
+          return;
+        }
+        this.#onDecoded(session, audio);
+      },
       error: (error) => {
+        if (this.#decoders.get(session) !== decoder) return;
         this.#diag(`decoder ${session}: ${error.message}`);
         this.#decoders.delete(session);
         this.#receivers.get(session)?.queue.splice(0);
@@ -947,7 +1091,6 @@ export class AudioEngine extends EventTarget {
 
   #emitDecoded(receiver, item) {
     const pcm = item.pcm;
-    receiver.unitsPerPacket = Math.max(1, Math.round(pcm.length / SAMPLES_PER_SEQUENCE_UNIT));
     if (receiver.fadeInNext) {
       fadeIn(pcm);
       receiver.fadeInNext = false;
@@ -959,17 +1102,24 @@ export class AudioEngine extends EventTarget {
     }
   }
 
-  #pruneDecoders() {
-    for (const session of [...this.#decoders.keys()]) {
-      if (this.client.users.has(session)) {
-        continue;
-      }
-      this.#closeQuietly(this.#decoders.get(session));
-      this.#decoders.delete(session);
-      clearTimeout(this.#receivers.get(session)?.flushTimer);
-      this.#receivers.delete(session);
-      this.#mixer?.port.postMessage({ type: 'remove', session });
+  #clearPlayback() {
+    for (const session of this.#receivers.keys()) {
+      this.#removeReceiver(session);
     }
+  }
+
+  #pruneDecoders() {
+    for (const session of this.#receivers.keys()) {
+      if (!this.client.users.has(session)) this.#removeReceiver(session);
+    }
+  }
+
+  #removeReceiver(session) {
+    this.#closeQuietly(this.#decoders.get(session));
+    this.#decoders.delete(session);
+    clearTimeout(this.#receivers.get(session).flushTimer);
+    this.#receivers.delete(session);
+    this.#mixer?.port.postMessage({ type: 'remove', session });
   }
 
   #closeQuietly(codec) {

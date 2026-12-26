@@ -35,13 +35,18 @@ export class CredentialVault {
   }
 }
 
+function validPasswords(entries) {
+  return entries && typeof entries === 'object' && !Array.isArray(entries) &&
+    Object.entries(entries).every(([key, password]) => key.length <= 4096 && typeof password === 'string' && password.length <= 65_536);
+}
+
 function validateCredentials(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some(key => !['servers', 'turn'].includes(key)) ||
+      Object.keys(value).some(key => !['servers', 'turn', 'turnOrigin', 'relays'].includes(key)) ||
       typeof value.turn !== 'string' || value.turn.length > 65_536 ||
-      !value.servers || typeof value.servers !== 'object' || Array.isArray(value.servers) ||
-      Object.keys(value.servers).length > 12 ||
-      Object.entries(value.servers).some(([key, password]) => key.length > 4096 || typeof password !== 'string' || password.length > 65_536)) {
+      (value.turnOrigin !== undefined && (typeof value.turnOrigin !== 'string' || value.turnOrigin.length > 4096)) ||
+      !validPasswords(value.servers) || Object.keys(value.servers).length > 12 ||
+      (value.relays !== undefined && (!validPasswords(value.relays) || JSON.stringify(value.relays).length > 1_048_576))) {
     throw new Error('Invalid credentials');
   }
 }

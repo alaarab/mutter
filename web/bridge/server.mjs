@@ -110,6 +110,12 @@ function handleRequest(request, response) {
   response.setHeader('X-Frame-Options', 'DENY');
   response.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
   response.setHeader('Referrer-Policy', 'no-referrer');
+  const site = request.headers['sec-fetch-site'];
+  if (request.headers['sec-fetch-mode'] === 'navigate' && (site === 'cross-site' || site === 'same-site')) {
+    response.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    response.end('Please open this address directly in your browser.');
+    return;
+  }
   if (!allowedRequest(request)) {
     response.writeHead(403).end();
     return;

@@ -231,6 +231,33 @@ try {
     await page.waitFor(`mutter.share.watches.get(${bravo})?.state === 'connected'`, { timeout: 15_000, label: 'Alpha rewatched Bravo' });
   });
 
+  await step('a returning stream yields audio to the one that started during the interruption', async () => {
+    const { page } = pages[1];
+    await page.eval(`(() => {
+      const videos = [...document.querySelectorAll('video.remote')];
+      const viewerFor = video => [...mutter.share.watches.values()].find(viewer => viewer.stream === video.srcObject);
+      window.firstVideo = videos.find(video => !video.muted);
+      const first = viewerFor(firstVideo);
+      window.secondSender = viewerFor(videos.find(video => video.muted)).sender;
+      mutter.share.unwatch(secondSender);
+      Object.defineProperty(first.pc, 'connectionState', { value: 'disconnected', configurable: true });
+      first.pc.dispatchEvent(new Event('connectionstatechange'));
+      window.restoreFirst = () => {
+        delete first.pc.connectionState;
+        first.pc.dispatchEvent(new Event('connectionstatechange'));
+      };
+      return mutter.share.watch(secondSender);
+    })()`);
+    await page.waitFor(`mutter.share.watches.get(secondSender)?.state === 'connected' &&
+      [...document.querySelectorAll('video.remote')].some(video => video !== firstVideo && !video.muted && !video.paused && video.srcObject.getAudioTracks().length)`,
+      { timeout: 15_000, label: 'second screen plays audio' });
+    await page.eval('restoreFirst()');
+    if (!await page.eval(`[...mutter.share.watches.values()].every(viewer => viewer.state === 'connected') &&
+      firstVideo.muted && [...document.querySelectorAll('video.remote')].filter(video => !video.muted).length === 1`)) {
+      throw new Error('the returning screen also played audio');
+    }
+  });
+
   await step('one sharer stopping removes only that share for everyone', async () => {
     await pages[2].page.click('#shareBtn');
     await pages[2].page.waitFor('!mutter.share.sharing');
@@ -263,6 +290,35 @@ try {
     })`);
     if (!preview.same || preview.paused || preview.frames <= framesBefore) {
       throw new Error(`own preview after undocking: ${JSON.stringify({ ...preview, framesBefore })}`);
+    }
+  });
+
+  await step('a server move ends capture before anyone in the new channel can watch', async () => {
+    const [alpha, bravo, charlie] = pages.map(({ page }) => page);
+    await charlie.eval('mutter.client.joinChannel(1)');
+    await alpha.waitFor(`${findUser('Charlie')}.channelId === 1 && mutter.share.viewerCount === 1`);
+    await charlie.waitFor('mutter.share.available.size === 0');
+    await alpha.eval(`window.sharedTracks = mutter.share.sharing.stream.getTracks(); true`);
+    await charlie.eval(`(async () => {
+      const { SignalAssembler } = await import('/src/rtcsignal.js');
+      const assembler = new SignalAssembler();
+      window.signals = [];
+      mutter.client.addEventListener('plugin', async ({ detail: { sender, data } }) => {
+        if (sender !== ${sessionOf('Alpha')}) return;
+        const message = await assembler.push(sender, data);
+        if (message) signals.push(message.t);
+      });
+    })()`);
+    server.onUserState(server.userNamed('Bravo'), { session: server.userNamed('Alpha').session, channelId: 1 });
+    await alpha.waitFor('mutter.client.myUser.channelId === 1');
+    if (!await alpha.eval(`!mutter.share.sharing && sharedTracks.every(track => track.readyState === 'ended') &&
+      document.getElementById('toasts').textContent.includes('You stopped sharing')`)) {
+      throw new Error('the move did not stop capture and notify the sharer');
+    }
+    await bravo.waitFor('mutter.share.watches.size === 0');
+    await charlie.waitFor(`${findUser('Alpha')}.channelId === 1`);
+    if (await charlie.eval("signals.includes('announce') || signals.includes('offer') || mutter.share.available.size")) {
+      throw new Error('the destination received screen signalling');
     }
   });
 
