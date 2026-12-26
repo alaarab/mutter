@@ -210,7 +210,10 @@ class TextFieldsTest {
         scrollTo(hasText("Screen viewer")).performClick()
         val name = "relay-user-with-a-long-name-0123456789"
         scrollTo(hasText("TURN username") and hasSetTextAction()).performClick()
+        ime()
         instrumentation.sendStringSync(name)
+        ui.waitForIdle()
+        assertEquals(name, ui.onNode(hasText("TURN username") and hasSetTextAction()).shown())
         ui.waitUntil(5000) { app.store.settings.value.turnUser == name }
         scrollTo(hasText("TURN password") and hasSetTextAction()).performClick()
         assertKeyboardTreatsItAsAPassword()
@@ -249,7 +252,10 @@ class TextFieldsTest {
             val before = app.store.identities.value.size
 
             scrollTo(name).performClick()
+            ime()
             instrumentation.sendStringSync("Typed identity")
+            ui.waitForIdle()
+            assertEquals("Typed identity", ui.onNode(name).shown())
             scrollTo(secret).performClick()
             assertKeyboardTreatsItAsAPassword()
             instrumentation.sendStringSync("wrong")

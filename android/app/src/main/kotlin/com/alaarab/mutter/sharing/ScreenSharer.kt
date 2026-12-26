@@ -5,6 +5,8 @@ import android.content.Intent
 import android.media.projection.MediaProjection
 import com.alaarab.mutter.bestEffort
 import com.alaarab.mutter.data.AppStore
+import com.alaarab.mutter.data.Channel
+import com.alaarab.mutter.data.MediaState
 import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.protocol.MumbleConnection
 import java.util.UUID
@@ -65,6 +67,7 @@ class ScreenSharer(
 
     private class Capture(
         val id: String,
+        val channel: Channel,
         val capturer: VideoCapturer,
         val textureHelper: SurfaceTextureHelper,
         val source: VideoSource,
@@ -110,9 +113,11 @@ class ScreenSharer(
         title: String,
     ): Boolean {
         if (capture != null) return true
-        if (!client.state.value.mediaReady) {
+        val state = client.state.value
+        val channel = state.channel
+        if (!state.mediaReady || state.self == null || channel == null) {
             problem.value =
-                if (client.state.value.connected) "Sharing is paused until you are back in your channel."
+                if (state.connected) "Sharing is paused until you are back in your channel."
                 else "Connect to a server before sharing your screen."
             capturer.dispose()
             return false
@@ -136,12 +141,11 @@ class ScreenSharer(
         }
         val id = UUID.randomUUID().toString().replace("-", "").take(SHARE_ID_LENGTH)
         val track = factory.createVideoTrack("screen-$id", source)
-        val newCapture = Capture(id, capturer, textureHelper, source, track, "mutter-$id")
-        capture = newCapture
+        capture = Capture(id, channel, capturer, textureHelper, source, track, "mutter-$id")
         problem.value = null
         sharing.value = OwnScreenShare(id, title, width, height)
-        announce(newCapture, channelMembers(client.state.value))
-        return true
+        followSession(client.state.value)
+        return isSharing
     }
 
     fun stop() {
@@ -181,6 +185,10 @@ class ScreenSharer(
 
     private fun followSession(state: SessionState) {
         val current = capture ?: return
+        if (state.connected && state.media != MediaState.Restoring && !current.inOrigin(state)) {
+            problem.value = "Screen sharing stopped because you changed channels."
+            return stop()
+        }
         if (!state.mediaReady) {
             if (state.status == "disconnected") return stop()
             // Everyone saw us leave and dropped the share. Announce it again once reconnected.
@@ -189,7 +197,7 @@ class ScreenSharer(
             return publishViewers()
         }
         watchLimiter.forgetAllExcept(state.users.keys)
-        val members = channelMembers(state).toSet()
+        val members = state.users.keys.filterTo(mutableSetOf()) { current.isMember(state, it) }
         val departed = current.announced.filter { it !in members }
         if (departed.isNotEmpty()) {
             current.announced.removeAll(departed.toSet())
@@ -201,16 +209,16 @@ class ScreenSharer(
         publishViewers()
     }
 
-    private fun channelMembers(state: SessionState): List<Int> {
-        if (!state.mediaReady) return emptyList()
-        val me = state.self ?: return emptyList()
-        return state.users.values
-            .filter { it.session != me.session && it.channel == me.channel }
-            .map { it.session }
-    }
+    private fun Capture.inOrigin(state: SessionState) =
+        state.self?.channel == channel.id && state.channel?.goesBy(channel.name) == true
 
-    private fun isChannelMember(session: Int): Boolean =
-        session in channelMembers(client.state.value)
+    private fun Capture.isMember(state: SessionState, session: Int) =
+        session != state.me && state.users[session]?.channel == channel.id
+
+    private fun Capture.canWatch(session: Int): Boolean {
+        val state = client.state.value
+        return state.mediaReady && inOrigin(state) && isMember(state, session)
+    }
 
     private fun announce(current: Capture, recipients: List<Int>) {
         if (recipients.isEmpty()) return
@@ -230,7 +238,7 @@ class ScreenSharer(
     }
 
     private fun offer(current: Capture, viewerSession: Int, tag: Long?) {
-        if (!isChannelMember(viewerSession)) return
+        if (!current.canWatch(viewerSession)) return
         if (!watchLimiter.allow(viewerSession)) return
         current.announced.add(viewerSession)
         closeViewer(current, viewerSession)
@@ -258,7 +266,7 @@ class ScreenSharer(
             if (!setLocalDescription(connection, offer) || !isCurrent())
                 return@launch closeIfCurrent(current, viewerSession, viewer)
             withTimeoutOrNull(GATHERING_DEADLINE_MILLISECONDS) { viewer.gatheringComplete.await() }
-            if (!isCurrent()) return@launch
+            if (!isCurrent() || !current.canWatch(viewerSession)) return@launch
             val description = connection.localDescription?.description ?: offer.description
             viewer.descriptionSent = true
             signals.send(

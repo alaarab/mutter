@@ -249,7 +249,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                             color = p.danger)
                     }
                 }
-                if (page != "servers") ShareBanner(app, session.mediaReady)
+                if (page != "servers") ShareBanner(app, session)
 
                 AnimatedContent(
                     page,
@@ -467,7 +467,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                     }
                 }
             }
-        ShareDialog(app)
+        ShareDialog(app, session)
         session.certificate?.let { CertificateDialog(it, app.client::answerTrust) }
         session.error?.let { error ->
             AlertDialog(
