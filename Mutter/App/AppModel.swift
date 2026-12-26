@@ -152,6 +152,8 @@ final class AppModel {
         let action = target.joinAction(current: activeServer, state: session.state, lost: isShowingLostSession)
         if action != .connect {
             activeServer = target
+            client.replaceCredentials(for: target.endpoint, username: target.username,
+                                      password: servers.password(for: target), tokens: target.tokens)
             isSessionMinimized = false
             if action == .retry { retryConnection() } else { client.reconnectNow() }
             return
@@ -221,7 +223,13 @@ final class AppModel {
         DiagnosticsLog.shared.add("connection", "state → \(state)\(session.lastError.map { " (\($0))" } ?? "")")
         switch state {
         case .connected:
-            if let server = activeServer { servers.markConnected(server.id) }
+            if let server = activeServer {
+                servers.markConnected(server.id)
+                // A reconnect has used whatever was saved since.
+                let saved = servers.connectionTarget(server, defaultUsername: settings.defaultUsername,
+                                                     defaultIdentityID: settings.defaultIdentityID)
+                if saved.sameAccount(as: server) { activeServer = saved }
+            }
             applyAudioSettings()
             applyShareSettings()
             screenSharer.prepare()

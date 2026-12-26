@@ -400,11 +400,13 @@ func startupChecks() throws {
             }
             preconditionFailure("startup failure was swallowed")
         } catch let error as Failure {
-            check(error == failure && !active && !tapped && !attached, "partial start survived: \(failure)")
+            check(error == failure && !tapped && !attached, "partial start survived: \(failure)")
+            check(active && !resources.isRunning && resources.action(for: .routeChanged) == .rebuild,
+                  "no second try after a failed start: \(failure)")
         }
         resources.stop()
         resources.stop()
-        check(deactivations == 1, "disconnect deactivated twice")
+        check(!active && deactivations == 1, "disconnect kept the session or deactivated twice")
     }
 }
 

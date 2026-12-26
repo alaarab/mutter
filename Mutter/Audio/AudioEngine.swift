@@ -188,15 +188,25 @@ final class AudioEngine: VoiceSink {
                 try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             }, run: startGraph)
             lastError = nil
-            // A headset already connected takes the call, as it would a phone call.
-            if let uid = selectedDeviceUID, !isConnected(uid) { selectedDeviceUID = nil }
-            if selectedDeviceUID == nil { selectedDeviceUID = Self.headsetInputs().first?.uid }
-            applyOutputRoute()
+            chooseHeadset()
         } catch {
             DiagnosticsLog.shared.add("audio", "engine start failed: \(error.localizedDescription)")
             lastError = error.localizedDescription
             suspendAudio()
+            retryLater()
         }
+    }
+
+    private func retryLater() {
+        guard resources.hasSession else { return }
+        resources.rebuilds.failed { [weak self] in self?.rebuildGraph(reason: "retry") }
+    }
+
+    /// A headset already connected takes the call, as it would a phone call.
+    private func chooseHeadset() {
+        if let uid = selectedDeviceUID, !isConnected(uid) { selectedDeviceUID = nil }
+        if selectedDeviceUID == nil { selectedDeviceUID = Self.headsetInputs().first?.uid }
+        applyOutputRoute()
     }
 
     func stop() {
@@ -295,16 +305,18 @@ final class AudioEngine: VoiceSink {
         isRebuilding = true
         defer { isRebuilding = false }
         DiagnosticsLog.shared.add("audio", "rebuilding graph (\(reason))")
+        let resuming = !isRunning
         do {
             try resources.rebuild(startGraph)
             lastError = nil
+            if resuming { chooseHeadset() }
             refreshRoute()
             resources.rebuilds.succeeded { [weak self] in self?.checkPlayback() }
         } catch {
             DiagnosticsLog.shared.add("audio", "rebuild failed: \(error.localizedDescription)")
             lastError = error.localizedDescription
             suspendAudio()
-            resources.rebuilds.failed { [weak self] in self?.rebuildGraph(reason: "retry") }
+            retryLater()
         }
     }
 
@@ -454,6 +466,11 @@ final class AudioEngine: VoiceSink {
                     if self.closingAt == generation { self.finishCapture() }
                 }
             } else {
+                if connection == self.encodingConnection, self.pending.gateOpen, self.pending.target != target {
+                    // What was already said still goes to the people it was for.
+                    self.closingAt = self.closingAt ?? generation
+                    self.finishCapture()
+                }
                 self.selectCapture(target, connection: connection, generation: generation, mode: mode)
                 register?()
             }

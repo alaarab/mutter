@@ -112,7 +112,9 @@ final class AudioResources {
             try run()
             state = .running
         } catch {
-            releaseSession()
+            // Kept, so that a headset that isn't ready yet only needs another try.
+            state = .needsGraph
+            stopGraph()
             throw error
         }
     }

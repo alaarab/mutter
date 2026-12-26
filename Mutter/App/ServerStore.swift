@@ -34,9 +34,11 @@ struct SavedServer: Identifiable, Codable, Hashable {
     enum JoinAction { case connect, reconnect, retry }
 
     func joinAction(current: SavedServer?, state: ConnectionState, lost: Bool) -> JoinAction {
-        guard let current, joinsLike(current) else { return .connect }
-        if state.isActive { return .reconnect }
-        return lost ? .retry : .connect
+        guard let current, sameAccount(as: current) else { return .connect }
+        // A new password must not count as a new call, or the microphone could open in another channel.
+        if lost { return .retry }
+        if case .reconnecting = state { return .reconnect }
+        return state.isActive && joinsLike(current) ? .reconnect : .connect
     }
 
     /// Whether connecting would only repeat the call to `other`.
@@ -145,10 +147,13 @@ final class ServerStore {
               updating activeServer: inout SavedServer?, client: MumbleClient) -> Bool {
         guard save(server, password: password) else { return false }
         let target = connectionTarget(server, defaultUsername: defaultUsername, defaultIdentityID: defaultIdentityID)
-        if activeServer?.sameAccount(as: target) == true {
+        if let current = activeServer, current.sameAccount(as: target) {
             client.replaceCredentials(for: target.endpoint, username: target.username,
                                       password: password.isEmpty ? nil : password, tokens: target.tokens)
-            activeServer = target
+            // This call still runs on the old ones, and Save & connect has to notice.
+            var shown = target
+            (shown.tokens, shown.credentialRevision) = (current.tokens, current.credentialRevision)
+            activeServer = shown
         }
         return true
     }

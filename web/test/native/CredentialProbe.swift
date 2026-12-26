@@ -42,8 +42,13 @@ struct CredentialProbe {
         try changed { $0.port += 1 }
         try changed { $0.username = "Sam" }
         try changed { $0.identityID = UUID() }
-        try changed { $0.credentialRevision = UUID() }
-        try changed { $0.tokens = ["other"] }
+        for edit in [{ $0.credentialRevision = UUID() }, { $0.tokens = ["other"] }] as [(inout SavedServer) -> Void] {
+            var login = saved
+            edit(&login)
+            try check(login.joinAction(current: saved, state: .disconnected, lost: true) == .retry)
+            try check(login.joinAction(current: saved, state: .reconnecting(attempt: 1), lost: false) == .reconnect)
+            try check(login.joinAction(current: saved, state: .connected, lost: false) == .connect)
+        }
     }
 
     static func savedServerChecks() throws {
@@ -159,7 +164,8 @@ struct CredentialProbe {
         passwords.failWrites = false
         editor.name = "Renamed"
         try check(store.save(editor, password: "third"))
-        try check(current?.joinsLike(store.connectionTarget(editor, defaultUsername: "Alice", defaultIdentityID: certificate)) == true)
+        let edited = store.connectionTarget(editor, defaultUsername: "Alice", defaultIdentityID: certificate)
+        try check(edited.joinAction(current: current, state: .connected, lost: false) == .connect)
         client.replaceCredentials(for: ServerEndpoint(host: "other.invalid"), username: "Alice", password: nil, tokens: [])
         client.replaceCredentials(for: updated.endpoint, username: "Bob", password: nil, tokens: [])
         client.sendText(html: "fake-server:drop-my-connection", to: .channel(0), recipientArrivalNumber: nil)
