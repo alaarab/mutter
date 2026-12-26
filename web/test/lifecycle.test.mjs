@@ -401,11 +401,18 @@ test('a missing terminator after a short word is not filled with old voice after
   await page.eval(`(async () => {
     window.AudioDecoder = class extends AudioDecoder {
       constructor(init) {
+        // Chrome counts output timestamps on without the gaps, so go by the order of the packets.
+        const markers = [];
         super({ ...init, output(audio) {
-          const marker = (audio.timestamp / 10000) % 10 < 4 ? 0.25 : -0.5;
+          const marker = markers.shift();
           audio.copyTo = samples => samples.fill(marker);
           init.output(audio);
         } });
+        this.markers = markers;
+      }
+      decode(chunk) {
+        this.markers.push((chunk.timestamp / 10000) % 10 < 4 ? 0.25 : -0.5);
+        super.decode(chunk);
       }
     };
     window.listener = await (${LISTENER})();
