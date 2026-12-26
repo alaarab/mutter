@@ -4,6 +4,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ServerPaceTest {
+    @Test
+    fun eightImmediateSubmissionsWaitForEachTextAllowance() {
+        var now = 0L
+        val pace = ServerPace { now }
+        repeat(8) { index ->
+            assertEquals(index < 4, pace.textAvailable)
+            if (!pace.textAvailable) {
+                now += ServerPace.MILLIS - 1
+                assertFalse(pace.textAvailable)
+                now++
+            }
+            assertTrue(pace.textAvailable)
+            assertTrue(pace.spend(keeping = 1))
+        }
+        assertEquals(4 * ServerPace.MILLIS, now)
+        assertEquals(1, pace.left)
+    }
+
     /** Mumble's own rule. It takes five at once and gives one back for each whole second. */
     private class Server {
         private var taken = 0L

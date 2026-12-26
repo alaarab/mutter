@@ -1,7 +1,10 @@
 package com.alaarab.mutter
 
+import android.os.Bundle
+import android.os.Parcel
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
 import com.alaarab.mutter.data.Server
 import java.util.UUID
 import org.junit.After
@@ -88,6 +91,53 @@ class EditorTest {
         assertTrue(restarted.needsReview)
         assertTrue(restarted.password.text.isEmpty())
         assertTrue(restarted.tokens.text.isEmpty())
+    }
+
+    @Test
+    fun restoredLoginAtTheSameAddressCannotReuseTheOldSecrets() {
+        val original = Server(name = name, host = "example.invalid", username = "First",
+            password = "old-password", tokens = listOf("old-token"))
+        ui.runOnIdle { app.store.saveServer(original) }
+        scrollTo(hasContentDescription("Options for $name")).performClick()
+        ui.onNodeWithText("Edit").performClick()
+        scrollTo(hasContentDescription("Username") and hasSetTextAction())
+            .performTextReplacement("Second")
+        scrollTo(hasContentDescription("Password (optional)") and hasSetTextAction())
+            .performTextReplacement("new-password")
+        ui.runOnIdle { ui.activity.viewModelStore.clear() }
+        ui.activityRule.scenario.recreate()
+        ui.onNodeWithText("Review this login").assertIsDisplayed()
+        ui.onNodeWithText("Review").performClick()
+        scrollTo(hasContentDescription("Username") and hasSetTextAction()).assertTextContains("Second")
+        ui.onNodeWithText("Save").performClick()
+        ui.waitUntil(5000) {
+            app.store.servers.value.any { it.id == original.id && it.username == "Second" }
+        }
+        val saved = app.store.servers.value.single { it.id == original.id }
+        assertTrue(saved.password.isEmpty())
+        assertTrue(saved.tokens.isEmpty())
+    }
+
+    @Test
+    fun oversizedNameStaysOutOfTheActivityBundleAndSurvivesRotation() {
+        ui.onNodeWithContentDescription("Add server").performClick()
+        val field = hasContentDescription("Name") and hasSetTextAction()
+        val text = "x".repeat(600_000)
+        scrollTo(field).performTextReplacement(text)
+        val bytes = ui.runOnIdle {
+            val saved = Bundle()
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(ui.activity, saved)
+            val parcel = Parcel.obtain()
+            try {
+                parcel.writeBundle(saved)
+                parcel.dataSize()
+            } finally {
+                parcel.recycle()
+            }
+        }
+        assertTrue("Saved $bytes bytes", bytes < 256 * 1024)
+        ui.activityRule.scenario.recreate()
+        scrollTo(field).assertTextContains(text)
     }
 
     @Test
