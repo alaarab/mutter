@@ -5,9 +5,11 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
+import com.alaarab.mutter.data.MediaState
 import com.alaarab.mutter.data.Server
 import com.alaarab.mutter.protocol.Proto
 import com.alaarab.mutter.protocol.VoicePacket
+import com.alaarab.mutter.sharing.SignalCodec
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -80,6 +82,119 @@ class RobustnessTest {
         begin()
         ui.runOnIdle { app.client.answerTrust(true) }
         ui.waitUntil(15000) { app.client.state.value.connected }
+    }
+
+    private fun withContinuousVoice(test: () -> Unit) {
+        val previous = app.store.settings.value.voiceMode
+        try {
+            ui.runOnIdle {
+                app.client.mute(false)
+                app.store.updateSettings { it.copy(voiceMode = "continuous") }
+            }
+            connect()
+            ui.waitUntil(10000) { app.audio.transmitting.value }
+            test()
+        } finally {
+            ui.runOnIdle {
+                app.disconnect()
+                app.store.updateSettings { it.copy(voiceMode = previous) }
+            }
+        }
+    }
+
+    private fun retryAfterKick(): Int {
+        val room = "Private-$name"
+        ui.runOnIdle { app.client.action(7, Proto().number(2, 0).text(3, room).bool(8, true)) }
+        ui.waitUntil(5000) { app.client.state.value.channel?.name == room }
+        val channel = requireNotNull(app.client.state.value.channel).id
+        val before = control("stats").getInt("voicePackets")
+        ui.waitUntil(5000) { control("stats").getInt("voicePackets") > before }
+        control("kick")
+        ui.waitUntil(5000) { app.client.state.value.status == "disconnected" }
+        ui.runOnIdle { app.client.dismissError() }
+        ui.waitUntil(5000) { !app.audio.transmitting.value }
+        ui.onNodeWithText(name).performClick()
+        ui.waitUntil(15000) { app.client.state.value.connected }
+        assertEquals(0, app.client.state.value.self?.channel)
+        assertEquals(MediaState.Restoring, app.client.state.value.media)
+        ui.waitUntil(5000) { control("stats").optInt("returnChannel") == channel }
+        return channel
+    }
+
+    private fun denyReturn() {
+        control("denyReturn")
+        ui.waitUntil(5000) { app.client.state.value.media == MediaState.Paused }
+        ui.runOnIdle { app.client.dismissError() }
+    }
+
+    @Test
+    fun repeatingTheSameNotificationIntentCannotReopenCapture() = withContinuousVoice {
+        val manager = app.getSystemService(NotificationManager::class.java)
+        ui.waitUntil(5000) { manager.activeNotifications.any { it.id == 1 } }
+        val actions = manager.activeNotifications.first { it.id == 1 }.notification.actions
+        val mute = actions.first { it.title.toString() == "Mute" }.actionIntent
+        val deafen = actions.first { it.title.toString() == "Deafen" }.actionIntent
+        mute.send()
+        mute.send()
+        ui.waitUntil(5000) {
+            app.client.state.value.self?.selfMute == true && !app.audio.transmitting.value
+        }
+        Thread.sleep(300)
+        assertTrue(app.client.state.value.self!!.selfMute)
+        assertFalse(app.audio.transmitting.value)
+        deafen.send()
+        deafen.send()
+        ui.waitUntil(5000) { app.client.state.value.self?.selfDeaf == true }
+        Thread.sleep(300)
+        assertTrue(app.client.state.value.self!!.selfDeaf)
+        assertFalse(app.audio.transmitting.value)
+    }
+
+    @Test
+    fun manualRetryAfterKickKeepsContinuousVoiceOutOfRoot() = withContinuousVoice {
+        val channel = retryAfterKick()
+        ui.waitUntil(5000) { app.audio.hasMicrophone }
+        Thread.sleep(400)
+        assertFalse(app.audio.transmitting.value)
+        assertEquals(0, control("stats").getInt("rootVoice"))
+        val before = control("stats").getInt("voicePackets")
+        control("confirmReturn")
+        ui.waitUntil(5000) {
+            app.client.state.value.self?.channel == channel &&
+                control("stats").getInt("voicePackets") > before
+        }
+    }
+
+    @Test
+    fun aShareAnnouncedWhilePausedCanOnlyBeWatchedAfterResume() = withContinuousVoice {
+        retryAfterKick()
+        denyReturn()
+        val sender = requireNotNull(app.client.state.value.me)
+        val message = """{"t":"announce","id":"test","title":"Slides"}"""
+        for (packet in SignalCodec().encode(message.toByteArray())) {
+            ui.runOnIdle { app.client.onPlugin(sender, "mutter/rtc", packet) }
+        }
+        ui.onNodeWithText("Watch Slides").assertIsNotEnabled()
+        ui.runOnIdle {
+            app.shares.watch(app.shares.shares.value.single())
+            assertNull(app.shares.watching.value)
+        }
+        ui.onNodeWithText("Resume voice and sharing in Root").performClick()
+        ui.onNodeWithText("Watch Slides").assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals("test", app.shares.watching.value?.id) }
+    }
+
+    @Test
+    fun continuousVoiceDoesNotClaimToTransmitDuringOrAfterAFailedReturn() = withContinuousVoice {
+        retryAfterKick()
+        fun checkStatus(label: String) {
+            ui.onNodeWithText(label).assertIsDisplayed()
+            ui.onNodeWithText("Transmitting").assertDoesNotExist()
+            ui.onNodeWithText("Always transmitting").assertDoesNotExist()
+        }
+        checkStatus("Returning to your channel")
+        denyReturn()
+        checkStatus("Voice paused")
     }
 
     private fun loopback(): List<VoicePacket> {

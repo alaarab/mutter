@@ -1,4 +1,6 @@
 import { startFakeServer } from '../web/test/fake-server.mjs';
+import { frame, MessageType } from '../web/src/mumble.js';
+import { Writer } from '../web/src/protobuf.js';
 import net from 'node:net';
 import { populateVisualFixture } from './visual-fixture.mjs';
 
@@ -6,6 +8,7 @@ const servers = [];
 const authenticationAttempts = new Map();
 const voiceTransport = new Map();
 const voicePackets = new Map();
+const heldReturns = new Map();
 let blockUdp = false;
 for (const options of [
   { port: 64746, udp: false },
@@ -23,8 +26,24 @@ for (const options of [
   };
   const receive = server.onDatagram.bind(server);
   server.onDatagram = (...args) => { if (!blockUdp) receive(...args); };
+  const update = server.onUserState.bind(server);
+  server.onUserState = (user, message) => {
+    const held = heldReturns.get(user.name);
+    if (held && message.channelId !== undefined) {
+      held.channel = message.channelId;
+      if (server.channels.get(held.channel)?.name === `Private-${user.name}`) {
+        user.socket.once('close', () => server.onChannelRemove(user, message));
+      }
+      held.finish = (confirm) => {
+        if (confirm) update(user, message);
+        else server.deny(user, 1, 'Channel closed');
+      };
+    } else update(user, message);
+  };
   server.on('voice', ({ session, via, isTerminator }) => {
     const name = server.users.get(session)?.name;
+    const held = heldReturns.get(name);
+    if (held && server.users.get(session)?.channelId === 0) held.voice++;
     voiceTransport.set(name, via);
     if (!isTerminator) voicePackets.set(name, (voicePackets.get(name) ?? 0) + 1);
   });
@@ -43,6 +62,20 @@ const control = net.createServer((socket) => {
     try {
       const command = JSON.parse(input.split('\n')[0]);
       switch (command.action) {
+        case 'kick':
+          for (const server of servers) {
+            for (const user of server.users.values()) {
+              if (user.name !== command.name) continue;
+              heldReturns.set(user.name, { voice: 0 });
+              user.socket.end(frame(MessageType.userRemove, new Writer().uint(1, user.session).finish()));
+            }
+          }
+          break;
+        case 'confirmReturn':
+        case 'denyReturn':
+          heldReturns.get(command.name).finish(command.action === 'confirmReturn');
+          heldReturns.delete(command.name);
+          break;
         case 'drop':
           for (const server of servers) {
             for (const user of server.users.values()) {
@@ -59,6 +92,8 @@ const control = net.createServer((socket) => {
         authentications: authenticationAttempts.get(command.name) ?? 0,
         voiceTransport: voiceTransport.get(command.name) ?? null,
         voicePackets: voicePackets.get(command.name) ?? 0,
+        returnChannel: heldReturns.get(command.name)?.channel ?? null,
+        rootVoice: heldReturns.get(command.name)?.voice ?? 0,
       }) + '\n');
     } catch (error) {
       socket.end(JSON.stringify({ ok: false, error: error.message }) + '\n');

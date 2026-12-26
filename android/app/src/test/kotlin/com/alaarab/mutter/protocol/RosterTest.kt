@@ -2,6 +2,7 @@ package com.alaarab.mutter.protocol
 
 import com.alaarab.mutter.data.Channel
 import com.alaarab.mutter.data.LocalChoice
+import com.alaarab.mutter.data.MediaState
 import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.data.User
 import com.alaarab.mutter.data.WhisperTarget
@@ -129,6 +130,30 @@ class RosterTest {
         assertTrue(pending.copy(users = privateRoom.users).confirmReturn().mediaReady)
         assertFalse(root.restoreMedia(pending.pauseReturn()).mediaReady)
         assertFalse(root.copy(channels = root.channels - 4).restoreMedia(privateRoom).mediaReady)
+    }
+
+    @Test
+    fun aSecondDropoutCannotRequestAReplacementChannel() {
+        val privateRoom =
+            SessionState(
+                status = "connected",
+                me = 7,
+                users = mapOf(7 to User(7, channel = 4)),
+                channels = mapOf(0 to Channel(0, name = "Root"), 4 to Channel(4, name = "Private")),
+            )
+        val first =
+            privateRoom.copy(me = 8, users = mapOf(8 to User(8))).restoreMedia(privateRoom)
+        assertEquals(4, first.returnRequest()!!.fields().int(5))
+        val second =
+            first.copy(
+                me = 9,
+                users = mapOf(9 to User(9)),
+                channels = first.channels + (4 to Channel(4, name = "Replacement")),
+            ).restoreMedia(first)
+        assertEquals(MediaState.Paused, second.media)
+        assertNull(second.restoring)
+        assertNull(second.returnRequest())
+        assertFalse(second.copy(users = mapOf(9 to User(9, channel = 4))).confirmReturn().mediaReady)
     }
 
     @Test

@@ -133,6 +133,9 @@ class VoiceAudio(
         }
     }
 
+    private fun captureGate(mode: String) =
+        CaptureGate(client.state.value, mode, focusAvailable, held, whisperHeld, client.whisperTarget)
+
     /** Sends the microphone until the call ends. [start] has checked the permission. */
     @android.annotation.SuppressLint("MissingPermission")
     private fun CoroutineScope.capture() {
@@ -140,7 +143,7 @@ class VoiceAudio(
         var input: AudioRecord? = null
         val effects = mutableListOf<android.media.audiofx.AudioEffect>()
         val send = { packet: ByteArray, frame: SpeechFrame ->
-            client.sendAudio(packet, frame.end, frame.target)
+            if (isActive) client.sendAudio(packet, frame.end, frame.target, frame.whisper)
         }
         try {
             val minimum =
@@ -186,6 +189,7 @@ class VoiceAudio(
             var hangover = 0L
             var bitrate = -1
             while (isActive) {
+                val before = captureGate(store.settings.value.voiceMode)
                 val count = record.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
                 if (count < 0) error("Microphone read failed ($count)")
                 // A blocking read comes up short only when the recorder is being stopped.
@@ -210,27 +214,16 @@ class VoiceAudio(
                 level.value = rms.coerceIn(0f, 1f)
                 val now = monotonicMillis()
                 if (rms > settings.threshold) hangover = now + 250
-                val self = client.state.value.self
-                val allowed =
-                    focusAvailable &&
-                        client.state.value.mediaReady &&
-                        self != null &&
-                        !self.selfMute &&
-                        !self.selfDeaf &&
-                        !self.mute &&
-                        !self.suppress
-                val open =
-                    allowed &&
-                        (whisperHeld ||
-                            (settings.voiceMode == "ptt" && held) ||
-                            settings.voiceMode == "continuous" ||
-                            (settings.voiceMode == "vad" && now < hangover))
-                val target = if (!open) null else if (whisperHeld) 1 else 0
-                speech.next(target, allowed).forEach { frame ->
-                    encoder?.encode(if (frame.silent) silence else pcm, frame)
+                val gate = captureGate(settings.voiceMode)
+                val target =
+                    if (gate.target == 0 && settings.voiceMode == "vad" && now >= hangover) null
+                    else gate.target
+                val frames = speech.next(target, gate.allowed, gate.whisper)
+                frames.forEach { frame ->
+                    encoder?.encode(gate.samples(before, frame, pcm, silence), frame)
                 }
                 encoder?.drain(send)
-                transmitting.value = open
+                transmitting.value = frames.any { !it.end }
             }
         } finally {
             bestEffort { input?.stop() }

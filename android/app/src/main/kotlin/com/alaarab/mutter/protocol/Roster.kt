@@ -71,13 +71,18 @@ fun SessionState.returnTo(lost: Channel?): Int? =
     lost?.id?.takeIf { it != self?.channel && isStillThere(it, lost.name) }
 
 internal fun SessionState.restoreMedia(previous: SessionState): SessionState {
-    if (previous.media == MediaState.Paused) return copy(media = MediaState.Paused)
+    if (previous.media == MediaState.Paused) return copy(media = MediaState.Paused, restoring = null)
     val lost = previous.restoring ?: previous.channel ?: return this
     return when {
-        !isStillThere(lost.id, lost.name) -> copy(media = MediaState.Paused)
+        !isStillThere(lost.id, lost.name) -> copy(media = MediaState.Paused, restoring = null)
         self?.channel == lost.id -> copy(media = MediaState.Ready, restoring = null)
         else -> copy(media = MediaState.Restoring, restoring = lost)
     }
+}
+
+internal fun SessionState.returnRequest(): Proto? {
+    if (media != MediaState.Restoring || restoring == null || me == null) return null
+    return Proto().number(1, me).number(5, restoring.id)
 }
 
 internal fun SessionState.confirmReturn(): SessionState {
@@ -112,6 +117,19 @@ fun SessionState.registrationOf(target: WhisperTarget): Proto {
     if (target.channel != null && isStillThere(target.channel, target.channelName))
         receivers.number(2, target.channel).bool(5, target.children)
     return Proto().number(1, 1).apply { if (canHear(target)) message(2, receivers) }
+}
+
+internal class WhisperSender(private val write: (Int, ByteArray) -> Unit) {
+    private var registered: WhisperTarget? = null
+
+    @Synchronized
+    fun send(state: SessionState, audience: WhisperTarget, packet: ByteArray) {
+        if (registered !== audience) {
+            write(19, state.registrationOf(audience).build())
+            registered = audience
+        }
+        write(1, packet)
+    }
 }
 
 fun User.with(choice: LocalChoice?): User =

@@ -246,7 +246,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                             color = p.danger)
                     }
                 }
-                if (page != "servers") ShareBanner(app)
+                if (page != "servers") ShareBanner(app, session.mediaReady)
 
                 AnimatedContent(
                     page,
