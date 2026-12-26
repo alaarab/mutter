@@ -180,7 +180,7 @@ final class SignalSender {
     private static let maximumQueuedFragments = 60
 
     private struct QueuedFragment {
-        let receivers: [UInt32]
+        var receivers: [UInt32]
         let data: Data
         let messageNumber: Int
         /// An announce or a stop is sent only once, so it never makes room for the rest.
@@ -226,6 +226,13 @@ final class SignalSender {
 
     func cancel(scope: String) {
         queue.removeAll { $0.scope == scope }
+    }
+
+    func cancel(scope: String, to departed: Set<UInt32>) {
+        for index in queue.indices where queue[index].scope == scope {
+            queue[index].receivers.removeAll(where: departed.contains)
+        }
+        queue.removeAll { $0.receivers.isEmpty }
     }
 
     func reset() {

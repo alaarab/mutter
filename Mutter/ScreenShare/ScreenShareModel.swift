@@ -7,6 +7,7 @@ import MumbleProtocol
 struct ActiveShare: Identifiable, Equatable {
     let id: String
     let sender: UInt32
+    let arrivalNumber: Int
     var title: String
     var isCamera: Bool
     var width: Int
@@ -113,8 +114,8 @@ final class ScreenShareModel: NSObject {
     }
 
     private func handleAnnounce(_ message: SignalMessage, from sender: UInt32) {
-        // A sharer who reconnects announces the same share from a new session.
-        if let known = shares[message.id], client.session.users[known.sender] == nil {
+        guard let user = client.session.users[sender], user.channelID == client.session.me?.channelID else { return }
+        if let known = shares[message.id], !isPresent(known) {
             shares[message.id] = nil
             endWatch(message.id, sendLeave: false)
         }
@@ -123,7 +124,8 @@ final class ScreenShareModel: NSObject {
         let share = ActiveShare(
             id: message.id,
             sender: sender,
-            title: String((message.title ?? client.session.users[sender]?.name ?? "Screen").prefix(512)),
+            arrivalNumber: user.arrivalNumber,
+            title: String((message.title ?? user.name).prefix(512)),
             isCamera: message.shareKind == "camera",
             width: message.width ?? 0,
             height: message.height ?? 0,
@@ -137,20 +139,23 @@ final class ScreenShareModel: NSObject {
 
     /// A screen wins over a camera when someone shares both.
     func badgeSymbol(for session: UInt32) -> String? {
-        let shared = shares.values.filter { $0.sender == session }
+        let shared = shares.values.filter { $0.sender == session && isPresent($0) }
         return (shared.first { !$0.isCamera } ?? shared.first)?.symbol
     }
 
     func displayName(for share: ActiveShare?) -> String {
-        guard let share else { return "Someone" }
+        guard let share, isPresent(share) else { return "Someone" }
         return client.session.users[share.sender]?.name ?? share.title
     }
 
-    func canWatch(_ share: ActiveShare) -> Bool {
+    private func isPresent(_ share: ActiveShare) -> Bool {
         let session = client.session
-        guard session.mediaConnection != nil, let me = session.me,
-              shares[share.id]?.sender == share.sender else { return false }
-        return session.users[share.sender]?.channelID == me.channelID
+        guard let user = session.users[share.sender] else { return false }
+        return user.arrivalNumber == share.arrivalNumber && user.channelID == session.me?.channelID
+    }
+
+    func canWatch(_ share: ActiveShare) -> Bool {
+        client.session.mediaConnection != nil && shares[share.id]?.sender == share.sender && isPresent(share)
     }
 
     func watch(_ share: ActiveShare) {
@@ -228,10 +233,10 @@ final class ScreenShareModel: NSObject {
         sender.reset()
     }
 
-    private func pruneDepartedSharers() {
+    func pruneDepartedSharers() {
         let roster = client.session.users
         watchLimiter.forgetAll(except: Set(roster.keys))
-        for share in shares.values where roster[share.sender] == nil {
+        for share in shares.values where !isPresent(share) {
             shares[share.id] = nil
             if watch(for: share.id) != nil {
                 endWatch(share.id, sendLeave: false)
@@ -252,5 +257,77 @@ final class ScreenShareModel: NSObject {
         configuration.rtcpMuxPolicy = .require
         configuration.continualGatheringPolicy = .gatherOnce
         return configuration
+    }
+}
+
+@MainActor
+final class ShareAudience {
+    private let session: ServerSession
+    private let channelID: UInt32
+    private let sender: SignalSender
+    private let onMove: () -> Void
+    private let closeViewer: (UInt32) -> Void
+    private var announcement: SignalMessage?
+    private var announced: Set<UInt32> = []
+    private var pending: [UInt32: Task<Void, Never>] = [:]
+    private var watchLimiter = ShareWatchLimiter()
+
+    init?(session: ServerSession, sender: SignalSender, onMove: @escaping () -> Void, closeViewer: @escaping (UInt32) -> Void) {
+        guard session.isConnected, let me = session.me else { return nil }
+        self.session = session
+        channelID = me.channelID
+        self.sender = sender
+        self.onMove = onMove
+        self.closeViewer = closeViewer
+    }
+
+    func start(_ message: SignalMessage) {
+        announcement = message
+        followMembership()
+    }
+
+    func followMembership() {
+        guard let me = session.me, me.channelID == channelID else {
+            onMove()
+            return
+        }
+        guard let announcement else { return }
+        let members: Set<UInt32> = session.mediaConnection == nil ? [] : Set(session.users.values
+            .filter { $0.session != me.session && $0.channelID == channelID }.map(\.session))
+        watchLimiter.forgetAll(except: Set(session.users.keys))
+        let departed = announced.subtracting(members)
+        if !departed.isEmpty {
+            sender.cancel(scope: announcement.id, to: departed)
+            for viewer in departed { leave(viewer) }
+            sender.send(SignalMessage(kind: .stop, id: announcement.id), to: Array(departed))
+        }
+        sender.send(announcement, to: Array(members.subtracting(announced)), scope: announcement.id)
+        announced = members
+    }
+
+    func stop() {
+        guard let announcement else { return }
+        sender.cancel(scope: announcement.id)
+        for viewer in announced { leave(viewer) }
+        sender.send(SignalMessage(kind: .stop, id: announcement.id), to: Array(announced))
+        announced.removeAll()
+        self.announcement = nil
+    }
+
+    func watch(_ viewer: UInt32, offer: @escaping @MainActor () async -> Void) {
+        guard announced.contains(viewer), watchLimiter.allow(viewer) else { return }
+        leave(viewer)
+        pending[viewer] = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            self.pending[viewer] = nil
+            guard self.session.mediaConnection != nil, self.session.me?.channelID == self.channelID,
+                  self.session.users[viewer]?.channelID == self.channelID else { return }
+            await offer()
+        }
+    }
+
+    func leave(_ viewer: UInt32) {
+        pending.removeValue(forKey: viewer)?.cancel()
+        closeViewer(viewer)
     }
 }

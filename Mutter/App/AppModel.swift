@@ -61,6 +61,11 @@ final class AppModel {
         screenSharer = ScreenSharer(client: client, sender: viewer.sender) { viewer.makeConfiguration() }
         client.voiceSink = audio
         session.onStateChange = { [weak self] state in self?.sessionStateDidChange(state) }
+        session.onMembershipChange = { [weak self] in
+            guard let self else { return }
+            screenSharer.followMembership()
+            if !screenShare.shares.isEmpty { screenShare.pruneDepartedSharers() }
+        }
         session.onMediaChange = { [weak self] connection in
             self?.audio.mediaConnection = connection
             self?.refreshPresence(immediate: true)

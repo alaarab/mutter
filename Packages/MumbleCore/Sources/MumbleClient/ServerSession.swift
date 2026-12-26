@@ -25,6 +25,7 @@ public final class ServerSession {
     public internal(set) var channels: [UInt32: Channel] = [:] {
         didSet { cachedRoster = nil }
     }
+    @ObservationIgnored public var onMembershipChange: (@MainActor () -> Void)?
     public internal(set) var users: [UInt32: User] = [:] {
         didSet { cachedRoster = nil }
     }

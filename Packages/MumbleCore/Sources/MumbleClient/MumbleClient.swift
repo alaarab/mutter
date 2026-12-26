@@ -521,7 +521,7 @@ public final class MumbleClient {
 
         case .pluginDataTransmission(let plugin):
             if let handler = onPluginData {
-                Task { @MainActor in handler(plugin) }
+                ui { _ in handler(plugin) }
             }
 
         case .textMessage(let text):
@@ -567,6 +567,7 @@ public final class MumbleClient {
         if !isRestoringRoster {
             ui { session in
                 session.users[removal.session] = nil
+                session.onMembershipChange?()
                 if session.isConnected || removal.session == session.mySession {
                     session.appendNotice(.userLeft(name: name, reason: removal.reason, wasKicked: wasKicked, wasBanned: removal.ban ?? false))
                 }
@@ -746,6 +747,7 @@ public final class MumbleClient {
                     merged.stats = existing.stats
                 }
                 session.users[sessionID] = merged
+                if isNew || moved { session.onMembershipChange?() }
                 guard synced else { return }
                 if isNew {
                     session.appendNotice(.userJoined(name: merged.name))
