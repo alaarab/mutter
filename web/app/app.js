@@ -1093,6 +1093,10 @@ function renderMePanel() {
     status.textContent = 'Deafened';
   } else if (audio.muted) {
     status.textContent = 'Muted';
+  } else if (client.mediaState === 'restoring') {
+    status.textContent = 'Restoring channel…';
+  } else if (client.mediaState === 'paused') {
+    status.textContent = 'Media paused';
   } else {
     status.textContent = TRANSMIT_STATUS[settings.transmitMode]?.() ?? '';
   }
@@ -1127,6 +1131,7 @@ function renderPanels() {
   room.updateTalk(keyHint);
   $('pttBtn').classList.toggle('active', audio.pttPressed);
   $('meter').hidden = settings.transmitMode === 'ptt';
+  $('meterFill').classList.toggle('open', audio.isTransmitting);
   $('meter').classList.toggle('muted', audio.muted);
   $('micStatus').textContent = microphoneStatus();
   $('shareBtn').classList.toggle('active', !!share.sharing);
@@ -1166,6 +1171,7 @@ function refreshMe() {
 audio.addEventListener('state', refreshMe);
 audio.addEventListener('selfstate', () => saveSettings());
 audio.addEventListener('transmit', refreshMe);
+client.addEventListener('media', refreshMe);
 
 const meterPercent = (db) => Math.max(0, Math.min(100, ((db - METER_FLOOR_DB) / METER_RANGE_DB) * 100));
 
@@ -1184,7 +1190,6 @@ audio.addEventListener('level', () => {
   const level = meterPercent(audio.inputLevelDb);
   const mark = meterPercent(audio.thresholdDb);
   $('meterFill').style.width = `${level}%`;
-  $('meterFill').classList.toggle('open', audio.isTransmitting);
   $('meterMark').style.left = `${mark}%`;
   $('meterMark').hidden = settings.transmitMode !== 'vad';
   if (!$('settings').hidden) {
@@ -1397,7 +1402,7 @@ $('pttKeyBtn').onclick = () => {
 
 function renderSettings() {
   bindSegmented('transmitMode', settings.transmitMode, (value) => {
-    settings.transmitMode = value;
+    audio.setTransmitMode(value);
   });
   $('transmitHint').textContent = TRANSMIT_HINT[settings.transmitMode]();
   if (!ui.recordingKey) {

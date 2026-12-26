@@ -281,6 +281,85 @@ test('the last packet carries silence after mute, deafen or talk key release and
   assert.deepEqual(page.errors(), []);
 });
 
+test('opening excludes closed samples and explicit stops send silence before the next microphone frame', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker', {
+    beforeConnect: page => page.eval(`(async () => {
+      mutter.settings.transmitMode = 'ptt';
+      mutter.settings.noiseSuppression = 'off';
+      const queued = [];
+      window.AudioWorkletProcessor = class {
+        port = { postMessage: data => queued.push(data) };
+      };
+      window.registerProcessor = (name, processor) => {
+        if (name === 'mutter-framer') window.Framer = processor;
+      };
+      await import('/app/worklets.js');
+      window.AudioWorkletNode = class extends AudioWorkletNode {
+        constructor(context, name, options) {
+          super(context, name, options);
+          if (name !== 'mutter-framer') return;
+          const framer = new Framer();
+          const port = { postMessage: data => framer.port.onmessage({ data }) };
+          Object.defineProperty(this, 'port', { value: port });
+          window.feed = samples => framer.process([[samples]]);
+          window.deliver = () => queued.splice(0).forEach(data => port.onmessage({ data }));
+        }
+      };
+      window.packets = [];
+      window.peaks = [];
+      window.encoded = 0;
+      const decoder = new AudioDecoder({
+        output(audio) {
+          const samples = new Float32Array(audio.numberOfFrames);
+          audio.copyTo(samples, { planeIndex: 0, format: 'f32-planar' });
+          audio.close();
+          peaks.push(Math.max(...samples.map(Math.abs)));
+        },
+        error(error) { throw error; },
+      });
+      decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+      mutter.client.sendAudio = (bytes, frames, end) => {
+        decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: packets.length * 20000, data: bytes }));
+        packets.push(end);
+      };
+      const encode = AudioEncoder.prototype.encode;
+      AudioEncoder.prototype.encode = function (frame) {
+        encoded++;
+        encode.call(this, frame);
+      };
+    })()`),
+  });
+  await page.waitFor('!!window.feed && mutter.audio.running');
+  for (const [open, close] of [
+    ['audio.setPTT(true)', 'audio.setMuted(true)'],
+    ['audio.setMuted(false)', 'audio.setDeafened(true)'],
+    ['audio.setMuted(false)', 'audio.setPTT(false)'],
+  ]) {
+    const beforeSound = await page.eval(`(() => {
+      const { audio } = mutter;
+      const marker = Float32Array.from({ length: 1600 }, (_, i) => 0.75 * Math.sin(i / 6));
+      const before = encoded;
+      feed(marker);
+      ${open};
+      feed(new Float32Array(320));
+      deliver();
+      ${close};
+      const count = encoded - before;
+      feed(marker.subarray(0, 960));
+      deliver();
+      return count;
+    })()`);
+    assert.equal(beforeSound, 2, close);
+    await page.waitFor('peaks.length === encoded', { label: 'decoded both outgoing packets' });
+    assert.deepEqual(await page.eval('packets.slice(-2)'), [false, true], close);
+    const peaks = await page.eval('window.peaks.slice(-2)');
+    assert.ok(peaks.every(peak => peak < 0.01), `${open} / ${close} leaked the marker: ${peaks}`);
+  }
+  assert.deepEqual(page.errors(), []);
+});
+
 test('talking again before the last packet is out still counts as talking', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

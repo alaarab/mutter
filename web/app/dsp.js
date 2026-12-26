@@ -147,10 +147,14 @@ export class NoiseSuppressor {
     this.chunkSink = null;
   }
 
-  reset() {
-    this.inputFill = 0;
+  clearSamples() {
     this.inputBuffer.fill(0);
     this.overlap.fill(0);
+  }
+
+  reset() {
+    this.inputFill = 0;
+    this.clearSamples();
     this.noise.fill(1e-6);
     this.prevGain.fill(1);
     this.prevPower.fill(0);

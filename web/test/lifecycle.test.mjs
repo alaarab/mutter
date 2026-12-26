@@ -251,14 +251,15 @@ test('auto connect keeps the saved password in secure storage', { timeout: 60_00
 });
 
 // Plays packets from a made-up speaker (session 2) and records what reaches the mixer.
-const LISTENER = `async () => {
+const LISTENER = `async (frameMs = 20, packetCount = 3) => {
   const { AudioEngine } = await import('/app/audio.js');
   const { normalizeSettings } = await import('/app/preferences.js');
   const packets = [];
   const encoder = new AudioEncoder({ output: (chunk) => { const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); packets.push(bytes); }, error() {} });
-  encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: 20000 } });
-  for (let index = 0; index < 3; index++) {
-    encoder.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: 960, numberOfChannels: 1, timestamp: index * 20000, data: new Float32Array(960).fill(0.01) }));
+  const samples = frameMs * 48;
+  encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: frameMs * 1000 } });
+  for (let index = 0; index < packetCount; index++) {
+    encoder.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: samples, numberOfChannels: 1, timestamp: index * frameMs * 1000, data: new Float32Array(samples).fill(0.01) }));
   }
   await encoder.flush();
   const posted = [];
@@ -292,6 +293,108 @@ const LISTENER = `async () => {
     },
   };
 }`;
+
+test('all four 10 ms packets reach the mixer in order', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  await page.eval(`(async () => {
+    window.decoded = [];
+    window.AudioDecoder = class extends AudioDecoder {
+      constructor(init) {
+        super({ ...init, output(audio) {
+          decoded.push([audio.timestamp, audio.numberOfFrames]);
+          init.output(audio);
+        } });
+      }
+    };
+    window.listener = await (${LISTENER})(10, 4);
+    for (let i = 0; i < 4; i++) {
+      listener.voice(i, listener.packets[i]);
+      await listener.wait(10);
+    }
+  })()`);
+  await page.waitFor("listener.count('push') >= 4", { label: 'four mixer pushes' });
+  assert.deepEqual(await page.eval('decoded'), [[0, 480], [10000, 480], [20000, 480], [30000, 480]]);
+  await page.eval('listener.stop()');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('suspending playback discards buffered and incoming voice and fresh voice still plays', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openInstrumented(environment);
+  await page.eval(`(async () => {
+    window.AudioDecoder = class extends AudioDecoder {
+      constructor(init) {
+        super({ ...init, output(audio) {
+          if (audio.timestamp === 20000) window.lateOutput = () => init.output(audio);
+          else init.output(audio);
+        } });
+      }
+    };
+    window.listener = await (${LISTENER})();
+    listener.voice(0);
+    listener.voice(2);
+  })()`);
+  await page.waitFor("listener.count('push') === 1 && !!window.lateOutput");
+  const result = await page.eval(`(async () => {
+    const { engine, voice, packets, count, wait, stop } = listener;
+    const context = audioContexts.at(-1);
+    await context.suspend();
+    for (const frame of [4, 6, 8]) voice(frame, packets[0]);
+    await wait(100);
+    const quiet = engine.captureOutput(200);
+    await context.resume();
+    lateOutput();
+    const silent = (await quiet).every(value => value === 0);
+    const pushes = count('push');
+    voice(10, packets[0], true);
+    const audible = (await engine.captureOutput(500)).some(value => value !== 0);
+    await stop();
+    return { silent, pushes, audible };
+  })()`);
+  assert.deepEqual(result, { silent: true, pushes: 1, audible: true });
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a completed word rejects its duplicate but a later counter restart plays', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  await page.eval(`(async () => {
+    window.listener = await (${LISTENER})();
+    const { voice, packets } = listener;
+    voice(0);
+    voice(2);
+    voice(4, packets[2], true);
+    voice(2);
+  })()`);
+  await page.waitFor("listener.count('end') === 1");
+  await sleep(1100);
+  assert.equal(await page.eval("listener.count('push')"), 3);
+  await page.eval('listener.voice(0)');
+  await page.waitFor("listener.count('push') === 4", { label: 'the new count played' });
+  await page.eval('listener.stop()');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a missing terminator after a short word is not filled with old voice after silence', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  await page.eval(`(async () => {
+    window.listener = await (${LISTENER})();
+    listener.voice(0);
+    listener.voice(2);
+    await listener.wait(1100);
+    listener.voice(6, listener.packets[0], true);
+  })()`);
+  await page.waitFor("listener.count('end') === 1");
+  assert.equal(await page.eval("listener.count('push')"), 3);
+  await page.eval('listener.stop()');
+  assert.deepEqual(page.errors(), []);
+});
 
 test('an empty terminator packet still ends the speaker’s stream', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
@@ -546,6 +649,35 @@ test('a dropped connection returns you to the channel you were in, unless it is 
   await reconnect();
   await sleep(500);
   assert.equal(channel(), 0);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('continuous voice stays quiet while restoring a channel and until consent after refusal', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker');
+  await page.eval(`mutter.settings.transmitMode = 'continuous'; mutter.client.joinChannel(3)`);
+  await page.waitFor('mutter.client.myUser?.channelId === 3 && mutter.audio.isTransmitting');
+  await page.eval(`{
+    const join = mutter.client.joinChannel.bind(mutter.client);
+    mutter.client.joinChannel = id => { window.finishJoin = () => join(id); };
+  }`);
+  environment.server.drop('Speaker');
+  await page.waitFor('!!window.finishJoin', { label: 'return requested' });
+  const checkQuiet = async status => {
+    await sleep(150);
+    assert.equal(await page.eval("document.getElementById('meStatus').textContent"), status);
+    assert.equal(await page.eval('mutter.audio.isTransmitting'), false);
+    assert.equal(await page.eval(`document.querySelectorAll('.talking, .speaking, #meterFill.open, #talkers .names, #vsTalkers .names').length`), 0);
+  };
+  await checkQuiet('Restoring channel…');
+  environment.server.channels.delete(3);
+  await page.eval('finishJoin()');
+  await page.waitFor("!document.getElementById('resumeMedia').hidden");
+  await checkQuiet('Media paused');
+  await page.click('#resumeMedia');
+  await page.waitFor("mutter.audio.isTransmitting && !!document.querySelector('#meAvatar.speaking')");
+  assert.equal(await page.eval("document.getElementById('meStatus').textContent"), 'Always on');
   assert.deepEqual(page.errors(), []);
 });
 

@@ -35,6 +35,17 @@ const LATE_TOLERANCE_UNITS = 100;
 const RESTART_AFTER_MS = 1000;
 const OPUS_COMPLEXITY = 10;
 const EXPECTED_PACKET_LOSS_PERCENT = 10;
+const OPUS_FRAME_MS = [
+  10, 20, 40, 60, 10, 20, 40, 60, 10, 20, 40, 60, 10, 20, 10, 20,
+  2.5, 5, 10, 20, 2.5, 5, 10, 20, 2.5, 5, 10, 20, 2.5, 5, 10, 20,
+];
+
+function opusSequenceUnits(opus) {
+  const config = opus[0] >> 3;
+  const code = opus[0] & 3;
+  const frames = code === 0 ? 1 : code === 3 ? opus[1] & 63 : 2;
+  return Math.max(1, Math.round(frames * OPUS_FRAME_MS[config] / 10));
+}
 
 function rmsDb(samples) {
   let sum = 0;
@@ -98,6 +109,7 @@ export class AudioEngine extends EventTarget {
   #context = null;
   #mixer = null;
   #framer = null;
+  #captureEpoch = 0;
   #stream = null;
   #source = null;
   #encoder = null;
@@ -128,6 +140,8 @@ export class AudioEngine extends EventTarget {
     client.addEventListener('voice', (event) => this.#onVoice(event.detail));
     client.addEventListener('users', () => this.#pruneDecoders());
     client.addEventListener('server', () => this.#reconfigureEncoder());
+    client.addEventListener('state', () => this.#syncMedia());
+    client.addEventListener('media', () => this.#syncMedia());
     navigator.mediaDevices?.addEventListener('devicechange', () => this.#onDeviceChange());
   }
 
@@ -181,6 +195,11 @@ export class AudioEngine extends EventTarget {
     }
     this.#context = context;
     context.onerror = () => this.#recoverOutput(context);
+    context.onstatechange = () => {
+      if (this.#context === context && context.state !== 'running') {
+        this.#clearPlayback();
+      }
+    };
     try {
       this.#createMixer();
       this.#createFramer();
@@ -250,14 +269,7 @@ export class AudioEngine extends EventTarget {
     this.#framer?.disconnect();
     this.#stopStream();
     this.#closeQuietly(this.#encoder);
-    for (const decoder of this.#decoders.values()) {
-      this.#closeQuietly(decoder);
-    }
-    this.#decoders.clear();
-    for (const receiver of this.#receivers.values()) {
-      clearTimeout(receiver.flushTimer);
-    }
-    this.#receivers.clear();
+    this.#clearPlayback();
     this.#context = null;
     this.#mixer = null;
     this.#framer = null;
@@ -330,10 +342,11 @@ export class AudioEngine extends EventTarget {
   }
 
   setMuted(on) {
+    if (!on && this.muted) this.#captureBoundary();
     this.muted = on;
     this.client.setSelfMute(on);
     if (on) {
-      this.#closeGate();
+      this.#endTransmission();
     } else {
       this.setDeafened(false, false);
     }
@@ -349,7 +362,7 @@ export class AudioEngine extends EventTarget {
     }
     if (on) {
       this.muted = true;
-      this.#closeGate();
+      this.#endTransmission();
     }
     this.#rememberSelfState();
     this.#emit('state');
@@ -365,8 +378,32 @@ export class AudioEngine extends EventTarget {
   }
 
   setPTT(pressed) {
+    if (pressed && !this.pttPressed && !this.#gateOpen) this.#captureBoundary();
     this.pttPressed = pressed;
+    if (!pressed && this.settings.transmitMode === 'ptt') this.#endTransmission();
     this.#emit('state');
+  }
+
+  setTransmitMode(mode) {
+    if (this.settings.transmitMode === 'ptt' && mode !== 'ptt' && !this.pttPressed) {
+      this.#captureBoundary();
+    }
+    this.settings.transmitMode = mode;
+  }
+
+  #syncMedia() {
+    if (this.client.mediaState === 'ready') {
+      this.#captureBoundary();
+    } else {
+      this.#gateOpen = false;
+      this.#closing = false;
+      this.#openFrames = 0;
+      this.#setTransmitting(false);
+    }
+  }
+
+  #captureBoundary() {
+    this.#framer?.port.postMessage({ type: 'boundary', epoch: ++this.#captureEpoch });
   }
 
   setUserVolume(session, gain) {
@@ -427,11 +464,14 @@ export class AudioEngine extends EventTarget {
   }
 
   #createFramer() {
-    this.#framer = new AudioWorkletNode(this.#context, 'mutter-framer', { numberOfInputs: 1, numberOfOutputs: 0 });
-    this.#framer.port.onmessage = ({ data }) => {
+    const framer = new AudioWorkletNode(this.#context, 'mutter-framer', { numberOfInputs: 1, numberOfOutputs: 0 });
+    this.#framer = framer;
+    this.#captureEpoch = 0;
+    framer.port.onmessage = ({ data }) => {
+      if (this.#framer !== framer) return;
       if (data.type === 'rnnoise') {
         this.#onRnnoiseStatus(data);
-      } else {
+      } else if (data.epoch === this.#captureEpoch) {
         this.#onFrame(data.samples, data.vad);
       }
     };
@@ -731,7 +771,7 @@ export class AudioEngine extends EventTarget {
 
   #wantsToTransmit(db, vad) {
     // Its last frames can arrive after the microphone is gone, with no other to end what they start.
-    if (this.muted || this.captureError || !this.client.isConnected) {
+    if (this.muted || this.captureError || this.client.mediaState !== 'ready') {
       return false;
     }
     switch (this.settings.transmitMode) {
@@ -759,7 +799,6 @@ export class AudioEngine extends EventTarget {
     }
   }
 
-  // Without a microphone no frame comes to carry the terminator, so send one of silence.
   #endTransmission() {
     this.#closeGate();
     if (this.#closing && this.#encoder?.state === 'configured') {
@@ -774,26 +813,35 @@ export class AudioEngine extends EventTarget {
     }
   }
 
+  #canPlay() {
+    if (this.#context?.state === 'running') return true;
+    this.#clearPlayback();
+    return false;
+  }
+
   #onVoice(packet) {
-    if (!this.running || this.deafened) {
+    if (!this.running || this.deafened || !this.#canPlay()) {
       return;
     }
     this.stats.packetsIn++;
     if (!packet.opus.length) {
       if (packet.isTerminator) {
-        this.#endWithoutAudio(packet.session);
+        this.#endWithoutAudio(packet.session, Number(packet.frameNumber));
       }
       return;
     }
     const receiver = this.#receiverFor(packet.session);
     const sequence = Number(packet.frameNumber);
     const now = performance.now();
+    const idle = now - receiver.lastPacketAt >= RESTART_AFTER_MS;
     if (receiver.nextSequence !== null && sequence < receiver.nextSequence) {
       const behind = receiver.nextSequence - sequence;
-      if (behind <= LATE_TOLERANCE_UNITS && now - receiver.lastPacketAt < RESTART_AFTER_MS) {
+      if (behind <= LATE_TOLERANCE_UNITS && !idle) {
         return;
       }
       this.#restartCount(receiver);
+    } else if (idle) {
+      receiver.lastSequence = null;
     }
     receiver.lastPacketAt = now;
     receiver.pending.set(sequence, packet);
@@ -807,13 +855,15 @@ export class AudioEngine extends EventTarget {
     receiver.queue.push({ broke: true });
   }
 
-  #endWithoutAudio(session) {
+  #endWithoutAudio(session, sequence) {
     const receiver = this.#receivers.get(session);
     if (!receiver) {
       return;
     }
     this.#drainPending(receiver, true);
-    receiver.nextSequence = null;
+    receiver.nextSequence = Math.max(receiver.nextSequence ?? 0, sequence);
+    receiver.lastSequence = null;
+    receiver.lastPacketAt = performance.now();
     receiver.queue.push({ ending: true });
     this.#emitReady(receiver);
   }
@@ -841,11 +891,11 @@ export class AudioEngine extends EventTarget {
   #drainPending(receiver, flushing) {
     while (receiver.pending.size) {
       const lowest = Math.min(...receiver.pending.keys());
-      const inOrder = receiver.nextSequence === null || lowest === receiver.nextSequence;
+      const inOrder = receiver.lastSequence === null || lowest === receiver.nextSequence;
       if (!inOrder && !flushing && receiver.pending.size <= MAX_REORDER_DEPTH) {
         receiver.flushTimer ??= setTimeout(() => {
           receiver.flushTimer = null;
-          this.#drainPending(receiver, true);
+          if (this.#canPlay()) this.#drainPending(receiver, true);
         }, REORDER_WAIT_MS);
         return;
       }
@@ -884,8 +934,9 @@ export class AudioEngine extends EventTarget {
     const timestamp = sequence * MICROS_PER_SEQUENCE_UNIT;
     decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp, data: packet.opus }));
     receiver.queue.push({ pcm: null, isTerminator: packet.isTerminator });
-    receiver.lastSequence = sequence;
-    receiver.nextSequence = packet.isTerminator ? null : sequence + receiver.unitsPerPacket;
+    receiver.lastSequence = packet.isTerminator ? null : sequence;
+    receiver.unitsPerPacket = opusSequenceUnits(packet.opus);
+    receiver.nextSequence = sequence + receiver.unitsPerPacket;
   }
 
   #decoderFor(session) {
@@ -894,8 +945,15 @@ export class AudioEngine extends EventTarget {
       return decoder;
     }
     decoder = new AudioDecoder({
-      output: (audio) => this.#onDecoded(session, audio),
+      output: (audio) => {
+        if (this.#decoders.get(session) !== decoder || !this.#canPlay()) {
+          audio.close();
+          return;
+        }
+        this.#onDecoded(session, audio);
+      },
       error: (error) => {
+        if (this.#decoders.get(session) !== decoder) return;
         this.#diag(`decoder ${session}: ${error.message}`);
         this.#decoders.delete(session);
         this.#receivers.get(session)?.queue.splice(0);
@@ -964,7 +1022,6 @@ export class AudioEngine extends EventTarget {
 
   #emitDecoded(receiver, item) {
     const pcm = item.pcm;
-    receiver.unitsPerPacket = Math.max(1, Math.round(pcm.length / SAMPLES_PER_SEQUENCE_UNIT));
     if (receiver.fadeInNext) {
       fadeIn(pcm);
       receiver.fadeInNext = false;
@@ -976,17 +1033,24 @@ export class AudioEngine extends EventTarget {
     }
   }
 
-  #pruneDecoders() {
-    for (const session of [...this.#decoders.keys()]) {
-      if (this.client.users.has(session)) {
-        continue;
-      }
-      this.#closeQuietly(this.#decoders.get(session));
-      this.#decoders.delete(session);
-      clearTimeout(this.#receivers.get(session)?.flushTimer);
-      this.#receivers.delete(session);
-      this.#mixer?.port.postMessage({ type: 'remove', session });
+  #clearPlayback() {
+    for (const session of this.#receivers.keys()) {
+      this.#removeReceiver(session);
     }
+  }
+
+  #pruneDecoders() {
+    for (const session of this.#receivers.keys()) {
+      if (!this.client.users.has(session)) this.#removeReceiver(session);
+    }
+  }
+
+  #removeReceiver(session) {
+    this.#closeQuietly(this.#decoders.get(session));
+    this.#decoders.delete(session);
+    clearTimeout(this.#receivers.get(session).flushTimer);
+    this.#receivers.delete(session);
+    this.#mixer?.port.postMessage({ type: 'remove', session });
   }
 
   #closeQuietly(codec) {
