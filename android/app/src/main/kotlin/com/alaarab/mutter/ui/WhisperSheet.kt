@@ -29,20 +29,16 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
     var children by rememberSaveable { mutableStateOf(false) }
     var targetMode by rememberSaveable { mutableStateOf("people") }
     val people = state.users.values.filter { it.session != state.me }.sortedBy { it.name }
-    val target =
+    fun target() =
         if (targetMode == "people") WhisperTarget(recipients = selected)
         else WhisperTarget(channel = channel, channelName = channelName, children = children)
-    val enabled = state.canHear(target)
+    val enabled = state.canHear(target())
     val canStart by rememberUpdatedState(enabled)
     fun hold(holding: Boolean) {
+        if (holding) app.client.whisper(target())
         held = holding
         app.audio.whisperHeld = holding
     }
-    LaunchedEffect(target) { hold(false) }
-    // Someone who leaves or comes back must not end a whisper that is held: the rest of the
-    // sentence would go to the whole channel.
-    val hearing = people.filter { user -> selected.any { it.matches(user) } }.map { it.session }
-    LaunchedEffect(target, hearing, enabled) { app.client.whisper(target) }
     DisposableEffect(Unit) { onDispose { app.audio.whisperHeld = false } }
     LazyColumn(
         Modifier.fillMaxWidth(),
@@ -55,6 +51,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
         item {
             ChoiceRow(listOf("people" to "People", "channel" to "Channel"), targetMode) {
                 targetMode = it
+                app.client.whisper(target())
             }
         }
         if (targetMode == "people")
@@ -68,8 +65,9 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                         user.name,
                         selected.any { it.matches(user) },
                         { checked ->
-                            val others = selected.filterNot { it.name == user.name }.toSet()
+                            val others = selected.filterNot { it.matches(user) }.toSet()
                             selected = if (checked) others + user.recipient else others
+                            app.client.whisper(target())
                         },
                     )
                 }
@@ -84,6 +82,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                             onClick = {
                                 channel = item.id
                                 channelName = item.name
+                                app.client.whisper(target())
                             },
                         ),
                     verticalAlignment = Alignment.CenterVertically,
@@ -96,7 +95,12 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                     Text(item.name)
                 }
             }
-            item { ToggleRow("Include subchannels", children, { children = it }) }
+            item {
+                ToggleRow("Include subchannels", children, {
+                    children = it
+                    app.client.whisper(target())
+                })
+            }
         }
         // Without its own key the button is made anew when someone above it leaves, which ends
         // the hold.

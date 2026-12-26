@@ -16,6 +16,9 @@ class ServerPace(private val now: () -> Long = ::monotonicMillis) {
     val left: Int
         @Synchronized get() = minOf(BURST, stored + regained)
 
+    internal val textAvailable
+        get() = left > 1
+
     /** Takes one, unless that leaves fewer than [keeping]. */
     @Synchronized
     fun spend(keeping: Int = 0): Boolean {

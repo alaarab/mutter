@@ -179,12 +179,13 @@ class VoiceService : Service() {
                     app.audio.restart()
                 }
             }
-            "mute" -> {
-                val unmuting = app.client.state.value.self?.selfMute == true
-                app.client.mute(!unmuting)
-                if (unmuting) app.audio.reclaimFocus()
+            "mute" -> app.client.mute(true)
+            "unmute" -> {
+                app.client.mute(false)
+                app.audio.reclaimFocus()
             }
-            "deafen" -> app.client.deafen(app.client.state.value.self?.selfDeaf != true)
+            "deafen" -> app.client.deafen(true)
+            "undeafen" -> app.client.deafen(false)
             "disconnect" -> app.disconnect()
             SHARE_SCREEN_ACTION -> startScreenShare(intent)
             STOP_SCREEN_SHARE_ACTION -> app.sharer.stop()
@@ -251,13 +252,11 @@ class VoiceService : Service() {
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .addAction(0, if (state.self?.selfMute == true) "Unmute" else "Mute", action("mute"))
-            .addAction(
-                0,
-                if (state.self?.selfDeaf == true) "Undeafen" else "Deafen",
-                action("deafen"),
-            )
             .apply {
+                if (state.self?.selfMute == true) addAction(0, "Unmute", action("unmute"))
+                else addAction(0, "Mute", action("mute"))
+                if (state.self?.selfDeaf == true) addAction(0, "Undeafen", action("undeafen"))
+                else addAction(0, "Deafen", action("deafen"))
                 if (app.sharer.sharing.value != null)
                     addAction(0, "Stop sharing", action(STOP_SCREEN_SHARE_ACTION))
             }

@@ -87,6 +87,8 @@ class ShareViewer(
     }
 
     fun watch(share: ActiveShare) {
+        val state = client.state.value
+        if (!state.mediaReady || !isInMyChannel(state, share.sender)) return
         stop()
         watching.value = share
         status.value = "Connecting…"

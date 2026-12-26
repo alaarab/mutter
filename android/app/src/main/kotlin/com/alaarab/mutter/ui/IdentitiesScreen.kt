@@ -1,11 +1,11 @@
 package com.alaarab.mutter.ui
 
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -15,6 +15,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alaarab.mutter.MutterApplication
 import com.alaarab.mutter.data.*
@@ -66,13 +69,24 @@ fun CertificateDialog(prompt: CertificatePrompt, answer: (Boolean) -> Unit) {
     )
 }
 
+class CertificatePassword : ViewModel() {
+    var field = TextFieldState()
+}
+
 @Composable
 fun IdentitiesScreen(app: MutterApplication) {
     val identities by app.store.identities.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val name = rememberTextFieldState()
-    val password = remember { TextFieldState() }
+    val activity = requireNotNull(LocalActivity.current)
+    val secret = remember(activity) {
+        ViewModelProvider(activity as ViewModelStoreOwner)[CertificatePassword::class.java]
+    }
+    DisposableEffect(secret) {
+        onDispose { if (!activity.isChangingConfigurations) secret.field = TextFieldState() }
+    }
+    val password = secret.field
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<IdentityInfo?>(null) }
@@ -165,10 +179,10 @@ fun IdentitiesScreen(app: MutterApplication) {
             SectionLabel("Import .p12")
             OutlinedSecureTextField(
                 password,
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().reportsDotsFor(password),
                 label = { Text("Certificate password") },
                 textObfuscationMode = TextObfuscationMode.Hidden,
-                keyboardOptions = KeyboardOptions.Default,
+                keyboardOptions = SecretKeyboard,
             )
             OutlinedButton(
                 { picker.launch(arrayOf("application/x-pkcs12", "application/octet-stream")) },

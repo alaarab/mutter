@@ -45,7 +45,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alaarab.mutter.MutterApplication
+import com.alaarab.mutter.data.Recipient
 import com.alaarab.mutter.data.SessionState
+import com.alaarab.mutter.data.User
 import com.alaarab.mutter.data.readBounded
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -65,14 +67,25 @@ private val draftSaver =
         restore = { TextFieldState(it) },
     )
 
+internal val recipientSaver =
+    Saver<Recipient?, Any>(
+        save = { it?.run { arrayListOf(name, account, hash, arrival) } },
+        restore = { saved ->
+            if (saved is List<*> && saved.size == 4 && saved[0] is String &&
+                saved[1] is Int && saved[2] is String && saved[3] is Long)
+                Recipient(saved[0] as String, saved[1] as Int, saved[2] as String, saved[3] as Long)
+            else Recipient(saved as? String ?: "", -1, "", 0)
+        },
+    )
+
 @Composable
 fun ChatScreen(
     app: MutterApplication,
     state: SessionState,
-    direct: String?,
+    direct: Recipient?,
     onDirectClose: () -> Unit,
-    onDirect: (String) -> Unit,
-    onUser: (Int) -> Unit,
+    onDirect: (Recipient) -> Unit,
+    onUser: (User) -> Unit,
 ) {
     val p = LocalPalette.current
     val landscape = windowSizeDp().height < 500.dp
@@ -80,7 +93,8 @@ fun ChatScreen(
     val draft = rememberSaveable(saver = draftSaver) { TextFieldState() }
     var error by remember { mutableStateOf<String?>(null) }
     var processing by remember { mutableStateOf(false) }
-    val recipientLeft = state.hasLeft(direct)
+    val person = direct?.let(state::resolve)
+    val recipientLeft = state.connected && direct != null && person == null
     val canSend = draft.text.isNotBlank() && state.connected && !recipientLeft
     fun send() {
         val text = draft.text.toString().trim()
@@ -99,6 +113,9 @@ fun ChatScreen(
     val list = rememberLazyListState(messages.lastIndex.coerceAtLeast(0))
     // Where the photo is meant to go. The picker can stay open while you are moved.
     var photoCall by rememberSaveable { mutableLongStateOf(0) }
+    var photoRecipient by rememberSaveable(stateSaver = recipientSaver) {
+        mutableStateOf<Recipient?>(null)
+    }
     var photoChannel by rememberSaveable { mutableStateOf<Int?>(null) }
     var photoChannelName by rememberSaveable { mutableStateOf<String?>(null) }
     val photo =
@@ -106,6 +123,7 @@ fun ChatScreen(
             if (uri != null)
                 app.scope.launch {
                     val (call, channel, name) = Triple(photoCall, photoChannel, photoChannelName)
+                    val recipient = photoRecipient
                     processing = true
                     error = null
                     try {
@@ -118,13 +136,14 @@ fun ChatScreen(
                             when {
                                 app.client.generation != call ->
                                     "You left that server before the photo was ready."
-                                now.hasLeft(direct) -> "Recipient left"
+                                recipient != null && now.resolve(recipient) == null ->
+                                    "Choose the recipient again."
                                 now.connected &&
-                                    direct == null &&
+                                    recipient == null &&
                                     (now.channel?.id != channel ||
                                         now.channel?.goesBy(name) != true) ->
                                     "You left that channel before the photo was ready."
-                                else -> app.client.sendText(html, direct = direct)
+                                else -> app.client.sendText(html, direct = recipient)
                             }
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not attach the image"
@@ -208,7 +227,7 @@ fun ChatScreen(
                             else
                                 Box(
                                     Modifier.clickable(onClickLabel = "View ${message.name}") {
-                                        state.someone(message.name)?.session?.let(onUser)
+                                        message.author?.let(state::resolve)?.let(onUser)
                                     }
                                 ) {
                                     Avatar(message.name, size = 30)
@@ -315,6 +334,7 @@ fun ChatScreen(
                 onClick = {
                     if (state.allowHtml) {
                         photoCall = app.client.generation
+                        photoRecipient = direct
                         photoChannel = state.channel?.id
                         photoChannelName = state.channel?.name
                         photo.launch("image/*")
@@ -334,7 +354,7 @@ fun ChatScreen(
                 val scopeColor = if (direct != null) p.whisper else p.accent
                 val destination =
                     if (recipientLeft) "Recipient left"
-                    else if (direct != null) direct
+                    else if (direct != null) person?.name ?: direct.name
                     else state.channel?.name ?: "Channel"
                 Row(
                     Modifier.widthIn(max = if (compact) 84.dp else 112.dp)
@@ -379,7 +399,7 @@ fun ChatScreen(
                                 text = { Text(user.name) },
                                 leadingIcon = { Icon(Icons.Rounded.Person, null) },
                                 onClick = {
-                                    onDirect(user.name)
+                                    onDirect(user.recipient)
                                     destinations = false
                                 },
                             )
@@ -433,9 +453,6 @@ fun ChatScreen(
         }
     }
 }
-
-private fun SessionState.hasLeft(name: String?) =
-    connected && name != null && someone(name) == null
 
 private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: Int): String {
     val bytes =

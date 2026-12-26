@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CornerSize
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -422,10 +421,10 @@ fun SettingsScreen(app: MutterApplication, settings: Settings, dismiss: () -> Un
                                 item {
                                     OutlinedSecureTextField(
                                         turnPassword,
-                                        Modifier.fillMaxWidth(),
+                                        Modifier.fillMaxWidth().reportsDotsFor(turnPassword),
                                         label = { Text("TURN password") },
                                         textObfuscationMode = TextObfuscationMode.Hidden,
-                                        keyboardOptions = KeyboardOptions.Default,
+                                        keyboardOptions = SecretKeyboard,
                                     )
                                 }
                             }
