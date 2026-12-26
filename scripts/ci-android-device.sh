@@ -57,6 +57,23 @@ for _ in $(seq 180); do
   sleep 2
 done
 [ "$booted" = 1 ] || { echo "The emulator did not start:" >&2; tail -20 "$results/emulator.log" >&2; exit 1; }
+
+# A fresh device keeps every core busy for a minute or two after it reports that it has booted.
+# Until then its keyboard app can hang, and key events that pass through it are lost.
+cpu_times() { "${adb[@]}" shell head -1 /proc/stat | awk '{ print $5, $2 + $3 + $4 + $5 + $6 + $7 + $8 }'; }
+settled=0
+for round in $(seq 48); do
+  read -r idle_before all_before < <(cpu_times)
+  sleep 5
+  read -r idle_after all_after < <(cpu_times)
+  if [ $(( (idle_after - idle_before) * 100 )) -ge $(( (all_after - all_before) * 75 )) ]; then
+    settled=$((settled + 1))
+  else
+    settled=0
+  fi
+  [ "$settled" -ge 3 ] && { echo "The emulator settled after $((round * 5)) seconds."; break; }
+done
+[ "$settled" -ge 3 ] || echo "The emulator is still busy after four minutes; testing anyway."
 kill -0 "$server_pid" || { echo "The test server stopped:" >&2; cat "$results/server.log" >&2; exit 1; }
 
 "${adb[@]}" install -r -t "$application"
