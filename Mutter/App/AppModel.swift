@@ -142,9 +142,12 @@ final class AppModel {
     func connect(_ server: SavedServer) {
         var target = server
         if target.username.isEmpty { target.username = settings.defaultUsername.isEmpty ? "Mutter" : settings.defaultUsername }
-        if session.state.isActive, activeServer?.joinsLike(target) == true {
+        target.identityID = target.identityID ?? settings.defaultIdentityID
+        target.credentialRevision = servers.server(withID: target.id)?.credentialRevision
+        let action = target.joinAction(current: activeServer, state: session.state, lost: isShowingLostSession)
+        if action != .connect {
             isSessionMinimized = false
-            client.reconnectNow()
+            if action == .retry { retryConnection() } else { client.reconnectNow() }
             return
         }
         var options = ConnectionOptions(username: target.username, password: servers.password(for: target))
@@ -154,7 +157,7 @@ final class AppModel {
         options.clientRelease = "Mutter \(Bundle.main.shortVersion ?? "0.1")"
         options.selfDeaf = settings.rememberedSelfDeaf
         options.selfMute = settings.rememberedSelfMute || settings.rememberedSelfDeaf
-        if let identityID = target.identityID ?? settings.defaultIdentityID,
+        if let identityID = target.identityID,
            let identity = identities.first(where: { $0.id == identityID }) {
             guard let secIdentity = IdentityStore.shared.secIdentity(for: identity) else {
                 reloadIdentities()
@@ -162,7 +165,7 @@ final class AppModel {
                 return
             }
             options.identity = secIdentity
-        } else if target.identityID != nil {
+        } else if server.identityID != nil {
             connectionProblem = "The certificate chosen for this server was deleted. Edit the server to choose another one."
             return
         }

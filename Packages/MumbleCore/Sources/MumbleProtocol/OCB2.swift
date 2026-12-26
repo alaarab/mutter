@@ -8,7 +8,7 @@ public protocol BlockCipher {
 public final class CryptState {
     public static let blockSize = 16
     private static let headerBytes = 4
-    package static let reorderWindow = 30
+    private static let reorderWindow = 30
 
     private var cipher: BlockCipher?
     private(set) public var encryptIV = CryptState.zeroBlock

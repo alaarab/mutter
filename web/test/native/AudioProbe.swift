@@ -306,21 +306,36 @@ func userStreamChecks() throws {
 }
 
 private func captureChecks() {
-    func range(_ start: UInt64?, arrival: UInt64 = 150, closed: UInt64? = nil) -> Range<Int> {
+    func tap(_ start: UInt64?, arrival: UInt64 = 150, opened: UInt64 = 100, closed: UInt64? = nil)
+        -> (range: Range<Int>, reachedClose: Bool) {
         CaptureFrame.sampleRange(count: 4800, rate: 48_000, hostTime: start, arrival: arrival,
-                                 opened: 100, closed: closed) { Double($0) / 1000 }
+                                 opened: opened, closed: closed) { Double($0) / 1000 }
     }
-    check(range(0).isEmpty, "sent sound recorded before pressing Talk")
-    check(range(50) == 2400..<4800, "lost the first half syllable")
-    check(range(100) == 0..<4800 && range(101) == 0..<4800, "cut into a new talk")
-    check(range(nil) == 2400..<4800, "missing host time did not use the tap duration")
-    check(range(nil, arrival: 99).isEmpty && range(nil, arrival: 201) == 0..<4800,
-          "missing host time leaked early sound or left the microphone dead")
-    check(range(50, closed: 125) == 2400..<3600 && range(nil, closed: 125) == 2400..<3600,
-          "release lost the last word or kept sound after release")
+    check(tap(0).range.isEmpty, "sent sound recorded before pressing Talk")
+    check(tap(50).range == 2400..<4800, "lost the first half syllable")
+    check(tap(100).range == 0..<4800 && tap(101).range == 0..<4800, "cut into a new talk")
+    check(tap(50, arrival: 1050).range == 2400..<4800, "discarded a valid one-second-old timestamp")
+    let unusable: [UInt64?] = [nil, 1501, 499]
+    for start in unusable {
+        check(tap(start, arrival: 1500, opened: 1501).range.isEmpty, "accepted a tap delivered before opening")
+        check(tap(start, arrival: 1500, opened: 1101).range.isEmpty, "delivery delay could expose earlier samples")
+        let safe = tap(start, arrival: 1500, opened: 1100)
+        check(safe.range == 0..<4800 && !safe.reachedClose, "missing or invalid host time left the microphone dead")
+        let late = tap(start, arrival: 1500, opened: 1100, closed: 1499)
+        check(late.range.isEmpty && !late.reachedClose, "unknown timing crossed or prematurely finished a release")
+    }
+    let earlier = tap(50, arrival: 200, closed: 175)
+    let last = tap(150, arrival: 250, closed: 175)
+    check(earlier.range == 2400..<4800 && !earlier.reachedClose, "a delayed earlier tap ended the talk")
+    check(last.range == 0..<1200 && last.reachedClose, "lost the end of the talk or kept sound after release")
+    check(tap(50, closed: 150).reachedClose, "release exactly at the end waited for another tap")
+    let afterRelease = tap(150, arrival: 250, closed: 125)
+    check(afterRelease.range.isEmpty && afterRelease.reachedClose, "tap after release did not finish silently")
+    let short = tap(50, closed: 125)
+    check(short.range == 2400..<3600 && short.reachedClose, "lost a short press inside a tap")
     let fractional = CaptureFrame.sampleRange(count: 4410, rate: 44_100, hostTime: 99, arrival: 199,
                                                opened: 100, closed: 101) { Double($0) / 1000 }
-    check(fractional == 45..<88, "fractional frames crossed a microphone boundary")
+    check(fractional.range == 45..<88 && fractional.reachedClose, "fractional frames crossed a microphone boundary")
 
     let before = [Float](repeating: 1, count: 2880)
     let after = [Float](repeating: 2, count: 2880)

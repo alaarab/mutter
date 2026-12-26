@@ -439,8 +439,7 @@ final class AudioEngine: VoiceSink {
         processingQueue.async {
             if mode == .closed, connection == self.encodingConnection, register == nil,
                self.pending.mode == .open || self.pending.gateOpen {
-                // A press can fit entirely inside one tap. Finish it on the next
-                // delivery, or promptly even if the device stops delivering.
+                // Wait for the tap containing the release, even if earlier taps are still arriving.
                 guard self.closingAt == nil else { return }
                 self.closingAt = generation
                 self.processingQueue.asyncAfter(deadline: .now() + 0.15) {
@@ -475,10 +474,10 @@ final class AudioEngine: VoiceSink {
 
     private func handleInput(_ buffer: AVAudioPCMBuffer, hostTime: UInt64?, arrival: UInt64, converter: AVAudioConverter) {
         let generation = pending.generation
-        let range = CaptureFrame.sampleRange(count: Int(buffer.frameLength), rate: buffer.format.sampleRate,
-                                             hostTime: hostTime, arrival: arrival, opened: generation,
-                                             closed: closingAt, seconds: AVAudioTime.seconds(forHostTime:))
-        defer { finishCapture() }
+        let (range, reachedClose) = CaptureFrame.sampleRange(
+            count: Int(buffer.frameLength), rate: buffer.format.sampleRate, hostTime: hostTime,
+            arrival: arrival, opened: generation, closed: closingAt, seconds: AVAudioTime.seconds(forHostTime:))
+        defer { if reachedClose { finishCapture() } }
         guard !range.isEmpty else { return }
         if range.lowerBound > 0 {
             let stride = Int(buffer.format.streamDescription.pointee.mBytesPerFrame)

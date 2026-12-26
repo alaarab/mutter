@@ -105,10 +105,13 @@ final class ReconnectTests: XCTestCase {
         client.setVoiceTarget(VoiceTargetID(1), channel: 4, named: "Private", links: false, children: false)
         // In one go, or the connection to nowhere fails in between and takes the channels with it.
         let reached = await inOneGo(client) {
+            func channel() -> UInt32? {
+                client.registeredTarget?.id == 1 ? client.registeredTarget?.targets.first?.channelId : nil
+            }
             signIn.forEach(client.handleControl)
-            var reached = [client.registeredTargets[VoiceTargetID(1)]?.channelId]
+            var reached = [channel()]
             client.handleControl(renamed)
-            reached.append(client.registeredTargets[VoiceTargetID(1)]?.channelId)
+            reached.append(channel())
             // Dropping again in the middle of signing in must not forget the earlier name.
             for events in [[signInAfterRename[0]], signInAfterRename] {
                 client.handleControl(.closed)
@@ -117,7 +120,7 @@ final class ReconnectTests: XCTestCase {
             }
             for event in [renamed, removal, another] {
                 client.handleControl(event)
-                reached.append(client.registeredTargets[VoiceTargetID(1)]?.channelId)
+                reached.append(channel())
             }
             return reached
         }
@@ -132,83 +135,104 @@ final class ReconnectTests: XCTestCase {
         let second = first.nextWhisper
         let signIn = signIn
         let alice = frame(.userState) { $0.uint32(1, 2); $0.string(3, "Alice"); $0.uint32(4, 7) }
+        let bob = frame(.userState) { $0.uint32(1, 4); $0.string(3, "Bob"); $0.uint32(4, 8) }
         let left = frame(.userRemove) { $0.uint32(1, 2) }
+        let leftAgain = frame(.userRemove) { $0.uint32(1, 3) }
+        let bobLeft = frame(.userRemove) { $0.uint32(1, 4) }
         let returned = frame(.userState) { $0.uint32(1, 3); $0.string(3, "Alice"); $0.uint32(4, 7) }
         client.setVoiceTarget(first, channel: 4, named: "Private", links: false, children: false)
         await inOneGo(client) {
-            (signIn + [alice]).forEach(client.handleControl)
-            XCTAssertEqual(client.audioRoute(for: first, connection: 0)?.target, first)
+            (signIn + [alice, bob]).forEach(client.handleControl)
+            XCTAssertTrue(client.canSendAudio(to: first, connection: 0))
         }
-        client.setVoiceTarget(second, people: ["Alice"])
+        client.setVoiceTarget(second, people: ["Alice", "Bob"])
         await inOneGo(client) {
-            XCTAssertEqual(client.registeredTargets, [second: VoiceTargetEntry(sessions: [2])])
-            XCTAssertNil(client.audioRoute(for: first, connection: 0))
-            XCTAssertNil(client.audioRoute(for: second, connection: 1))
-            let route = client.audioRoute(for: second, connection: 0)
-            XCTAssertEqual(route?.target, second)
-            XCTAssertEqual(route?.allowsUDP, true)
+            func checkGroup(_ sessions: [UInt32]) {
+                XCTAssertEqual(client.registeredTarget?.id, UInt32(second.rawValue))
+                XCTAssertEqual(client.registeredTarget?.targets, [VoiceTargetEntry(sessions: sessions)])
+                XCTAssertTrue(client.canSendAudio(to: second, connection: 0))
+                XCTAssertFalse(client.canSendAudio(to: first, connection: 0))
+            }
+            XCTAssertFalse(client.canSendAudio(to: second, connection: 1))
+            checkGroup([2, 4])
             client.handleControl(alice)
-            XCTAssertEqual(client.audioRoute(for: second, connection: 0)?.target, second, "unchanged roster caused another registration")
+            checkGroup([2, 4])
             client.handleControl(left)
-            XCTAssertTrue(client.registeredTargets.isEmpty)
+            checkGroup([4])
             client.handleControl(returned)
-            XCTAssertEqual(client.registeredTargets, [second: VoiceTargetEntry(sessions: [3])])
-            XCTAssertEqual(client.audioRoute(for: second, connection: 0)?.target, second.nextWhisper)
+            checkGroup([3, 4])
+            client.handleControl(bobLeft)
+            checkGroup([3])
+            client.handleControl(leftAgain)
+            XCTAssertNil(client.registeredTarget)
+            XCTAssertFalse(client.canSendAudio(to: second, connection: 0))
+            client.handleControl(alice)
+            checkGroup([2])
             client.handleControl(.closed)
-            XCTAssertTrue(client.registeredTargets.isEmpty)
-            (signIn + [alice]).forEach(client.handleControl)
-            XCTAssertEqual(client.registeredTargets, [second: VoiceTargetEntry(sessions: [2])])
-            XCTAssertEqual(client.audioRoute(for: second, connection: 0)?.target, second)
+            XCTAssertNil(client.registeredTarget)
+            (signIn + [returned, bob]).forEach(client.handleControl)
+            checkGroup([3, 4])
         }
         client.clearVoiceTarget()
         await inOneGo(client) {
-            ([.closed] + signIn + [alice]).forEach(client.handleControl)
-            XCTAssertTrue(client.registeredTargets.isEmpty)
-            XCTAssertNil(client.audioRoute(for: second, connection: 0))
+            ([.closed] + signIn + [alice, bob]).forEach(client.handleControl)
+            XCTAssertNil(client.registeredTarget)
+            XCTAssertFalse(client.canSendAudio(to: second, connection: 0))
         }
     }
 
-    func testWhisperNumbersWrapWithoutReassigningLatePackets() {
-        var slots = WhisperSlots()
+    func testWhisperNumbersWrapAndClearOnlyThePreviousChoice() {
         var id = VoiceTargetID.normal
-        for number in 1...30 {
+        var old: VoiceTargetMessage?
+        for number in 1...31 {
             id = id.nextWhisper
-            XCTAssertEqual(id.rawValue, UInt8(number))
-            XCTAssertEqual(slots.available(startingAt: id), id)
-            XCTAssertTrue(slots.allowsUDP(id))
-            if number == 1 { slots.sentAudio(id) }
-            slots.retire(id, after: 10)
+            XCTAssertEqual(id.rawValue, UInt8(number == 31 ? 1 : number))
+            let next = VoiceTargetMessage(id: UInt32(id.rawValue), targets: [VoiceTargetEntry(sessions: [UInt32(number)])])
+            var sent: [VoiceTargetMessage] = []
+            MumbleClient.updateVoiceTarget(from: old, to: next) { sent.append($0) }
+            XCTAssertEqual(sent.first?.encodePayload(), next.encodePayload())
+            XCTAssertEqual(sent.count, old == nil ? 1 : 2)
+            if let old {
+                XCTAssertEqual(sent.last?.id, old.id)
+                XCTAssertEqual(sent.last?.targets, [])
+            }
+            old = next
         }
-        let first = id.nextWhisper
-        XCTAssertEqual(first, VoiceTargetID(1))
-        XCTAssertEqual(slots.available(startingAt: first), first.nextWhisper)
-        slots.confirmControl(10)
-        XCTAssertFalse(slots.allowsUDP(first.nextWhisper), "new UDP could overtake the clear")
-        slots.confirmControl(11)
-        XCTAssertTrue(slots.allowsUDP(first.nextWhisper))
-        slots.sentPing(12)
-        slots.confirmUDP(12)
-        XCTAssertEqual(slots.available(startingAt: first), first.nextWhisper)
-        for _ in 0..<30 { slots.sentAudio(.normal) }
-        slots.sentPing(13)
-        slots.confirmUDP(12)
-        XCTAssertEqual(slots.available(startingAt: first), first.nextWhisper)
-        slots.confirmUDP(13)
-        XCTAssertEqual(slots.available(startingAt: first), first)
-        XCTAssertTrue(slots.allowsUDP(first))
     }
 
-    func testRapidWhispersKeepOneSafeNumberWhileAllOthersAreInFlight() {
-        var slots = WhisperSlots()
-        for number in 1...29 {
-            let id = VoiceTargetID(UInt8(number))
-            XCTAssertTrue(slots.allowsUDP(id))
-            slots.sentAudio(id)
-            slots.retire(id, after: 0)
+    func testRapidWhispersRejectLatePacketsAndKeepTheChannelAvailable() async {
+        let client = MumbleClient()
+        defer { client.disconnect() }
+        let signIn = signIn
+        await inOneGo(client) { signIn.forEach(client.handleControl) }
+        for number in UInt8(1)...30 {
+            client.setVoiceTarget(VoiceTargetID(number), channel: 4, named: "Private",
+                                  links: number.isMultiple(of: 2), children: false)
         }
-        XCTAssertEqual(slots.available(startingAt: VoiceTargetID(1)), VoiceTargetID(30))
-        XCTAssertFalse(slots.allowsUDP(VoiceTargetID(30)))
-        XCTAssertTrue(slots.allowsUDP(.normal))
+        await inOneGo(client) {
+            for number in UInt8(1)...30 {
+                XCTAssertEqual(client.canSendAudio(to: VoiceTargetID(number), connection: 0), number == 30)
+            }
+            XCTAssertTrue(client.canSendAudio(to: .normal, connection: 0))
+            XCTAssertTrue(client.canSendAudio(to: .serverLoopback, connection: 0))
+        }
+    }
+
+    func testRosterChangesReplaceTheGroupWithoutClearingIt() {
+        var old: VoiceTargetMessage?
+        var sent: [VoiceTargetMessage] = []
+        let roster: [[UInt32]] = [[2, 4], [2, 4], [4], [3, 4]]
+        for sessions in roster {
+            let next = VoiceTargetMessage(id: 1, targets: [VoiceTargetEntry(sessions: sessions)])
+            MumbleClient.updateVoiceTarget(from: old, to: next) { sent.append($0) }
+            old = next
+        }
+        XCTAssertEqual(sent.map(\.id), [1, 1, 1])
+        XCTAssertEqual(sent.flatMap { $0.targets }.map(\.sessions), [[2, 4], [4], [3, 4]])
+        MumbleClient.updateVoiceTarget(from: old, to: nil) { sent.append($0) }
+        XCTAssertEqual(sent.count, 4)
+        XCTAssertEqual(sent.last?.id, 1)
+        XCTAssertEqual(sent.last?.targets, [])
     }
 
     func testMediaWaitsForTheRequestedChannelOrConsent() async {
@@ -307,7 +331,7 @@ final class ReconnectTests: XCTestCase {
         }
         await inOneGo(client) {
             (signIn + [inPrivate, .closed] + signIn + [refusal]).forEach(client.handleControl)
-            XCTAssertNil(client.audioRoute(for: .normal, connection: client.connectionNumber))
+            XCTAssertFalse(client.canSendAudio(to: .normal, connection: client.connectionNumber))
         }
         await fulfillment(of: [refused], timeout: 2)
         XCTAssertEqual(changes, [0, nil, nil, nil])

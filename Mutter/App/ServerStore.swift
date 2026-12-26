@@ -21,10 +21,14 @@ struct SavedServer: Identifiable, Codable, Hashable {
 
     var displayName: String { name.isEmpty ? host : name }
 
-    /// Whether connecting would only repeat the call to `other`.
-    func joinsLike(_ other: SavedServer) -> Bool {
-        id == other.id && endpoint.matches(other.endpoint) && username == other.username
-            && identityID == other.identityID && tokens == other.tokens
+    enum JoinAction { case connect, reconnect, retry }
+
+    func joinAction(current: SavedServer?, state: ConnectionState, lost: Bool) -> JoinAction {
+        guard let current, id == current.id, endpoint.matches(current.endpoint), username == current.username,
+              identityID == current.identityID, tokens == current.tokens,
+              credentialID == current.credentialID else { return .connect }
+        if state.isActive { return .reconnect }
+        return lost ? .retry : .connect
     }
 }
 

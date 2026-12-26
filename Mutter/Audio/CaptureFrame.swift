@@ -4,18 +4,24 @@ import MumbleProtocol
 struct CaptureFrame {
     enum Mode { case closed, open, voiceActivity }
 
-    /// Round into the allowed interval. With no host time the last sample ends at arrival.
+    /// Round into the allowed interval. A delayed tap can end before a pending release.
     static func sampleRange(count: Int, rate: Double, hostTime: UInt64?, arrival: UInt64,
-                            opened: UInt64, closed: UInt64?, seconds: (UInt64) -> Double) -> Range<Int> {
-        func offset(_ time: UInt64) -> Double {
-            if let hostTime {
-                return time > hostTime ? min(Double(count), seconds(time - hostTime) * rate) : 0
-            }
-            return time < arrival ? max(0, Double(count) - seconds(arrival - time) * rate) : Double(count)
+                            opened: UInt64, closed: UInt64?, seconds: (UInt64) -> Double) -> (range: Range<Int>, reachedClose: Bool) {
+        let duration = Double(count) / rate
+        guard let hostTime, hostTime <= arrival, seconds(arrival - hostTime) <= 1 else {
+            // Without a start time the whole buffer must fit, even with 300 ms of delivery delay.
+            guard arrival >= opened, seconds(arrival - opened) >= duration + 0.3,
+                  arrival <= (closed ?? .max) else { return (0..<0, false) }
+            return (0..<count, false)
         }
-        let first = Int(offset(opened).rounded(.up))
-        let end = closed.map { Int(offset($0).rounded(.down)) } ?? count
-        return first..<max(first, end)
+        func offset(_ time: UInt64) -> Double {
+            time > hostTime ? seconds(time - hostTime) : 0
+        }
+        let first = Int(min(Double(count), offset(opened) * rate).rounded(.up))
+        guard let closed else { return (first..<count, false) }
+        let release = offset(closed)
+        let end = Int(min(Double(count), release * rate).rounded(.down))
+        return (first..<max(first, end), release <= duration)
     }
 
     struct Packet {

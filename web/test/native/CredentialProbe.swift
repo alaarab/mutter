@@ -27,7 +27,27 @@ struct CredentialProbe {
         precondition(result)
     }
 
+    static func checkSavedServerRetry() throws {
+        let saved = SavedServer(name: "Home", host: "example.invalid", username: "Lee", identityID: UUID())
+        try check(saved.joinAction(current: saved, state: .disconnected, lost: true) == .retry)
+        try check(saved.joinAction(current: saved, state: .reconnecting(attempt: 1), lost: false) == .reconnect)
+        try check(saved.joinAction(current: saved, state: .disconnected, lost: false) == .connect)
+        try check(saved.joinAction(current: nil, state: .disconnected, lost: true) == .connect)
+        func changed(_ edit: (inout SavedServer) -> Void) throws {
+            var other = saved
+            edit(&other)
+            try check(other.joinAction(current: saved, state: .disconnected, lost: true) == .connect)
+        }
+        try changed { $0.id = UUID() }
+        try changed { $0.port += 1 }
+        try changed { $0.username = "Sam" }
+        try changed { $0.identityID = UUID() }
+        try changed { $0.credentialRevision = UUID() }
+        try changed { $0.tokens = ["other"] }
+    }
+
     static func main() throws {
+        try checkSavedServerRetry()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
