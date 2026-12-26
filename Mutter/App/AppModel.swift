@@ -118,7 +118,7 @@ final class AppModel {
             switch action {
             case .microphone(let action): self.applyMute(action)
             case .toggleDeafen: self.toggleDeafen()
-            case .toggleTalk: self.toggleTalk()
+            case .toggleTalk: self.applyTalk(.toggle)
             case .disconnect:
                 self.disconnect()
                 return
@@ -127,11 +127,11 @@ final class AppModel {
             // hand it the new state first rather than on the next refresh.
             await self.refreshPresence(immediate: true)?.value
         }
-        remote.onToggle = { [weak self] in
+        remote.onCommand = { [weak self] action in
             guard let self else { return }
             switch self.settings.headsetButtonAction {
-            case .toggleMute: self.toggleMute()
-            case .toggleTalk: self.toggleTalk()
+            case .toggleMute: self.applyMute(action)
+            case .toggleTalk: self.applyTalk(action)
             case .nothing: return
             }
             self.refreshPresence(immediate: true)
@@ -365,12 +365,14 @@ final class AppModel {
         audio.isDeafened = isDeafened
     }
 
-    func toggleTalk() {
+    private func applyTalk(_ action: MuteAction) {
         if settings.transmitMode == .pushToTalk {
-            audio.isPushToTalkPressed.toggle()
+            let pressed = action.applying(pressed: audio.isPushToTalkPressed)
+            guard pressed != audio.isPushToTalkPressed else { return }
+            audio.isPushToTalkPressed = pressed
             if settings.hapticsOnTransmit { Haptics.impact(.rigid) }
         } else {
-            toggleMute()
+            applyMute(action)
         }
         refreshPresence()
     }
@@ -475,6 +477,8 @@ final class AppModel {
             server: VoiceActivityAttributes().displayName(for: state),
             channel: state.channelName,
             muted: state.isMuted,
+            isPlaying: settings.headsetButtonAction == .toggleTalk && settings.transmitMode == .pushToTalk
+                ? audio.isPushToTalkPressed : !state.isMuted,
             speakers: state.speakers
         )
         return published

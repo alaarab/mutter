@@ -10,6 +10,14 @@ enum MuteAction: Sendable {
         case .toggle: return (!(muted || deafened), false)
         }
     }
+
+    func applying(pressed: Bool) -> Bool {
+        switch self {
+        case .mute: return false
+        case .unmute: return true
+        case .toggle: return !pressed
+        }
+    }
 }
 
 enum IntentAction: Sendable {

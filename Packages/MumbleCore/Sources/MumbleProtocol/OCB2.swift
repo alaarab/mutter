@@ -25,8 +25,10 @@ public final class CryptState {
     public var isValid: Bool { cipher != nil }
 
     private let makeCipher: ([UInt8]) -> BlockCipher
+    private let now: () -> Date
 
-    public init(cipherFactory: @escaping ([UInt8]) -> BlockCipher = { AES128(key: $0) }) {
+    public init(now: @escaping () -> Date = Date.init, cipherFactory: @escaping ([UInt8]) -> BlockCipher = { AES128(key: $0) }) {
+        self.now = now
         self.makeCipher = cipherFactory
     }
 
@@ -43,6 +45,8 @@ public final class CryptState {
         late = 0
         lost = 0
         resync = 0
+        lastGood = now()
+        lastRequest = .distantPast
         return true
     }
 
@@ -64,7 +68,7 @@ public final class CryptState {
     }
 
     public func markResyncRequested() {
-        lastRequest = Date()
+        lastRequest = now()
     }
 
     public func encrypt(_ plain: Data) -> Data? {
@@ -95,7 +99,7 @@ public final class CryptState {
         good &+= 1
         late = Self.adjusted(late, by: adjustment.late)
         lost = Self.adjusted(lost, by: adjustment.lost)
-        lastGood = Date()
+        lastGood = now()
         return Data(plain)
     }
 

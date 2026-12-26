@@ -47,9 +47,13 @@ public final class MumbleClient {
     let queue = DispatchQueue(label: "mutter.mumble.client", qos: .userInteractive)
     private let messagePreparationQueue = DispatchQueue(label: "mutter.mumble.messages", qos: .userInitiated)
     private static let handshakeTimeout: TimeInterval = 30
-    private var control: ControlConnection?
-    private var voice: VoiceConnection?
-    private let crypt = CryptState()
+    var makeControl: (ServerEndpoint, SecIdentity?, DispatchQueue, @escaping ControlConnection.VerifyHandler) -> ControlTransport = ControlConnection.init
+    var makeVoice: (ServerEndpoint, DispatchQueue) -> VoiceTransport = VoiceConnection.init
+    private var control: ControlTransport?
+    private var voice: VoiceTransport?
+    private var retryVoiceAt: Date?
+    private let now: () -> Date
+    private let crypt: CryptState
 
     private var endpoint: ServerEndpoint?
     private var options: ConnectionOptions?
@@ -117,7 +121,14 @@ public final class MumbleClient {
     private let network = NWPathMonitor()
 
     @MainActor
-    public init() {
+    public convenience init() {
+        self.init(now: Date.init)
+    }
+
+    @MainActor
+    init(now: @escaping () -> Date) {
+        self.now = now
+        crypt = CryptState(now: now)
         session = ServerSession()
         network.pathUpdateHandler = { [weak self] path in
             if path.status == .satisfied { self?.networkReturned() }
@@ -198,7 +209,7 @@ public final class MumbleClient {
     private func openControl() {
         guard let endpoint, let options else { return }
         connectionNumber += 1
-        let control = ControlConnection(endpoint: endpoint, identity: options.identity, queue: queue) { [weak self] trust, info, complete in
+        let control = makeControl(endpoint, options.identity, queue) { [weak self] trust, info, complete in
             self?.evaluateCertificate(trust: trust, info: info, complete: complete)
         }
         control.onEvent = { [weak self] event in self?.handleControl(event) }
@@ -264,6 +275,7 @@ public final class MumbleClient {
         control = nil
         voice?.cancel()
         voice = nil
+        retryVoiceAt = nil
         udpAvailable = false
         hasAskedForTunnel = false
         lastUDPReply = nil
@@ -369,7 +381,7 @@ public final class MumbleClient {
             ui { $0.state = .authenticating }
             sendHandshake()
         case .frame(let frame):
-            lastControlReceiveAt = Date()
+            lastControlReceiveAt = now()
             do {
                 let message = try IncomingMessage.decode(type: frame.type, payload: frame.payload)
                 handle(message)
@@ -787,20 +799,45 @@ public final class MumbleClient {
     private func openVoice() {
         guard let endpoint else { return }
         voice?.cancel()
-        let connection = VoiceConnection(endpoint: endpoint, queue: queue)
-        connection.onDatagram = { [weak self] data in self?.handleDatagram(data) }
-        connection.onFailure = { [weak self] _ in
-            self?.udpAvailable = false
-            self?.lastUDPReply = nil
+        udpAvailable = false
+        retryVoiceAt = nil
+        let connection = makeVoice(endpoint, queue)
+        connection.onReady = { [weak self, weak connection] in
+            guard let self, let connection, self.voice === connection else { return }
+            self.sendUDPPing()
+        }
+        connection.onDatagram = { [weak self, weak connection] data in
+            guard let self, let connection, self.voice === connection else { return }
+            self.handleDatagram(data)
+        }
+        connection.onFailure = { [weak self, weak connection] _ in
+            guard let self, let connection, self.voice === connection else { return }
+            self.voice = nil
+            connection.cancel()
+            self.udpAvailable = false
+            self.lastUDPReply = nil
+            self.retryVoiceAt = self.now().addingTimeInterval(5)
+            self.ui { $0.stats.isUsingUDP = false }
+            self.askForTunnel()
         }
         voice = connection
         connection.start()
-        queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.sendUDPPing() }
     }
 
     private func handleDatagram(_ data: Data) {
-        guard let plain = crypt.decrypt(data) else { return }
+        guard let plain = crypt.decrypt(data) else {
+            requestResyncIfNeeded()
+            return
+        }
         handleVoicePacket(plain, viaTunnel: false)
+    }
+
+    private func requestResyncIfNeeded() {
+        let time = now()
+        guard crypt.isValid, time.timeIntervalSince(crypt.lastGood) > 5,
+              time.timeIntervalSince(crypt.lastRequest) > 5 else { return }
+        crypt.markResyncRequested()
+        send(CryptSetupMessage())
     }
 
     private func handleVoicePacket(_ data: Data, viaTunnel: Bool) {
@@ -808,7 +845,7 @@ public final class MumbleClient {
         switch packet {
         case .ping(let ping):
             if !viaTunnel {
-                lastUDPReply = Date()
+                lastUDPReply = now()
                 hasAskedForTunnel = false
                 let roundTrip = Double(nowMicros() &- ping.timestamp) / 1000.0
                 if roundTrip >= 0 && roundTrip < 60_000 {
@@ -904,8 +941,8 @@ public final class MumbleClient {
     }
 
     private func startTimers() {
-        lastControlReceiveAt = Date()
-        lastUDPReply = Date()
+        lastControlReceiveAt = now()
+        lastUDPReply = lastControlReceiveAt
         pingTimer?.cancel()
         let pingSource = DispatchSource.makeTimerSource(queue: queue)
         pingSource.schedule(deadline: .now() + 1, repeating: 5.0)
@@ -938,16 +975,18 @@ public final class MumbleClient {
         return ping
     }
 
-    private func tick() {
+    func tick() {
         send(makePing())
         sendUDPPing()
 
-        if isSynced, Date().timeIntervalSince(lastControlReceiveAt) > 20 {
+        let time = now()
+        if isSynced, time.timeIntervalSince(lastControlReceiveAt) > 20 {
             fail(.timeout)
             return
         }
 
-        if Date().timeIntervalSince(lastUDPReply ?? .distantPast) > 10 {
+        if isSynced, let retryVoiceAt, time >= retryVoiceAt { openVoice() }
+        if time.timeIntervalSince(lastUDPReply ?? .distantPast) > 10 {
             if udpAvailable {
                 udpAvailable = false
                 ui { session in
@@ -958,11 +997,7 @@ public final class MumbleClient {
             askForTunnel()
         }
 
-        if crypt.isValid, udpAvailable,
-           Date().timeIntervalSince(crypt.lastGood) > 5, Date().timeIntervalSince(crypt.lastRequest) > 5 {
-            crypt.markResyncRequested()
-            send(CryptSetupMessage())
-        }
+        if udpAvailable { requestResyncIfNeeded() }
         publishStats()
     }
 

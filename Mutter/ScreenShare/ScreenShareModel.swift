@@ -48,6 +48,7 @@ final class ScreenShareModel: NSObject {
     @ObservationIgnored private let client: MumbleClient
     @ObservationIgnored let sender: SignalSender
     @ObservationIgnored private let reassembler = SignalReassembler()
+    @ObservationIgnored private var watchLimiter = ShareWatchLimiter()
     @ObservationIgnored private var pruneTimer: Timer?
     @ObservationIgnored private var noticeTask: Task<Void, Never>?
 
@@ -62,16 +63,16 @@ final class ScreenShareModel: NSObject {
         return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(), decoderFactory: RTCDefaultVideoDecoderFactory())
     }()
 
-    init(client: MumbleClient) {
+    init(client: MumbleClient, sender: SignalSender? = nil) {
         self.client = client
-        self.sender = SignalSender { client.sendPluginData(to: $0, dataId: RTCSignal.dataId, data: $1) }
+        self.sender = sender ?? SignalSender { client.sendPluginData(to: $0, dataId: RTCSignal.dataId, data: $1) }
         super.init()
         pruneTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pruneDepartedSharers() }
         }
     }
 
-    var availableShares: [ActiveShare] { shares.values.sorted { $0.lastSeen > $1.lastSeen } }
+    var availableShares: [ActiveShare] { shares.values.filter(canWatch).sorted { $0.lastSeen > $1.lastSeen } }
     var isWatching: Bool { !watches.isEmpty }
     var spotlight: ShareWatch? { watches.first { $0.id == spotlightID } ?? watches.first }
     var unwatchedShares: [ActiveShare] { availableShares.filter { share in !watches.contains { $0.id == share.id } } }
@@ -145,7 +146,16 @@ final class ScreenShareModel: NSObject {
         return client.session.users[share.sender]?.name ?? share.title
     }
 
+    func canWatch(_ share: ActiveShare) -> Bool {
+        let session = client.session
+        guard session.mediaConnection != nil, let me = session.me,
+              shares[share.id]?.sender == share.sender else { return false }
+        return session.users[share.sender]?.channelID == me.channelID
+    }
+
     func watch(_ share: ActiveShare) {
+        guard canWatch(share) else { return }
+        if watch(for: share.id)?.error != nil { endWatch(share.id, sendLeave: true) }
         if watch(for: share.id) == nil {
             guard watches.count < Self.maximumWatches else {
                 showNotice("You can watch up to \(Self.maximumWatches) screens at once")
@@ -153,11 +163,12 @@ final class ScreenShareModel: NSObject {
             }
             let newWatch = ShareWatch(share: share, sender: sender, configuration: { [weak self] in
                 self?.makeConfiguration() ?? RTCConfiguration()
-            }, onFailure: { [weak self] failed in
-                self?.endWatch(failed.id, sendLeave: true)
             })
             watches.append(newWatch)
-            newWatch.start()
+            newWatch.start { [weak self] now in
+                guard let self, self.canWatch(share) else { return false }
+                return self.watchLimiter.allow(share.sender, at: now)
+            }
         }
         spotlightID = share.id
     }
@@ -213,11 +224,13 @@ final class ScreenShareModel: NSObject {
     func reset() {
         stopWatching(sendLeave: false)
         shares.removeAll()
+        watchLimiter.reset()
         sender.reset()
     }
 
     private func pruneDepartedSharers() {
         let roster = client.session.users
+        watchLimiter.forgetAll(except: Set(roster.keys))
         for share in shares.values where roster[share.sender] == nil {
             shares[share.id] = nil
             if watch(for: share.id) != nil {
