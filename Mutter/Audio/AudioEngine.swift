@@ -111,14 +111,13 @@ final class AudioEngine: VoiceSink {
     @ObservationIgnored private var engine = AVAudioEngine()
     @ObservationIgnored private var encoder: OpusEncoderWrapper?
     @ObservationIgnored private let processingQueue = DispatchQueue(label: "mutter.audio.encode", qos: .userInteractive)
-    @ObservationIgnored private var pending: [Float] = []
+    @ObservationIgnored private var pending = CaptureFrame()
     @ObservationIgnored private var gateOpen = false
     @ObservationIgnored private var lastVoiceAt: TimeInterval = 0
     @ObservationIgnored private var sendTerminator = false
     /// The target as each buffer arrived. A buffer holds sound from before that, so the one during which a
     /// whisper ended still belongs to the whisper.
     @ObservationIgnored private var bufferTarget: VoiceTargetID = .normal
-    @ObservationIgnored private var captureTarget: VoiceTargetID = .normal
     /// Where the last packet went. The one that ends the talk goes there too.
     @ObservationIgnored private var sentTarget: VoiceTargetID = .normal
     @ObservationIgnored private var streams: [UInt32: UserStream] = [:]
@@ -227,7 +226,7 @@ final class AudioEngine: VoiceSink {
 
     private func installCaptureState(encoder freshEncoder: OpusEncoderWrapper?) {
         encoder = freshEncoder
-        pending = []
+        pending = CaptureFrame()
         gateOpen = false
         sendTerminator = false
         openFrames = 0
@@ -423,19 +422,24 @@ final class AudioEngine: VoiceSink {
         }
         guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else { return }
         let samples = Array(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
-        let target = bufferTarget == .normal ? transmitTarget : bufferTarget
-        bufferTarget = transmitTarget
+        let current = transmitTarget
+        let target = bufferTarget == .normal ? current : bufferTarget
+        bufferTarget = current
         processingQueue.async { [weak self] in self?.process(samples, for: target) }
     }
 
     private func process(_ samples: [Float], for target: VoiceTargetID) {
-        captureTarget = target
+        if pending.select(target) {
+            // Both stages carry audio into the next frame (overlap and Opus lookahead).
+            suppressor?.reset()
+            encoder?.reset()
+        }
         let cleaned = suppressor?.process(samples) ?? samples
-        pending.append(contentsOf: cleaned)
+        pending.samples.append(contentsOf: cleaned)
         let frameSize = 48 * frameMilliseconds
-        while pending.count >= frameSize {
-            let frame = Array(pending[0..<frameSize])
-            pending.removeFirst(frameSize)
+        while pending.samples.count >= frameSize {
+            let frame = Array(pending.samples[0..<frameSize])
+            pending.samples.removeFirst(frameSize)
             encodeFrame(frame)
         }
     }
@@ -496,13 +500,15 @@ final class AudioEngine: VoiceSink {
         guard let encoder, gateOpen || sendTerminator else { return }
         let terminator = !gateOpen && sendTerminator
         sendTerminator = false
+        // End the previous talk with silence if the new frame belongs elsewhere.
+        let payload = terminator && sentTarget != pending.target ? [Float](repeating: 0, count: frame.count) : frame
         let packet: Data
         do {
-            packet = try frame.withUnsafeBufferPointer { try encoder.encode($0.baseAddress!, frameSize: frame.count) }
+            packet = try payload.withUnsafeBufferPointer { try encoder.encode($0.baseAddress!, frameSize: frame.count) }
         } catch {
             return
         }
-        if !terminator { sentTarget = captureTarget }
+        if !terminator { sentTarget = pending.target }
         onEncodedPacket?(packet, frame.count / 480, terminator, sentTarget)
         if terminator { encoder.reset() }
     }

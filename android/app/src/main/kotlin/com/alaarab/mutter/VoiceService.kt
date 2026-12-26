@@ -88,6 +88,7 @@ class VoiceService : Service() {
         scope.launch {
             app.client.state
                 .map { listOf(it.status, it.channel?.name, it.self?.selfMute, it.self?.selfDeaf) }
+                .combine(app.client.flagsUnsaved) { summary, unsaved -> summary + unsaved }
                 .combine(app.sharer.sharing) { summary, share -> summary + listOf(share) }
                 .distinctUntilChanged()
                 .collect {
@@ -241,7 +242,8 @@ class VoiceService : Service() {
             .setSmallIcon(R.drawable.notification_mark)
             .setContentTitle(state.channel?.name ?: "Mutter")
             .setContentText(
-                if (state.connected) state.server?.name?.ifBlank { state.server.host }
+                if (app.client.flagsUnsaved.value) "Mute settings not saved. Open Mutter to retry."
+                else if (state.connected) state.server?.name?.ifBlank { state.server.host }
                 else state.status.replaceFirstChar { it.uppercase() }
             )
             .setContentIntent(openApp())

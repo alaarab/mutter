@@ -2,11 +2,27 @@
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def android_sdk(env):
+    configured = env.get("ANDROID_HOME") or env.get("ANDROID_SDK_ROOT")
+    if configured:
+        return Path(configured)
+    properties = ROOT / "android/local.properties"
+    if properties.is_file():
+        for line in properties.read_text(encoding="utf-8").splitlines():
+            match = re.fullmatch(r"\s*sdk\.dir\s*(?:[=:]|\s)\s*(.+)", line)
+            if match:
+                # Android Studio escapes spaces, colons and backslashes in Java properties.
+                directory = re.sub(r"\\([\\ :=])", r"\1", match[1].strip())
+                return properties.parent / directory
+    return Path.home() / "Library/Android/sdk"
 
 
 def main():
@@ -19,7 +35,7 @@ def main():
         jdk = Path("/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home")
         if jdk.exists():
             env["JAVA_HOME"] = str(jdk)
-    sdk = Path(env.get("ANDROID_HOME", env.get("ANDROID_SDK_ROOT", str(Path.home() / "Library/Android/sdk"))))
+    sdk = android_sdk(env)
     env["ANDROID_HOME"] = str(sdk)
 
     def run(*command, **options):

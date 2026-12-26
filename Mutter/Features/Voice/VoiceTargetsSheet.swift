@@ -3,8 +3,7 @@ import MumbleProtocol
 import MumbleClient
 
 struct WhisperTarget: Hashable {
-    /// By name, which is theirs alone on a server. Session numbers pass to other people.
-    var people: Set<String> = []
+    var people: Set<Recipient> = []
     /// With its name, because its number passes to another channel once it is gone.
     var channelID: UInt32?
     var channelName = ""
@@ -17,7 +16,7 @@ struct WhisperTarget: Hashable {
         if let channelID {
             client.setVoiceTarget(VoiceTargetID(1), channel: channelID, named: channelName, links: includeLinks, children: includeChildren)
         } else {
-            client.setVoiceTarget(VoiceTargetID(1), people: people)
+            client.setVoiceTarget(VoiceTargetID(1), recipients: people)
         }
     }
 
@@ -26,7 +25,7 @@ struct WhisperTarget: Hashable {
             let name = channelName.isEmpty ? "Root" : channelName
             return includeChildren ? "#\(name) + subs" : "#\(name)"
         }
-        let names = people.sorted()
+        let names = people.map(\.name).sorted()
         if names.count <= 2 { return names.joined(separator: ", ") }
         return "\(names[0]), \(names[1]) +\(names.count - 2)"
     }
@@ -63,8 +62,10 @@ struct VoiceTargetsSheet: View {
                     Section {
                         let others = session.users.values.filter { $0.session != session.mySession }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
                         ForEach(others) { user in
+                            let selected = draft.people.contains { $0.matches(user) }
                             Button {
-                                if draft.people.contains(user.name) { draft.people.remove(user.name) } else { draft.people.insert(user.name) }
+                                draft.people = draft.people.filter { $0.name != user.name }
+                                if !selected { draft.people.insert(Recipient(user)) }
                             } label: {
                                 HStack(spacing: 10) {
                                     UserAvatar(user: user, size: 30)
@@ -73,8 +74,8 @@ struct VoiceTargetsSheet: View {
                                         Text(session.channels[user.channelID]?.name ?? "").font(.caption2).foregroundStyle(Theme.muted)
                                     }
                                     Spacer()
-                                    Image(systemName: draft.people.contains(user.name) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(draft.people.contains(user.name) ? Theme.accent : Theme.muted)
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(selected ? Theme.accent : Theme.muted)
                                 }
                             }
                         }

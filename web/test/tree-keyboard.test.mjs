@@ -57,6 +57,14 @@ test('the channel tree is operable by keyboard and keeps focus across roster upd
   await press(page, 'ArrowLeft');
   assert.equal(await page.eval(focusedRowText), 'Games');
 
+  const space = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 };
+  await page.send('Input.dispatchKeyEvent', { type: 'keyDown', ...space });
+  assert.equal(await page.eval('mutter.audio.pttPressed'), false, 'opening a channel menu never starts talking');
+  await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...space });
+  await page.waitFor(`!document.querySelector('#popover').hidden`);
+  await press(page, 'Escape');
+  await page.waitFor(`document.querySelector('#popover').hidden`);
+
   await pressUntilFocused(page, 'ArrowUp', 'Edward');
   await peer.eval(`mutter.client.joinChannel(1)`);
   await page.waitFor(`document.querySelector('#tree .user:not(.me)')?.getAttribute('aria-level') === '3' && document.querySelector('#tree .user:not(.me)').previousElementSibling.textContent.includes('Lounge')`, { label: 'Edward moved to Lounge' });

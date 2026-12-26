@@ -22,6 +22,10 @@ fun certificateDecision(
 fun Server.sameEndpoint(other: Server) =
     host.trim().equals(other.host.trim(), ignoreCase = true) && port == other.port
 
+internal fun Server.withCurrentPin(saved: List<Server>): Server =
+    saved.find { it.id == id && it.sameEndpoint(this) }?.let { copy(fingerprint = it.fingerprint) }
+        ?: this
+
 fun trustedFingerprints(server: Server, saved: List<Server>): List<String> {
     val sameEndpoint = saved.filter { it.id != server.id && it.sameEndpoint(server) }
     return (listOf(server) + sameEndpoint.sortedByDescending { it.lastUsed })
@@ -32,5 +36,5 @@ fun trustedFingerprints(server: Server, saved: List<Server>): List<String> {
 
 fun withTrustedFingerprint(saved: List<Server>, server: Server, fingerprint: String) =
     saved.map {
-        if (it.id == server.id || it.sameEndpoint(server)) it.copy(fingerprint = fingerprint) else it
+        if (it.sameEndpoint(server)) it.copy(fingerprint = fingerprint) else it
     }

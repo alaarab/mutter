@@ -21,6 +21,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        (application as MutterApplication).client.retrySavingFlags()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         acceptIntent(intent)

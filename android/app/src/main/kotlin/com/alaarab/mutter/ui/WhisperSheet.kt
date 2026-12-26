@@ -23,14 +23,14 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
     var held by remember { mutableStateOf(false) }
     val transmitting by app.audio.transmitting.collectAsStateWithLifecycle()
     val whispering = held && transmitting
-    var selected by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var selected by remember { mutableStateOf(emptySet<Recipient>()) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
     var channelName by rememberSaveable { mutableStateOf("") }
     var children by rememberSaveable { mutableStateOf(false) }
     var targetMode by rememberSaveable { mutableStateOf("people") }
     val people = state.users.values.filter { it.session != state.me }.sortedBy { it.name }
     val target =
-        if (targetMode == "people") WhisperTarget(people = selected.toSet())
+        if (targetMode == "people") WhisperTarget(recipients = selected)
         else WhisperTarget(channel = channel, channelName = channelName, children = children)
     val enabled = state.canHear(target)
     val canStart by rememberUpdatedState(enabled)
@@ -41,7 +41,7 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
     LaunchedEffect(target) { hold(false) }
     // Someone who leaves or comes back must not end a whisper that is held: the rest of the
     // sentence would go to the whole channel.
-    val hearing = people.filter { it.name in target.people }.map { it.session }
+    val hearing = people.filter { user -> selected.any { it.matches(user) } }.map { it.session }
     LaunchedEffect(target, hearing, enabled) { app.client.whisper(target) }
     DisposableEffect(Unit) { onDispose { app.audio.whisperHeld = false } }
     LazyColumn(
@@ -66,8 +66,11 @@ fun WhisperSheet(app: MutterApplication, state: SessionState, dismiss: () -> Uni
                     UserAvatar(user)
                     ToggleRow(
                         user.name,
-                        user.name in selected,
-                        { selected = if (it) selected + user.name else selected - user.name },
+                        selected.any { it.matches(user) },
+                        { checked ->
+                            val others = selected.filterNot { it.name == user.name }.toSet()
+                            selected = if (checked) others + user.recipient else others
+                        },
                     )
                 }
             }

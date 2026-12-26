@@ -212,6 +212,7 @@ export class ScreenShare extends EventTarget {
     this.settings = settings;
     client.addEventListener('plugin', (event) => this.#onPlugin(event.detail));
     client.addEventListener('users', () => this.#onUsersChanged());
+    client.addEventListener('media', () => this.#onUsersChanged());
     client.addEventListener('state', () => {
       if (client.state !== 'connected') {
         this.#teardown();
@@ -1073,7 +1074,7 @@ export class ScreenShare extends EventTarget {
 
   #channelMembers() {
     const me = this.client.myUser;
-    if (!me) {
+    if (!me || this.client.mediaState === 'restoring' || this.client.mediaState === 'paused') {
       return [];
     }
     return this.client

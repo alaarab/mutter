@@ -21,6 +21,8 @@ try {
 let lastSavedCredentials = JSON.stringify(restored);
 let credentialWrites = Promise.resolve();
 let canStore = true;
+let unmovedServers = new Map();
+let unmovedTurn = '';
 
 function loadJson(key, fallback) {
   try {
@@ -49,7 +51,8 @@ let lastSavedSettings = null;
 
 // Another tab may have saved something since, so only what changed here is written.
 export function saveSettings() {
-  const current = { ...settings, turn: { ...settings.turn, credential: '' } };
+  const credential = settings.turn.credential === unmovedTurn ? unmovedTurn : '';
+  const current = { ...settings, turn: { ...settings.turn, credential } };
   const isChanged = ([key, value]) => JSON.stringify(value) !== JSON.stringify(lastSavedSettings[key]);
   saveJson(SETTINGS_KEY, lastSavedSettings
     ? { ...loadJson(SETTINGS_KEY, {}), ...Object.fromEntries(Object.entries(current).filter(isChanged)) }
@@ -85,16 +88,19 @@ function secretKey(server) {
 }
 
 function saveServers() {
-  saveJson(SERVERS_KEY, servers.map(({ password, ...server }) => server));
+  saveJson(SERVERS_KEY, servers.map(({ password, ...server }) =>
+    password && unmovedServers.get(secretKey(server)) === password ? { ...server, password } : server));
   return saveCredentials();
 }
 
 function saveCredentials() {
   if (!credentialStorage.available) return credentialWrites;
-  const value = {
-    servers: Object.fromEntries(servers.filter(server => typeof server.password === 'string').map(server => [secretKey(server), server.password])),
-    turn: settings.turn.credential,
-  };
+  // The vault spans desktop ports. Absence from this origin's list is not a deletion.
+  const value = { servers: { ...restored.servers }, turn: settings.turn.credential };
+  for (const server of servers) {
+    if (typeof server.password === 'string') value.servers[secretKey(server)] = server.password;
+  }
+  restored = value;
   const encoded = JSON.stringify(value);
   if (encoded === lastSavedCredentials) return credentialWrites;
   lastSavedCredentials = encoded;
@@ -112,6 +118,19 @@ function saveCredentials() {
 
 export function flushCredentials() { return credentialWrites; }
 
+// Desktop keeps the original secrets in their records until the vault has accepted them.
+if (window.mutterCredentials) {
+  const legacyTurn = restored.turn ? '' : settings.turn.credential;
+  const legacyServers = servers.filter(server => server.password && !restored.servers[secretKey(server)]);
+  if (legacyTurn || legacyServers.length) {
+    await saveCredentials();
+    if (!credentialStorage.available) {
+      unmovedTurn = legacyTurn;
+      unmovedServers = new Map(legacyServers.map(server => [secretKey(server), server.password]));
+      credentialStorage.notice = 'Unlock secure storage and reopen Mutter to finish moving saved passwords.';
+    }
+  }
+}
 saveSettings();
 saveServers();
 
@@ -141,6 +160,7 @@ export function rememberServer(target) {
   readServers();
   const existing = servers.findIndex((server) => sameServer(server, target));
   if (existing >= 0) {
+    delete restored.servers[secretKey(servers[existing])];
     servers.splice(existing, 1);
   }
   servers.unshift({
@@ -151,7 +171,7 @@ export function rememberServer(target) {
     lastUsed: Date.now(),
   });
   if (servers.length > MAX_SAVED_SERVERS) {
-    servers.length = MAX_SAVED_SERVERS;
+    delete restored.servers[secretKey(servers.pop())];
   }
   return saveServers();
 }
@@ -160,6 +180,7 @@ export function forgetServer(host, port) {
   readServers();
   const index = servers.findIndex((server) => sameServer(server, { host, port }));
   if (index >= 0) {
+    delete restored.servers[secretKey(servers[index])];
     servers.splice(index, 1);
     return saveServers();
   }

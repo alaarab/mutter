@@ -104,6 +104,29 @@ public struct User: Identifiable, Hashable, Sendable {
     public var isSilenced: Bool { isMuted || isSelfMuted || isSuppressed }
 }
 
+/// A server account or certificate can survive a reconnect. A guest without
+/// either is addressable only during this particular visit.
+public struct Recipient: Hashable, Sendable {
+    public let name: String
+    private let account: UInt32?
+    private let hash: String?
+    private let arrival: Int
+
+    public init(_ user: User) {
+        name = user.name
+        account = user.userID
+        hash = user.hash
+        arrival = user.arrivalNumber
+    }
+
+    public func matches(_ user: User) -> Bool {
+        guard user.name == name else { return false }
+        if let account { return user.userID == account }
+        if let hash, !hash.isEmpty { return user.hash == hash }
+        return arrival != 0 && user.arrivalNumber == arrival
+    }
+}
+
 public enum MessageScope: Hashable, Sendable {
     case channel(UInt32)
     case tree(UInt32)
@@ -142,6 +165,7 @@ public struct ChatMessage: Identifiable, Hashable, Sendable {
     /// Set on your own messages only.
     public var delivery: MessageDelivery?
     public var recipientArrivalNumber: Int?
+    public internal(set) var recipientName: String?
     /// The channel it was meant for. The server can give its number to another one.
     var channelName: String?
     public var senderArrivalNumber: Int?

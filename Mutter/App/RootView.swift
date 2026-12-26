@@ -20,6 +20,18 @@ struct RootView: View {
         Group {
             if model.activeServer != nil && (model.session.state.isActive || model.isShowingLostSession) && !model.isSessionMinimized {
                 SessionView()
+                    .safeAreaInset(edge: .top) {
+                        if model.session.isConnected, model.session.mediaState != .ready {
+                            if model.session.mediaState == .paused, let channel = model.session.myChannel {
+                                let connection = model.session.connectionNumber
+                                Button("Resume voice and sharing in \(channel.name)") {
+                                    model.client.resumeMedia(in: channel, connection: connection)
+                                }
+                            } else {
+                                Text("Media paused while returning to your channel")
+                            }
+                        }
+                    }
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             } else {
                 HomeView()

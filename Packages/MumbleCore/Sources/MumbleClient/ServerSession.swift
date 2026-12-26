@@ -3,17 +3,25 @@ import Foundation
 import Observation
 import MumbleProtocol
 
+public enum MediaState: Sendable { case ready, restoring, paused }
+
 @MainActor
 @Observable
 public final class ServerSession {
+    public internal(set) var mediaState: MediaState = .ready
     public internal(set) var state: ConnectionState = .disconnected
     public internal(set) var lastError: ConnectionError?
     public internal(set) var endpoint: ServerEndpoint?
     public internal(set) var serverInfo = ServerInfo()
-    public internal(set) var channels: [UInt32: Channel] = [:]
-    public internal(set) var users: [UInt32: User] = [:]
+    public internal(set) var channels: [UInt32: Channel] = [:] {
+        didSet { cachedRoster = nil }
+    }
+    public internal(set) var users: [UInt32: User] = [:] {
+        didSet { cachedRoster = nil }
+    }
     public internal(set) var mySession: UInt32?
     public internal(set) var messages: [ChatMessage] = []
+    @ObservationIgnored private var historyBytes = 0
     public internal(set) var notices: [SessionNotice] = []
     public internal(set) var totalNoticesPosted = 0
     public internal(set) var totalMessagesPosted = 0
@@ -51,41 +59,37 @@ public final class ServerSession {
 
     public var rootChannel: Channel? { channels[Channel.rootID] }
 
+    @ObservationIgnored private var cachedRoster: RosterIndex?
+
+    var roster: RosterIndex {
+        // Read both observable properties even on a cache hit, so every row tracks changes.
+        let (channels, users) = (self.channels, self.users)
+        if let cachedRoster { return cachedRoster }
+        let index = RosterIndex(channels: channels, users: users)
+        cachedRoster = index
+        return index
+    }
+
     public func children(of channelID: UInt32) -> [Channel] {
-        channels.values
-            .filter { $0.parentID == channelID && $0.id != channelID }
-            .sorted { left, right in
-                if left.position != right.position { return left.position < right.position }
-                return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
-            }
+        roster.children[channelID] ?? []
     }
 
     public func users(in channelID: UInt32) -> [User] {
-        users.values
-            .filter { $0.channelID == channelID }
-            .sorted { left, right in
-                if left.isPrioritySpeaker != right.isPrioritySpeaker { return left.isPrioritySpeaker }
-                return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
-            }
+        roster.members[channelID] ?? []
     }
 
     public func userCount(inTree channelID: UInt32) -> Int {
-        var childrenByParent: [UInt32: [UInt32]] = [:]
-        for channel in channels.values {
-            guard let parentID = channel.parentID, parentID != channel.id else { continue }
-            childrenByParent[parentID, default: []].append(channel.id)
+        roster.counts[channelID] ?? 0
+    }
+
+    public func occupancyLabel(for channel: Channel) -> String {
+        let direct = users(in: channel.id).count
+        let total = userCount(inTree: channel.id)
+        let capacity = "\(direct)/\(channel.maxUsers)"
+        if channel.maxUsers > 0 {
+            return total > direct ? "\(capacity) · \(total) total" : capacity
         }
-        var usersByChannel: [UInt32: Int] = [:]
-        for user in users.values { usersByChannel[user.channelID, default: 0] += 1 }
-        var count = 0
-        var visited: Set<UInt32> = []
-        var pending = [channelID]
-        while let current = pending.popLast() {
-            guard visited.insert(current).inserted else { continue }
-            count += usersByChannel[current] ?? 0
-            pending.append(contentsOf: childrenByParent[current] ?? [])
-        }
-        return count
+        return String(total)
     }
 
     public func path(to channelID: UInt32) -> [Channel] {
@@ -130,15 +134,85 @@ public final class ServerSession {
 
     func removeMessage(id: UUID) -> Int? {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return nil }
-        messages.remove(at: index)
+        historyBytes -= messages.remove(at: index).html.utf8.count
         return index
     }
 
+    func clearMessages() {
+        messages = []
+        historyBytes = 0
+    }
+
+    func insertMessage(_ message: ChatMessage, at index: Int) {
+        messages.insert(message, at: min(index, messages.count))
+        historyBytes += message.html.utf8.count
+        var trim = 0
+        while messages.count - trim > 1 && (messages.count - trim > 2000 || historyBytes > 8_000_000) {
+            historyBytes -= messages[trim].html.utf8.count
+            trim += 1
+        }
+        if trim > 0 { messages.removeFirst(trim) }
+    }
+
     func appendMessage(_ message: ChatMessage) {
-        messages.append(message)
+        insertMessage(message, at: messages.count)
         totalMessagesPosted += 1
-        if messages.count > 2000 { messages.removeFirst(messages.count - 2000) }
         if !message.isOwn && !message.isSystem && !isChatVisible { unreadCount += 1 }
+    }
+}
+
+final class RosterIndex {
+    let children: [UInt32: [Channel]]
+    let members: [UInt32: [User]]
+    let counts: [UInt32: Int]
+
+    init(channels: [UInt32: Channel], users: [UInt32: User]) {
+        var byParent: [UInt32: [Channel]] = [:]
+        for channel in channels.values {
+            guard let parent = channel.parentID, parent != channel.id else { continue }
+            byParent[parent, default: []].append(channel)
+        }
+        children = byParent.mapValues { group in
+            group.sorted { left, right in
+                if left.position != right.position { return left.position < right.position }
+                return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
+            }
+        }
+        members = Dictionary(grouping: users.values, by: \.channelID).mapValues { group in
+            group.sorted { left, right in
+                if left.isPrioritySpeaker != right.isPrioritySpeaker { return left.isPrioritySpeaker }
+                return left.name.localizedCaseInsensitiveCompare(right.name) == .orderedAscending
+            }
+        }
+
+        // Fold each branch upwards once, without recursion on deep servers.
+        var totals = members.mapValues(\.count)
+        var remaining = byParent.mapValues(\.count)
+        var leaves = channels.keys.filter { remaining[$0] == nil }
+        while let id = leaves.popLast() {
+            guard let parent = channels[id]?.parentID, parent != id else { continue }
+            totals[parent, default: 0] += totals[id] ?? 0
+            remaining[parent, default: 0] -= 1
+            if remaining[parent] == 0 {
+                remaining[parent] = nil
+                leaves.append(parent)
+            }
+        }
+
+        // Only cycles remain. Every member sees all branches of its cycle exactly once.
+        for start in byParent.keys where remaining[start] != nil {
+            var cycle: [UInt32] = []
+            var current = start
+            repeat {
+                cycle.append(current)
+                remaining[current] = nil
+                guard let parent = channels[current]?.parentID else { break }
+                current = parent
+            } while remaining[current] != nil
+            let total = cycle.reduce(0) { $0 + (totals[$1] ?? 0) }
+            for id in cycle { totals[id] = total }
+        }
+        counts = totals
     }
 }
 #endif

@@ -271,7 +271,13 @@ fun ChatScreen(
                                         )
                                     }
                                 }
-                                if (message.isLost)
+                                if (message.refusal != null)
+                                    Text(
+                                        "Not delivered · ${message.refusal}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = p.danger,
+                                    )
+                                else if (message.isLost)
                                     Text(
                                         "Not delivered · Try again",
                                         Modifier.clip(CircleShape)

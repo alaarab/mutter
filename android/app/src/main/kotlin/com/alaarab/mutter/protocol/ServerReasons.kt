@@ -36,3 +36,14 @@ fun denialText(type: Int, reason: String): String =
             else -> "The server denied this action."
         }
     }
+
+/** Only text-too-long and a denied TextMessage permission identify a chat refusal. */
+internal fun Fields.refusesText() = int(5) == 4 || (int(5) == 1 && int(1) == 0x200)
+
+/** Ping stamps are in send order. A queued text has no stamp yet. */
+internal fun MutableMap<String, Long>.takeOldestSent(): String? {
+    val oldest = entries.minByOrNull { it.value } ?: return null
+    if (oldest.value == Long.MAX_VALUE) return null
+    remove(oldest.key)
+    return oldest.key
+}

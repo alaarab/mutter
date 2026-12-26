@@ -201,6 +201,7 @@ export function messageText(html) {
   template.innerHTML = html;
   let text = '';
   const walk = (node, inPre) => {
+    let ordinal = node.localName === 'ol' ? Number(node.getAttribute('start') ?? 1) : null;
     for (const child of node.childNodes) {
       if (child.nodeType === Node.TEXT_NODE) {
         text += inPre ? child.textContent : child.textContent.replace(/\s+/g, ' ');
@@ -216,7 +217,7 @@ export function messageText(html) {
         text += '[image]';
       } else if (BLOCK_TAGS.has(tag)) {
         if (text && !text.endsWith('\n')) text += '\n';
-        if (tag === 'li') text += child.parentElement?.localName === 'ol' ? `${[...child.parentElement.children].indexOf(child) + Number(child.parentElement.getAttribute('start') ?? 1)}. ` : '- ';
+        if (tag === 'li') text += ordinal === null ? '- ' : `${ordinal++}. `;
         if (tag === 'blockquote') text += '> ';
         walk(child, inPre || tag === 'pre');
         if (!text.endsWith('\n')) text += '\n';

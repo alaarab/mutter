@@ -30,6 +30,9 @@ const TALK_SWEEP_MS = 100;
 const TALK_HOLD_MS = 250;
 const MAX_RECONNECT_DELAY_MS = 30_000;
 const MAX_MESSAGES = 2000;
+const MAX_HISTORY_BYTES = 8_000_000;
+const historyEncoder = new TextEncoder();
+const messageBytes = (message) => historyEncoder.encode(message.html).byteLength;
 const MAX_LOG_ENTRIES = 400;
 const PING_SAMPLE_COUNT = 10;
 const MAX_PING_MS = 60_000;
@@ -98,6 +101,7 @@ export class MumbleClient extends EventTarget {
   channels = new Map();
   users = new Map();
   messages = [];
+  #historyBytes = 0;
   me = null;
   serverInfo = {};
   wireFormat = 'protobuf';
@@ -114,9 +118,23 @@ export class MumbleClient extends EventTarget {
   #reconnectAttempt = 0;
   #rosterIsStale = false;
   #lostChannel = null;
+  #needsConsent = false;
+
+  get mediaState() {
+    if (!this.isConnected) return 'offline';
+    if (this.#needsConsent) return 'paused';
+    return this.#lostChannel ? 'restoring' : 'ready';
+  }
+
+  resumeMedia(channel) {
+    if (this.mediaState !== 'paused' || !channel || channel !== this.myChannel) return;
+    this.#needsConsent = false;
+    this.#emit('media');
+  }
   #usernameInUseRetries = 0;
   #usernameOverride = null;
   #frameNumber = 0;
+  #nextArrival = 0;
   #talkers = new Map();
   #channelsBefore = new Map();
   #lastPacket = new Map();
@@ -140,9 +158,11 @@ export class MumbleClient extends EventTarget {
     this.#usernameInUseRetries = 0;
     this.#usernameOverride = null;
     this.messages = [];
+    this.#historyBytes = 0;
     this.#listening.clear();
     this.#rosterIsStale = false;
     this.#lostChannel = null;
+    this.#needsConsent = false;
     this.#resetRoster();
     this.#channelsBefore.clear();
     this.#open();
@@ -159,6 +179,10 @@ export class MumbleClient extends EventTarget {
     this.#intentional = true;
     this.#teardown();
     this.#setState('disconnected');
+  }
+
+  get connectionSignal() {
+    return this.#opening?.signal;
   }
 
   get isConnected() {
@@ -244,14 +268,19 @@ export class MumbleClient extends EventTarget {
     };
   }
 
-  // Session numbers are handed to other people once someone leaves, and everyone
-  // gets a new one when the server restarts, so a direct message goes by name.
-  recipient({ sessions: [session], name }) {
+  // Only a server account or a certificate survives a new arrival.
+  directScope(user) {
+    const identity = user.userId != null ? { userId: user.userId }
+      : user.hash ? { hash: user.hash } : { arrival: user.arrival };
+    return { sessions: [user.session], name: user.name, identity };
+  }
+
+  recipient({ sessions: [session], name, identity }) {
+    const matches = (user) => user && (name === undefined || user.name === name) &&
+      (!identity || (identity.userId != null ? user.userId === identity.userId
+        : identity.hash ? user.hash === identity.hash : user.arrival === identity.arrival));
     const user = this.users.get(session);
-    if (user && (name === undefined || user.name === name)) {
-      return user;
-    }
-    return [...this.users.values()].find((other) => other.name === name);
+    return matches(user) ? user : [...this.users.values()].find(matches);
   }
 
   // The server gives the number of a removed channel to a new one, so a channel
@@ -283,7 +312,7 @@ export class MumbleClient extends EventTarget {
       return false;
     }
     if (scope.sessions) {
-      scope = { ...scope, sessions: [this.recipient(scope).session] };
+      scope = this.directScope(this.recipient(scope));
     }
     this.#waitingTexts.push(this.#pushMessage({
       senderSession: this.me,
@@ -385,6 +414,7 @@ export class MumbleClient extends EventTarget {
       return false;
     }
     this.messages.splice(index, 1);
+    this.#historyBytes -= messageBytes(message);
     this.#emit('text-removed', message);
     return this.sendText(message.html, message.scope);
   }
@@ -432,16 +462,14 @@ export class MumbleClient extends EventTarget {
   }
 
   sendAudio(opus, frameCount = 1, isTerminator = false) {
-    if (!this.isConnected) {
-      return;
-    }
+    if (this.mediaState !== 'ready') return;
     const packet = encodeAudio({ frameNumber: this.#frameNumber, opus, isTerminator }, this.wireFormat);
     this.#frameNumber += Math.max(1, frameCount);
     this.#send(udpTunnel(packet));
   }
 
   sendPlugin(receivers, dataId, data) {
-    if (!this.isConnected || !receivers.length) {
+    if (this.mediaState !== 'ready' || !receivers.length) {
       return false;
     }
     this.#send(pluginDataMessage({ receivers, dataId, data }));
@@ -609,7 +637,7 @@ export class MumbleClient extends EventTarget {
   #fail(message) {
     const wasSynced = this.state === 'connected';
     const wasReconnecting = this.#reconnectAttempt > 0;
-    if (wasSynced) {
+    if (wasSynced && !this.#needsConsent) {
       // Dropping again before the return was confirmed must not make the default channel the lost one.
       this.#lostChannel ??= this.myChannel;
     }
@@ -666,12 +694,23 @@ export class MumbleClient extends EventTarget {
   // they would go on talking to other people. It reuses the numbers of channels that are gone.
   #returnToLostChannel() {
     const lost = this.#lostChannel;
-    if (lost && lost.channelId !== this.myChannel?.channelId &&
-        this.channels.get(lost.channelId)?.name === lost.name) {
-      this.joinChannel(lost.channelId);
+    if (!lost) return;
+    if (this.channels.get(lost.channelId)?.name !== lost.name) {
+      this.#finishReturn(false);
+    } else if (this.myUser?.channelId === lost.channelId) {
+      this.#finishReturn(true);
     } else {
-      this.#lostChannel = null;
+      this.#timers.restore = setTimeout(() => this.#finishReturn(false), 10_000);
+      this.joinChannel(lost.channelId);
     }
+  }
+
+  #finishReturn(success) {
+    if (!this.#lostChannel) return;
+    clearTimeout(this.#timers.restore);
+    this.#lostChannel = null;
+    this.#needsConsent = !success;
+    this.#emit('media');
   }
 
   #startTimers() {
@@ -798,12 +837,13 @@ export class MumbleClient extends EventTarget {
   #onUserState(message) {
     const previous = this.users.get(message.session);
     const known = previous ?? this.#listening.get(message.name);
-    const user = { ...known, ...message, channelId: message.channelId ?? previous?.channelId ?? 0 };
+    const user = { ...known, ...message, arrival: previous?.arrival ?? ++this.#nextArrival, channelId: message.channelId ?? previous?.channelId ?? 0 };
     if (user.userId === NOT_REGISTERED) user.userId = undefined;
     this.#resolveBlob(user, previous, message, { kind: 'comment', id: message.session, text: 'comment', hash: 'commentHash' });
     this.users.set(message.session, user);
-    if (message.session === this.me && message.channelId !== undefined) {
-      this.#lostChannel = null;
+    if (this.isConnected && this.#lostChannel && message.session === this.me && message.channelId === this.#lostChannel.channelId &&
+        this.myChannel?.name === this.#lostChannel.name) {
+      this.#finishReturn(true);
     }
     if (this.isConnected) {
       if (!previous) {
@@ -868,6 +908,7 @@ export class MumbleClient extends EventTarget {
     this.#pushMessage({
       senderSession: message.actor,
       senderName: sender?.name ?? 'Server',
+      senderScope: sender && this.directScope(sender),
       html: message.message ?? '',
       scope,
       own: false,
@@ -875,8 +916,6 @@ export class MumbleClient extends EventTarget {
   }
 
   #onPermissionDenied(message) {
-    // If this refuses the way back to your channel, you stay where the server put you.
-    this.#lostChannel = null;
     let text;
     if (message.type === DenyType.text) {
       text = message.reason || 'Not allowed';
@@ -892,6 +931,8 @@ export class MumbleClient extends EventTarget {
       (message.type === DenyType.permission && message.permission === TEXT_MESSAGE_PERMISSION);
     if (refusesText) {
       this.#failOldestUndelivered(text);
+    } else if (this.isConnected) {
+      this.#finishReturn(false);
     }
   }
 
@@ -1039,8 +1080,11 @@ export class MumbleClient extends EventTarget {
   #pushMessage(fields) {
     const message = { id: crypto.randomUUID(), date: new Date(), ...fields };
     this.messages.push(message);
-    if (this.messages.length > MAX_MESSAGES) {
-      this.messages.shift();
+    this.#historyBytes += messageBytes(message);
+    while (this.messages.length > MAX_MESSAGES || (this.#historyBytes > MAX_HISTORY_BYTES && this.messages.length > 1)) {
+      const oldest = this.messages.shift();
+      this.#historyBytes -= messageBytes(oldest);
+      this.#emit('text-removed', oldest);
     }
     this.#emit('text', message);
     return message;

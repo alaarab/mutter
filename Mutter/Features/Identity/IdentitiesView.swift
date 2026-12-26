@@ -73,7 +73,7 @@ struct IdentitiesView: View {
                 .themedRows()
             }
 
-            if let errorText {
+            if let errorText = errorText ?? IdentityStore.shared.loadError?.localizedDescription {
                 Section { Text(errorText).foregroundStyle(Theme.danger).font(.footnote) }
                 .themedRows()
             }
@@ -124,7 +124,10 @@ struct IdentitiesView: View {
     }
 
     private func delete(_ identity: ClientIdentity) {
-        IdentityStore.shared.delete(identity)
+        guard IdentityStore.shared.delete(identity) else {
+            errorText = "Couldn’t save the certificate list. The certificate was kept."
+            return
+        }
         if model.settings.defaultIdentityID == identity.id { model.settings.defaultIdentityID = nil }
         model.reloadIdentities()
     }

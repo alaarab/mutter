@@ -89,6 +89,20 @@ test('compression cannot reorder an announcement after its stop message', async 
   assert.deepEqual(messages, ['announce', 'stop']);
 });
 
+test('a share started while sharing is paused is announced once it resumes', async t => {
+  const { client, share } = setup(t);
+  client.mediaState = 'paused';
+  await share.start({ stream: capture() });
+  client.dispatchEvent(new Event('users'));
+  await sleep(100);
+  assert.equal(client.packets.length, 0);
+  client.mediaState = 'ready';
+  client.dispatchEvent(new Event('media'));
+  await sleep(100);
+  const assembler = new SignalAssembler();
+  assert.equal((await assembler.push(1, client.packets[0])).t, 'announce');
+});
+
 test('an announcement still being compressed cannot escape into a new session', async t => {
   const { client, share } = setup(t);
   await share.start({ stream: capture({ label: 'Presentation – 演示 '.repeat(4) }) });

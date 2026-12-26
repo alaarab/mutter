@@ -19,6 +19,7 @@ function connectedClient(t) {
   t.mock.method(performance, 'now', () => Date.now());
   const sockets = [];
   const joins = [];
+  const media = [];
   const sent = [];
   let serverIsUp = true;
   globalThis.location = { host: 'bridge' };
@@ -47,6 +48,7 @@ function connectedClient(t) {
     send(data) {
       if (typeof data === 'string') return;
       for (const { type, payload } of new FrameParser().push(new Uint8Array(data))) {
+        if (type === MessageType.udpTunnel || type === MessageType.pluginDataTransmission) media.push(type);
         if (type !== MessageType.userState && type !== MessageType.textMessage) continue;
         const message = decode(type, payload);
         sent.push(message);
@@ -68,7 +70,7 @@ function connectedClient(t) {
     }
   };
   return {
-    client, sockets, notices, errors, joins, sent, pass,
+    client, sockets, notices, errors, joins, sent, media, pass,
     goDown() {
       serverIsUp = false;
       sockets.at(-1).onclose();
@@ -156,6 +158,36 @@ test('dropping again before the return is confirmed still leads back to the chan
   client.disconnect();
 });
 
+test('voice and sharing wait for the requested channel or explicit consent', async (t) => {
+  const { client, sockets, media, pass, goDown, comeUp } = connectedClient(t);
+  await settle();
+  const transmit = () => {
+    client.sendAudio(Uint8Array.of(1));
+    client.sendPlugin([2], 'mutter/rtc', Uint8Array.of(2));
+  };
+  const reconnect = async () => { goDown(); comeUp(); await pass(3); };
+  sockets.at(-1).say(userState(2));
+  await reconnect();
+  transmit();
+  await reconnect();
+  sockets.at(-1).say(userState(0));
+  transmit();
+  assert.deepEqual(media, []);
+  sockets.at(-1).say(userState(2));
+  transmit();
+  assert.deepEqual(media.splice(0), [MessageType.udpTunnel, MessageType.pluginDataTransmission]);
+  await reconnect();
+  sockets.at(-1).say(frame(MessageType.permissionDenied, new Writer().uint(5, 9).finish()));
+  transmit();
+  await reconnect();
+  transmit();
+  assert.deepEqual(media, []);
+  client.resumeMedia(client.myChannel);
+  transmit();
+  assert.equal(media.length, 2);
+  client.disconnect();
+});
+
 test('a refused return is not tried again at the next dropout', async (t) => {
   const { client, sockets, joins, pass, goDown, comeUp } = connectedClient(t);
   await settle();
@@ -171,6 +203,20 @@ test('a refused return is not tried again at the next dropout', async (t) => {
   await pass(3);
   assert.equal(client.state, 'connected');
   assert.deepEqual(joins, [2]);
+  client.disconnect();
+});
+
+test('real chat history evicts older rows by UTF-8 size', async (t) => {
+  const { client, sockets } = connectedClient(t);
+  await settle();
+  const removed = [];
+  client.addEventListener('text-removed', ({ detail }) => removed.push(detail.id));
+  const body = 'é'.repeat(50_000);
+  for (let i = 0; i < 81; i++) {
+    sockets.at(-1).say(frame(MessageType.textMessage, new Writer().uint(1, 9).uint(3, 0).string(5, body).finish()));
+  }
+  assert.equal(client.messages.length, 80);
+  assert.equal(removed.length, 1);
   client.disconnect();
 });
 
@@ -248,6 +294,25 @@ test('a mute change is sent again until the server has made it', async (t) => {
   sockets.at(-1).say(selfMute(false));
   await pass(10);
   assert.equal(changes(), 3);
+  client.disconnect();
+});
+
+test('a lost DM rejects a guest who takes the name, even with the old session', async (t) => {
+  const { client, sockets, pass, goDown, comeUp } = connectedClient(t);
+  await settle();
+  const guest = (session, hash) => frame(MessageType.userState,
+    new Writer().uint(1, session).string(3, 'Guest').string(15, hash).finish());
+  sockets.at(-1).say(guest(2, 'first'));
+  client.sendText('private', { sessions: [2], name: 'Guest' });
+  const message = client.messages.at(-1);
+  goDown();
+  comeUp();
+  await pass(3);
+  sockets.at(-1).say(guest(2, 'replacement'));
+  assert.equal(client.retryText(message), false);
+  sockets.at(-1).say(guest(7, 'first'));
+  assert.equal(client.retryText(message), true);
+  assert.deepEqual(client.messages.at(-1).scope.sessions, [7]);
   client.disconnect();
 });
 

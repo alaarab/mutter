@@ -12,6 +12,18 @@ class RosterTest {
     private fun Proto.fields() = Proto.parse(build())
 
     @Test
+    fun anOpenUserSheetCannotFollowAReusedSessionEvenWithTheSameName() {
+        val person = User(7, name = "Sam", arrival = 1)
+        val call = SessionState(status = "connected", users = mapOf(7 to person))
+        assertEquals(person, call.currentUser(person))
+        assertNull(call.copy(status = "reconnecting").currentUser(person))
+        val next = person.copy(arrival = 2)
+        assertNull(call.copy(users = mapOf(7 to next)).currentUser(person))
+        val muted = person.updatedBy(Proto().bool(6, true).fields())
+        assertEquals(muted, call.copy(users = mapOf(7 to muted)).currentUser(person))
+    }
+
+    @Test
     fun aPartialStateChangesOnlyWhatItCarries() {
         val user =
             User(7, name = "Sam", channel = 3, selfMute = true, comment = "a", listening = setOf(1))
@@ -73,6 +85,18 @@ class RosterTest {
     }
 
     @Test
+    fun privateDestinationsRequireTheSameGuestOrAccount() {
+        val original = User(7, name = "Guest", hash = "first", arrival = 1)
+        val replacement = original.copy(hash = "second", arrival = 2)
+        val target = WhisperTarget(recipients = setOf(original.recipient))
+        assertFalse(original.recipient.matches(replacement))
+        assertFalse(SessionState(users = mapOf(7 to replacement)).canHear(target))
+        assertTrue(SessionState(users = mapOf(8 to original.copy(session = 8))).canHear(target))
+        assertFalse(original.copy(hash = "").recipient.matches(replacement))
+        assertTrue(original.copy(registered = 0).recipient.matches(replacement.copy(registered = 0)))
+    }
+
+    @Test
     fun aDropoutReturnsYouToTheChannelYouWereIn() {
         fun session(inChannel: Int, gaming: String = "Gaming") =
             SessionState(
@@ -85,6 +109,26 @@ class RosterTest {
         assertNull("The server put you back already", session(inChannel = 1).returnTo(lost))
         assertNull("Its number is another channel's", session(0, gaming = "Staff").returnTo(lost))
         assertNull("The first connection", session(inChannel = 0).returnTo(SessionState().channel))
+    }
+
+    @Test
+    fun mediaStaysPausedUntilTheReturnIsConfirmed() {
+        fun inChannel(id: Int) =
+            SessionState(
+                status = "connected",
+                me = 7,
+                users = mapOf(7 to User(7, channel = id)),
+                channels = mapOf(0 to Channel(0, name = "Root"), 4 to Channel(4, name = "Private")),
+            )
+        val root = inChannel(0)
+        val privateRoom = inChannel(4)
+        val pending = root.restoreMedia(privateRoom)
+        assertFalse(pending.mediaReady)
+        assertFalse(pending.confirmReturn().mediaReady)
+        assertFalse(root.restoreMedia(pending).mediaReady)
+        assertTrue(pending.copy(users = privateRoom.users).confirmReturn().mediaReady)
+        assertFalse(root.restoreMedia(pending.pauseReturn()).mediaReady)
+        assertFalse(root.copy(channels = root.channels - 4).restoreMedia(privateRoom).mediaReady)
     }
 
     @Test

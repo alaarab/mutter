@@ -167,6 +167,13 @@ export function updateUnread(container, unread) {
   if (badge.textContent !== text) badge.textContent = text;
 }
 
+function occupancyText(channel, count, ctx) {
+  if (!channel.maxUsers) return count ? String(count) : '';
+  const direct = ctx.roster.users(channel.channelId).length;
+  const capacity = `${direct}/${channel.maxUsers}`;
+  return count > direct ? `${capacity} · ${count} total` : capacity;
+}
+
 function addChannelRow(channel, depth, ctx, { flat = false, collapsed = false, hasChildren = true } = {}) {
   const state = {
     channelId: channel.channelId,
@@ -177,8 +184,7 @@ function addChannelRow(channel, depth, ctx, { flat = false, collapsed = false, h
     hasChildren,
     current: ctx.isCurrent(channel),
     temporary: !!channel.temporary,
-    count: ctx.roster.subtreeCount(channel.channelId),
-    maxUsers: channel.maxUsers,
+    occupancy: occupancyText(channel, ctx.roster.subtreeCount(channel.channelId), ctx),
   };
   ctx.rows.add(`channel:${channel.channelId}`, JSON.stringify(state), () => channelRow(state, ctx));
 }
@@ -206,10 +212,9 @@ function channelRow(state, { client, onToggle, onJoin, onChannel }) {
   if (state.temporary) {
     row.append(el('span', { className: 'flag', textContent: 'temp', title: 'Temporary channel' }));
   }
-  if (state.count) {
-    const occupancy = state.maxUsers ? `${state.count}/${state.maxUsers}` : String(state.count);
-    const badge = el('span', { className: 'count', textContent: occupancy });
-    badge.dataset.occupancy = occupancy;
+  if (state.occupancy) {
+    const badge = el('span', { className: 'count', textContent: state.occupancy });
+    badge.dataset.occupancy = state.occupancy;
     row.append(badge);
   }
   if (!current) {
