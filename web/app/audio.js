@@ -331,7 +331,7 @@ export class AudioEngine extends EventTarget {
   }
 
   applySink(element) {
-    element.setSinkId?.(this.settings.outputDeviceId || '').catch(() => {});
+    element.setSinkId?.(this.#context?.sinkId ?? this.settings.outputDeviceId ?? '').catch(() => {});
   }
 
   setBitrate(bitsPerSecond) {
@@ -679,6 +679,7 @@ export class AudioEngine extends EventTarget {
     const context = this.#context;
     const id = this.settings.outputDeviceId;
     if (!context?.setSinkId) {
+      this.#emit('output');
       return;
     }
     try {
@@ -688,6 +689,7 @@ export class AudioEngine extends EventTarget {
       this.#diag(`output device rejected, using the system default: ${error.message}`);
       await context.setSinkId('').catch(() => {});
     }
+    if (this.#context === context) this.#emit('output');
   }
 
   #lacksChosenOutput() {
@@ -699,6 +701,7 @@ export class AudioEngine extends EventTarget {
   async #recoverOutput(context) {
     this.#diag('the output device failed, using the system default');
     await context.setSinkId?.('').catch(() => {});
+    if (this.#context === context) this.#emit('output');
     setTimeout(() => {
       if (this.#context === context) {
         context.resume().catch(() => {});
