@@ -119,8 +119,6 @@ data class ChatMessage(
     val direct: Int? = null,
     val own: Boolean = false,
     val time: Long = System.currentTimeMillis(),
-    /** Who your own message is for, by name, to send it again. Numbers are reused. */
-    val recipient: String? = null,
     val destination: Recipient? = null,
     val channelName: String? = null,
     /** The connection was lost before the server had it. */

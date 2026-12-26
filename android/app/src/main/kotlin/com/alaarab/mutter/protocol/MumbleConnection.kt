@@ -46,7 +46,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     @Volatile
     internal var whisperTarget: WhisperTarget? = null
         private set
-    private val arrivals = AtomicLong()
+    private val arrivals = AtomicLong(kotlin.random.Random.nextLong())
     private val networks = MutableStateFlow(0)
     private val lastVoiceAt = ConcurrentHashMap<Int, Long>()
     @Volatile
@@ -139,6 +139,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 }
                 if (
                     !synced ||
+                        error is MissingIdentity ||
                         error is UntrustedCertificate ||
                         (error is Rejected && !usernameInUse)
                 ) {
@@ -365,7 +366,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     }
 
     /** Sends to your channel, or only to the person named [direct]. Returns why it could not. */
-    fun sendText(html: String, direct: String? = null): String? =
+    fun sendText(html: String, direct: Recipient? = null): String? =
         post(html, direct, state.value.self?.channel ?: 0)
 
     /** Sends a lost message again, as a new one to the same person or channel. */
@@ -374,22 +375,25 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         if (state.value.messages.none { it.id == message.id }) return null
         val channel = message.channel ?: 0
         val isStillThere = state.value.channels[channel]?.goesBy(message.channelName) == true
-        if (message.recipient == null && !isStillThere) return "That channel is gone."
-        return post(message.html, message.recipient, channel, insteadOf = message)
+        if (message.direct != null && message.destination == null) return "Choose the recipient again."
+        if (message.destination == null && !isStillThere) return "That channel is gone."
+        return post(message.html, message.destination, channel, insteadOf = message)
     }
 
     private fun post(
         html: String,
-        direct: String?,
+        direct: Recipient?,
         channel: Int,
         insteadOf: ChatMessage? = null,
     ): String? {
         val link = active
         val current = state.value
         if (link == null || !current.connected) return "Not connected. The message was not sent."
-        val person = direct?.let { current.someone(it) ?: return "Recipient left" }
-        if (person != null && insteadOf != null && insteadOf.destination?.matches(person) != true)
-            return "Choose the recipient again."
+        val person = direct?.let {
+            val user = current.someone(it.name) ?: return "Recipient left"
+            if (!it.matches(user)) return "Choose the recipient again."
+            user
+        }
         val recipient = person?.session
         // The last one is kept for a mute change.
         if (!link.pace.spend(keeping = 1))
@@ -404,14 +408,13 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 channel = if (recipient == null) channel else null,
                 direct = recipient,
                 own = true,
-                recipient = direct,
                 destination = person?.recipient,
                 channelName = current.channels[channel]?.name,
             )
         link.unconfirmed[message.id] = Long.MAX_VALUE
         addMessage(message, insteadOf?.id)
         scope.launch(controlSends) {
-            if (person != null && state.value.users[person.session]?.arrival != person.arrival) {
+            if (person != null && state.value.currentUser(person)?.let(person.recipient::matches) != true) {
                 link.unconfirmed.remove(message.id)
                 mutableState.update { state ->
                     state.copy(messages = state.messages.map {
@@ -758,6 +761,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
             5 -> {
                 val session = f.int(1)
                 val freshRoster = link.roster
+                val welcome = SessionLimits.messageHtml(f.text(3))
                 publish(link) {
                     link.synced = true
                     val users = freshRoster.users.withChoices(it.localChoices)
@@ -768,7 +772,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                         channels = freshRoster.channels.rememberingNames(it.channels),
                         permissions = f.long(4),
                         maxBandwidth = f.int(2),
-                        welcome = SessionLimits.messageHtml(f.text(3)),
+                        welcome = welcome,
                         reconnectAttempt = 0,
                         error = null,
                         users =
@@ -802,10 +806,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 state.value.server?.let { server ->
                     bestEffort { store.markUsed(server) }
                 }
-                if (f.text(3).isNotBlank())
-                    addMessage(
-                        ChatMessage(name = "Server", html = SessionLimits.messageHtml(f.text(3)))
-                    )
+                if (welcome.isNotBlank()) addMessage(ChatMessage(name = "Server", html = welcome))
                 link.send(20, Proto().number(1, 0).build())
                 requestMissingText(link)
             }
