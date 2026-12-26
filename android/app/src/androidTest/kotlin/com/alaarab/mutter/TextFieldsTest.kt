@@ -212,6 +212,19 @@ class TextFieldsTest {
     }
 
     @Test
+    fun certificatePasswordSurvivesRecreationOnlyWithItsViewModel() {
+        ui.onNodeWithContentDescription("Settings").performClick()
+        scrollTo(hasText("Certificates")).performClick()
+        val secret = hasText("Certificate password") and hasSetTextAction()
+        scrollTo(secret).performTextReplacement(PASSWORD)
+        ui.activityRule.scenario.recreate()
+        assertHidden(scrollTo(secret), PASSWORD.length)
+        ui.runOnIdle { ui.activity.viewModelStore.clear() }
+        ui.activityRule.scenario.recreate()
+        assertEquals("", scrollTo(secret).shown())
+    }
+
+    @Test
     fun certificateImportTakesTheTypedPasswordEvenAfterTurningThePhone() {
         val file = protectedCertificate()
         val filter = IntentFilter(Intent.ACTION_OPEN_DOCUMENT).apply { addDataType("*/*") }

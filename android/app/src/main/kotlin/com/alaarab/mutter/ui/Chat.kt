@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.alaarab.mutter.MutterApplication
+import com.alaarab.mutter.data.Recipient
 import com.alaarab.mutter.data.SessionState
 import com.alaarab.mutter.data.readBounded
 import java.io.ByteArrayOutputStream
@@ -65,13 +67,19 @@ private val draftSaver =
         restore = { TextFieldState(it) },
     )
 
+internal val recipientSaver =
+    listSaver<Recipient?, Any>(
+        save = { if (it == null) emptyList() else listOf(it.name, it.account, it.hash, it.arrival) },
+        restore = { Recipient(it[0] as String, it[1] as Int, it[2] as String, it[3] as Long) },
+    )
+
 @Composable
 fun ChatScreen(
     app: MutterApplication,
     state: SessionState,
-    direct: String?,
+    direct: Recipient?,
     onDirectClose: () -> Unit,
-    onDirect: (String) -> Unit,
+    onDirect: (Recipient) -> Unit,
     onUser: (Int) -> Unit,
 ) {
     val p = LocalPalette.current
@@ -99,6 +107,9 @@ fun ChatScreen(
     val list = rememberLazyListState(messages.lastIndex.coerceAtLeast(0))
     // Where the photo is meant to go. The picker can stay open while you are moved.
     var photoCall by rememberSaveable { mutableLongStateOf(0) }
+    var photoRecipient by rememberSaveable(stateSaver = recipientSaver) {
+        mutableStateOf<Recipient?>(null)
+    }
     var photoChannel by rememberSaveable { mutableStateOf<Int?>(null) }
     var photoChannelName by rememberSaveable { mutableStateOf<String?>(null) }
     val photo =
@@ -106,6 +117,7 @@ fun ChatScreen(
             if (uri != null)
                 app.scope.launch {
                     val (call, channel, name) = Triple(photoCall, photoChannel, photoChannelName)
+                    val recipient = photoRecipient
                     processing = true
                     error = null
                     try {
@@ -118,13 +130,13 @@ fun ChatScreen(
                             when {
                                 app.client.generation != call ->
                                     "You left that server before the photo was ready."
-                                now.hasLeft(direct) -> "Recipient left"
+                                now.hasLeft(recipient) -> "Choose the recipient again."
                                 now.connected &&
-                                    direct == null &&
+                                    recipient == null &&
                                     (now.channel?.id != channel ||
                                         now.channel?.goesBy(name) != true) ->
                                     "You left that channel before the photo was ready."
-                                else -> app.client.sendText(html, direct = direct)
+                                else -> app.client.sendText(html, direct = recipient)
                             }
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not attach the image"
@@ -315,6 +327,7 @@ fun ChatScreen(
                 onClick = {
                     if (state.allowHtml) {
                         photoCall = app.client.generation
+                        photoRecipient = direct
                         photoChannel = state.channel?.id
                         photoChannelName = state.channel?.name
                         photo.launch("image/*")
@@ -334,7 +347,7 @@ fun ChatScreen(
                 val scopeColor = if (direct != null) p.whisper else p.accent
                 val destination =
                     if (recipientLeft) "Recipient left"
-                    else if (direct != null) direct
+                    else if (direct != null) direct.name
                     else state.channel?.name ?: "Channel"
                 Row(
                     Modifier.widthIn(max = if (compact) 84.dp else 112.dp)
@@ -379,7 +392,7 @@ fun ChatScreen(
                                 text = { Text(user.name) },
                                 leadingIcon = { Icon(Icons.Rounded.Person, null) },
                                 onClick = {
-                                    onDirect(user.name)
+                                    onDirect(user.recipient)
                                     destinations = false
                                 },
                             )
@@ -434,8 +447,8 @@ fun ChatScreen(
     }
 }
 
-private fun SessionState.hasLeft(name: String?) =
-    connected && name != null && someone(name) == null
+private fun SessionState.hasLeft(recipient: Recipient?) =
+    connected && recipient != null && someone(recipient.name)?.let(recipient::matches) != true
 
 private fun imageMessage(context: android.content.Context, uri: Uri, maxSize: Int): String {
     val bytes =

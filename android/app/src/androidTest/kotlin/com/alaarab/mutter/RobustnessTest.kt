@@ -1,6 +1,7 @@
 package com.alaarab.mutter
 
 import android.app.NotificationManager
+import android.graphics.Bitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
@@ -8,6 +9,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.alaarab.mutter.data.Server
 import com.alaarab.mutter.protocol.Proto
 import com.alaarab.mutter.protocol.VoicePacket
+import com.alaarab.mutter.ui.decodedImages
+import com.alaarab.mutter.ui.photoHtml
+import java.io.ByteArrayOutputStream
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -221,6 +225,34 @@ class RobustnessTest {
     }
 
     @Test
+    fun aDeletedCallCertificateStopsReconnectWithAnActionableError() {
+        app.identities.create(name, name)
+        try {
+            begin(server.copy(identity = name))
+            ui.runOnIdle { app.client.answerTrust(true) }
+            ui.waitUntil(15000) { app.client.state.value.connected }
+            ui.runOnIdle {
+                val bookmark = app.store.servers.value.single { it.id == name }
+                app.store.saveServer(bookmark.copy(identity = "default"))
+                app.store.deleteIdentity(name)
+            }
+            control("drop")
+            ui.waitUntil(15000) { app.client.state.value.status == "disconnected" }
+            assertEquals(
+                "The selected certificate is missing. Choose an identity in server settings.",
+                app.client.state.value.error,
+            )
+            assertEquals(1, control("stats").getInt("authentications"))
+        } finally {
+            ui.runOnIdle {
+                app.disconnect()
+                app.store.deleteServer(name)
+                if (app.store.identities.value.any { it.id == name }) app.store.deleteIdentity(name)
+            }
+        }
+    }
+
+    @Test
     fun switchingServersWhileConnectedLandsOnTheNewServer() {
         connect()
         val other = server.copy(id = "$name-other", port = 64742)
@@ -276,6 +308,70 @@ class RobustnessTest {
             peer.disconnect()
             ui.runOnIdle { app.store.deleteServer(other.id) }
         }
+    }
+
+    @Test
+    fun aReplacementGuestNeedsReselectionForTextAndPhotos() {
+        connect()
+        val peer = com.alaarab.mutter.protocol.MumbleConnection(app.store, app.identities)
+        val guest = server.copy(id = "$name-peer", username = "Peer")
+        try {
+            peer.connect(guest)
+            ui.waitUntil(15000) { app.client.state.value.someone("Peer") != null }
+            val selected = app.client.state.value.someone("Peer")!!.recipient
+            ui.onNodeWithTag("tab-chat").performClick()
+            ui.onNode(hasContentDescription("Send to ", substring = true)).performClick()
+            ui.onNodeWithText("Peer").performClick()
+            ui.onNodeWithText("Message").performTextInput("private draft")
+            ui.dismissKeyboard()
+            ui.activityRule.scenario.recreate()
+            ui.onNodeWithContentDescription("Send message").assertIsEnabled()
+            ui.onNodeWithContentDescription("Attach photo").assertIsEnabled()
+            peer.disconnect()
+            ui.waitUntil(5000) { app.client.state.value.someone("Peer") == null }
+            peer.connect(guest)
+            ui.waitUntil(15000) { app.client.state.value.someone("Peer") != null }
+            ui.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+            ui.onNodeWithContentDescription("Attach photo").assertIsNotEnabled()
+            for (html in listOf("private draft", photoHtml(byteArrayOf(1, 2, 3)))) {
+                assertEquals("Choose the recipient again.", app.client.sendText(html, selected))
+            }
+            assertFalse(app.client.state.value.messages.any { it.own })
+            ui.onNodeWithContentDescription("Send to Recipient left").performClick()
+            ui.onNodeWithText("Peer").performClick()
+            ui.onNodeWithContentDescription("Send message").assertIsEnabled()
+            ui.onNodeWithContentDescription("Attach photo").assertIsEnabled()
+        } finally {
+            peer.disconnect()
+        }
+    }
+
+    @Test
+    fun chatReusesWelcomeTextAndCachesPhotosWithoutDataUrls() {
+        connect()
+        ui.waitUntil(5000) { app.client.state.value.messages.isNotEmpty() }
+        val state = app.client.state.value
+        assertSame(state.welcome, state.messages.first().html)
+        ui.onNodeWithTag("tab-chat").performClick()
+        val before = decodedImages.snapshot().keys.toSet()
+        repeat(2) { index ->
+            val pixels = IntArray(320 * 320) {
+                kotlin.random.Random.nextInt() or android.graphics.Color.BLACK
+            }
+            val bitmap = Bitmap.createBitmap(pixels, 320, 320, Bitmap.Config.ARGB_8888)
+            val bytes = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, bytes)
+            bitmap.recycle()
+            val html = photoHtml(bytes.toByteArray())
+            assertTrue(html.length > 50_000)
+            assertNull(app.client.sendText(html))
+            ui.waitUntil(5000) { (decodedImages.snapshot().keys - before).size == index + 1 }
+        }
+        ui.onNode(hasScrollToNodeAction()).performScrollToIndex(0)
+        ui.runOnIdle { app.disconnect() }
+        val keys = decodedImages.snapshot().keys - before
+        assertEquals(2, keys.size)
+        assertTrue(keys.all { it.length <= 64 && !it.startsWith("data:") })
     }
 
     @Test

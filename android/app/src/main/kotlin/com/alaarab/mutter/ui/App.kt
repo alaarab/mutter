@@ -58,37 +58,40 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
 
     val draftSaver =
-        listSaver<Server, Any>(
+        listSaver<Server, Any?>(
             save = {
                 listOf(
                     it.id,
-                    it.name,
-                    it.host,
+                    it.name.takeIf { value -> value.length <= MAX_SAVED_FIELD },
+                    it.host.takeIf { value -> value.length <= MAX_SAVED_FIELD },
                     it.port,
-                    it.username,
+                    it.username.takeIf { value -> value.length <= MAX_SAVED_FIELD },
                     it.identity,
                     it.favorite,
                     it.lastUsed,
                 )
             },
             restore = { saved ->
-                (app.store.servers.value.firstOrNull { it.id == saved[0] }
-                        ?: Server(id = saved[0] as String))
-                    .copy(
-                        name = saved[1] as String,
-                        host = saved[2] as String,
-                        port = saved[3] as Int,
-                        username = saved[4] as String,
-                        identity = saved[5] as String,
-                        favorite = saved[6] as Boolean,
-                        lastUsed = saved[7] as Long,
-                    )
+                val original =
+                    app.store.servers.value.firstOrNull { it.id == saved[0] }
+                        ?: Server(id = saved[0] as String)
+                original.copy(
+                    name = saved[1] as String? ?: original.name,
+                    host = saved[2] as String? ?: original.host,
+                    port = saved[3] as Int,
+                    username = saved[4] as String? ?: original.username,
+                    identity = saved[5] as String,
+                    favorite = saved[6] as Boolean,
+                    lastUsed = saved[7] as Long,
+                )
             },
         )
     var draft by rememberSaveable(stateSaver = draftSaver) { mutableStateOf(Server()) }
     var user by remember { mutableStateOf<User?>(null) }
     var channel by rememberSaveable { mutableStateOf<Int?>(null) }
-    var requestedRecipient by rememberSaveable(session.server?.id) { mutableStateOf<String?>(null) }
+    var requestedRecipient by rememberSaveable(session.server?.id, stateSaver = recipientSaver) {
+        mutableStateOf<Recipient?>(null)
+    }
     var pendingServer by rememberSaveable { mutableStateOf<String?>(null) }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -318,10 +321,12 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                 )
                             "chat" -> {
                                 // The destination belongs to the same saved page as the draft.
-                                var direct by rememberSaveable { mutableStateOf<String?>(null) }
-                                requestedRecipient?.let { name ->
-                                    LaunchedEffect(name) {
-                                        direct = name
+                                var direct by rememberSaveable(stateSaver = recipientSaver) {
+                                    mutableStateOf<Recipient?>(null)
+                                }
+                                requestedRecipient?.let { recipient ->
+                                    LaunchedEffect(recipient) {
+                                        direct = recipient
                                         requestedRecipient = null
                                     }
                                 }
@@ -440,7 +445,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                                     session,
                                     selected,
                                     message = {
-                                        requestedRecipient = selected.name
+                                        requestedRecipient = selected.recipient
                                         page = "chat"
                                         sheet = null
                                     },
