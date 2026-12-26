@@ -13,6 +13,7 @@ struct VoiceActivityAttributes: ActivityAttributes {
         var isWhispering: Bool
         var theme: String? = nil
         var isReconnecting: Bool? = nil
+        var isMediaPaused: Bool? = nil
     }
 
     var serverName: String

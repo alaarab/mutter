@@ -148,6 +148,67 @@ final class ReconnectTests: XCTestCase {
         client.disconnect()
     }
 
+    func testManualRetryAfterKickWaitsForTheOriginalChannel() async {
+        let client = MumbleClient()
+        let kick = frame(.userRemove) { $0.uint32(1, 1); $0.uint32(2, 2); $0.bool(4, false) }
+        let (signIn, inPrivate) = (signIn, me(in: 4))
+        client.connect(to: ServerEndpoint(host: "127.0.0.1", port: 1), options: ConnectionOptions(username: "Me"))
+        let attempt = await inOneGo(client) {
+            (signIn + [inPrivate, kick]).forEach(client.handleControl)
+            return client.connectionNumber
+        }
+        client.retryConnection()
+        let (retry, ready) = await inOneGo(client) {
+            signIn.forEach(client.handleControl)
+            let inRoot = client.mediaReady
+            client.handleControl(inPrivate)
+            return (client.connectionNumber, [inRoot, client.mediaReady])
+        }
+        XCTAssertEqual(retry, attempt + 1)
+        XCTAssertEqual(ready, [false, true])
+        client.disconnect()
+    }
+
+    func testUnknownPreviousChannelDoesNotAuthorizeRoot() async {
+        let client = MumbleClient()
+        let (signIn, unknown) = (signIn, me(in: 99))
+        let ready = await inOneGo(client) {
+            (signIn + [unknown, .closed] + signIn).forEach(client.handleControl)
+            return client.mediaReady
+        }
+        XCTAssertFalse(ready)
+        client.disconnect()
+    }
+
+    func testPresenceStaysPausedAfterRefusalUntilResume() async throws {
+        let client = MumbleClient()
+        defer { client.disconnect() }
+        let session = client.session
+        let refusal = frame(.permissionDenied) { $0.uint32(5, 9) }
+        let (signIn, inPrivate) = (signIn, me(in: 4))
+        XCTAssertFalse(session.voicePresence(gateOpen: true).isTransmitting)
+        let refused = expectation(description: "refusal published")
+        client.queue.async {
+            (signIn + [inPrivate, .closed] + signIn + [refusal]).forEach(client.handleControl)
+            DispatchQueue.main.async { refused.fulfill() }
+        }
+        await fulfillment(of: [refused], timeout: 2)
+        let paused = session.voicePresence(gateOpen: true)
+        XCTAssertTrue(paused.isMediaPaused)
+        XCTAssertFalse(paused.isTransmitting)
+        let root = try XCTUnwrap(session.myChannel)
+        let resumed = expectation(description: "resume published")
+        client.resumeMedia(in: root, connection: session.connectionNumber)
+        client.queue.async {
+            XCTAssertTrue(client.mediaReady)
+            DispatchQueue.main.async { resumed.fulfill() }
+        }
+        await fulfillment(of: [resumed], timeout: 2)
+        XCTAssertFalse(session.voicePresence(gateOpen: true).isMediaPaused)
+        XCTAssertTrue(session.voicePresence(gateOpen: true).isTransmitting)
+        XCTAssertFalse(session.voicePresence(gateOpen: false).isTransmitting)
+    }
+
     func testARefusedReturnIsNotTriedAgain() async {
         let client = MumbleClient()
         let refusal = frame(.permissionDenied) { $0.uint32(5, 9) }

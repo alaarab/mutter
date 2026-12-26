@@ -257,6 +257,10 @@ public final class MumbleClient {
         udpAvailable = false
         hasAskedForTunnel = false
         lastUDPReply = nil
+        if keepState, mediaReady {
+            lostChannel = mySession.flatMap { users[$0] }.flatMap { channels[$0.channelID] }
+            if lostChannel == nil { mediaState = .paused }
+        }
         isSynced = false
         pace = ServerPace()
         undeliveredTexts += waitingTexts.map { ($0.message.id, 0) }
@@ -264,7 +268,6 @@ public final class MumbleClient {
         while !undeliveredTexts.isEmpty {
             failOldestUndeliveredText("connection lost before the server confirmed it", canRetry: true)
         }
-        if mediaState == .ready, lostChannel == nil, let me = mySession.flatMap({ users[$0] }) { lostChannel = channels[me.channelID] }
         mySession = nil
         talkers = [:]
         users = [:]
@@ -515,8 +518,11 @@ public final class MumbleClient {
     private func handleUserRemove(_ removal: UserRemoveMessage) {
         let name = users[removal.session]?.name ?? "Someone"
         let actorName = removal.actor.flatMap { users[$0]?.name }
-        users[removal.session] = nil
-        registerVoiceTargets()
+        // Teardown needs our last channel even when the server kicked us.
+        if removal.session != mySession {
+            users[removal.session] = nil
+            registerVoiceTargets()
+        }
         talkers[removal.session] = nil
         let wasKicked = removal.actor != nil && actorName != nil
         if !isRestoringRoster {
@@ -843,9 +849,10 @@ public final class MumbleClient {
         }
     }
 
-    public func sendAudio(opus: Data, frameCount: Int, isTerminator: Bool, target: VoiceTargetID = .normal) {
+    public func sendAudio(opus: Data, frameCount: Int, isTerminator: Bool, target: VoiceTargetID = .normal, connection: Int? = nil) {
         queue.async {
             guard self.mediaReady else { return }
+            if let connection, connection != self.connectionNumber { return }
             var packet = AudioPacket()
             packet.target = target
             packet.frameNumber = self.frameNumber
@@ -853,7 +860,8 @@ public final class MumbleClient {
             packet.isTerminator = isTerminator
             self.frameNumber &+= UInt64(max(1, frameCount))
             let encoded = VoiceCodec.encodeAudio(packet, format: self.wireFormat)
-            if self.udpAvailable, let voice = self.voice, let encrypted = self.crypt.encrypt(encoded) {
+            // A whisper must travel in order with the registrations that reuse its target ID.
+            if target == .normal, self.udpAvailable, let voice = self.voice, let encrypted = self.crypt.encrypt(encoded) {
                 voice.send(encrypted)
             } else {
                 self.send(UDPTunnelMessage(packet: encoded))

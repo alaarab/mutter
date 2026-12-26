@@ -95,8 +95,8 @@ final class AppModel {
             }
         }
         let client = self.client
-        audio.onEncodedPacket = { data, frames, terminator, target in
-            client.sendAudio(opus: data, frameCount: frames, isTerminator: terminator, target: target)
+        audio.onEncodedPacket = { data, frames, terminator, target, connection in
+            client.sendAudio(opus: data, frameCount: frames, isTerminator: terminator, target: target, connection: connection)
         }
         audio.onTransmitChanged = { [weak self] on in
             Task { @MainActor in
@@ -111,7 +111,7 @@ final class AppModel {
         IntentBridge.shared.handler = { [weak self] action in
             guard let self else { return }
             switch action {
-            case .toggleMute: self.toggleMute()
+            case .microphone(let action): self.applyMute(action)
             case .toggleDeafen: self.toggleDeafen()
             case .toggleTalk: self.toggleTalk()
             case .disconnect:
@@ -218,10 +218,10 @@ final class AppModel {
             applyAudioSettings()
             applyShareSettings()
             screenSharer.prepare()
+            whisperTarget?.register(with: client)
             audio.start()
             applyKeepScreenAwake()
             requestNotificationPermission()
-            whisperTarget?.register(with: client)
             startPresence()
         case .connecting, .reconnecting:
             endShares()
@@ -324,11 +324,16 @@ final class AppModel {
     }
 
     func toggleMute() {
-        let next = !isMuted
-        settings.rememberedSelfMute = next
-        if !next { settings.rememberedSelfDeaf = false }
-        client.setSelfMute(next)
+        applyMute(.toggle)
+    }
+
+    private func applyMute(_ action: MuteAction) {
+        let next = action.applying(muted: isMuted, deafened: isDeafened)
+        guard next.muted != isMuted else { return }
+        settings.rememberedSelfMute = next.muted
+        settings.rememberedSelfDeaf = next.deafened
         applyRememberedSelfState()
+        client.setSelfMute(next.muted)
         Haptics.impact(.medium)
     }
 
@@ -357,12 +362,14 @@ final class AppModel {
     }
 
     func setWhisperTarget(_ target: WhisperTarget?) {
-        whisperTarget = target
-        target?.register(with: client)
-        if target == nil {
+        guard target != whisperTarget else { return }
+        if let target {
+            audio.updateCapture { [client] in target.register(with: client) }
+        } else {
+            setWhisperHeld(false)
             isWhisperMode = false
-            isWhisperHeld = false
         }
+        whisperTarget = target
         syncTransmitTarget()
     }
 
@@ -430,17 +437,19 @@ final class AppModel {
     }
 
     private func presenceState() -> VoiceActivityAttributes.ContentState {
-        VoiceActivityAttributes.ContentState(
+        let voice = session.voicePresence(gateOpen: audio.isTransmitting && !isMuted)
+        return VoiceActivityAttributes.ContentState(
             channelName: session.myChannel?.name ?? "",
             speakers: Array(session.talkingUsers.filter { $0.session != session.mySession }.map { $0.name }.prefix(4)),
             isMuted: isMuted,
             isDeafened: isDeafened,
-            isTransmitting: audio.isTransmitting,
+            isTransmitting: voice.isTransmitting,
             onlineCount: session.users.count,
             isPushToTalk: settings.transmitMode == .pushToTalk,
             isWhispering: isWhisperingNow,
             theme: settings.theme.rawValue,
-            isReconnecting: session.isConnected ? nil : true
+            isReconnecting: session.isConnected ? nil : true,
+            isMediaPaused: voice.isMediaPaused ? true : nil
         )
     }
 

@@ -2,6 +2,19 @@ import Foundation
 
 @main struct LiveActivityProbe {
     static func main() {
+        for deafened in [false, true] {
+            var state = (muted: deafened, deafened: deafened)
+            for _ in 0..<2 {
+                state = MuteAction.mute.applying(muted: state.muted, deafened: state.deafened)
+                precondition(state.muted && state.deafened == deafened, "Mute must never open the microphone or undo deafen")
+            }
+            for _ in 0..<2 {
+                state = MuteAction.unmute.applying(muted: state.muted, deafened: state.deafened)
+                precondition(!state.muted && !state.deafened, "Unmute must leave the microphone unmuted")
+            }
+            precondition(MuteAction.toggle.applying(muted: state.muted, deafened: state.deafened).muted)
+        }
+
         let start = Date(timeIntervalSince1970: 1_000_000)
         var freshness = LiveActivityFreshness()
         precondition(freshness.needsKeepAlive(at: start), "Nothing published yet means the first update must go out")

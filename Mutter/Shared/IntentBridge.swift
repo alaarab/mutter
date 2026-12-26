@@ -1,7 +1,19 @@
 import Foundation
 
-enum IntentAction: String, Sendable {
-    case toggleMute
+enum MuteAction: Sendable {
+    case mute, unmute, toggle
+
+    func applying(muted: Bool, deafened: Bool) -> (muted: Bool, deafened: Bool) {
+        switch self {
+        case .mute: return (true, deafened)
+        case .unmute: return (false, false)
+        case .toggle: return (!(muted || deafened), false)
+        }
+    }
+}
+
+enum IntentAction: Sendable {
+    case microphone(MuteAction)
     case toggleDeafen
     case toggleTalk
     case disconnect

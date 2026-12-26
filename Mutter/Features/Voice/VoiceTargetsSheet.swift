@@ -12,7 +12,7 @@ struct WhisperTarget: Hashable {
 
     var isEmpty: Bool { people.isEmpty && channelID == nil }
 
-    @MainActor func register(with client: MumbleClient) {
+    func register(with client: MumbleClient) {
         if let channelID {
             client.setVoiceTarget(VoiceTargetID(1), channel: channelID, named: channelName, links: includeLinks, children: includeChildren)
         } else {

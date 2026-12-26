@@ -81,7 +81,13 @@ final class AudioEngine: VoiceSink {
     private(set) var noiseFloorDb: Float = -60
     private(set) var effectiveThresholdDb: Float = -38
 
-    var transmitMode: TransmitMode = .voiceActivity { didSet { if oldValue != transmitMode { isPushToTalkPressed = false } } }
+    var transmitMode: TransmitMode = .voiceActivity {
+        didSet {
+            guard oldValue != transmitMode else { return }
+            isPushToTalkPressed = false
+            updateCapture()
+        }
+    }
     var vadThresholdDb: Float = -38
     var autoSensitivity = true
     var useVoiceProcessing = true { didSet { if oldValue != useVoiceProcessing { rebuildIfRunning() } } }
@@ -93,8 +99,10 @@ final class AudioEngine: VoiceSink {
         }
     }
     var frameMilliseconds: Int = 20
-    var isPushToTalkPressed = false
-    var isMuted = false
+    var isPushToTalkPressed = false {
+        didSet { if oldValue != isPushToTalkPressed && transmitMode == .pushToTalk { updateCapture() } }
+    }
+    var isMuted = false { didSet { if oldValue != isMuted { updateCapture() } } }
     var isDeafened = false
     var route: AudioRoute = .speaker {
         didSet {
@@ -103,23 +111,20 @@ final class AudioEngine: VoiceSink {
         }
     }
     var mixWithOthers = true { didSet { applyOutputRoute(); applyOtherAudioDucking() } }
-    var transmitTarget: VoiceTargetID = .normal
+    var transmitTarget: VoiceTargetID = .normal { didSet { if oldValue != transmitTarget { updateCapture() } } }
+    var mediaConnection: Int? { didSet { if oldValue != mediaConnection { updateCapture() } } }
 
-    var onEncodedPacket: ((Data, Int, Bool, VoiceTargetID) -> Void)?
+    var onEncodedPacket: ((Data, Int, Bool, VoiceTargetID, Int) -> Void)?
     var onTransmitChanged: ((Bool) -> Void)?
 
     @ObservationIgnored private var engine = AVAudioEngine()
     @ObservationIgnored private var encoder: OpusEncoderWrapper?
     @ObservationIgnored private let processingQueue = DispatchQueue(label: "mutter.audio.encode", qos: .userInteractive)
     @ObservationIgnored private var pending = CaptureFrame()
-    @ObservationIgnored private var gateOpen = false
+    @ObservationIgnored private var encodingConnection: Int?
+    @ObservationIgnored private let captureStart = OSAllocatedUnfairLock(initialState: UInt64(0))
+    @ObservationIgnored private var converterGeneration: UInt64 = 0
     @ObservationIgnored private var lastVoiceAt: TimeInterval = 0
-    @ObservationIgnored private var sendTerminator = false
-    /// The target as each buffer arrived. A buffer holds sound from before that, so the one during which a
-    /// whisper ended still belongs to the whisper.
-    @ObservationIgnored private var bufferTarget: VoiceTargetID = .normal
-    /// Where the last packet went. The one that ends the talk goes there too.
-    @ObservationIgnored private var sentTarget: VoiceTargetID = .normal
     @ObservationIgnored private var streams: [UInt32: UserStream] = [:]
     @ObservationIgnored private var renderedStreams: [UserStream] = []
     @ObservationIgnored private let streamsLock = OSAllocatedUnfairLock()
@@ -177,6 +182,7 @@ final class AudioEngine: VoiceSink {
             try configureSession()
             let freshEncoder = try OpusEncoderWrapper(bitrate: bitrate)
             processingQueue.sync { installCaptureState(encoder: freshEncoder) }
+            updateCapture()
             try buildGraph()
             try engine.start()
             isRunning = true
@@ -227,8 +233,7 @@ final class AudioEngine: VoiceSink {
     private func installCaptureState(encoder freshEncoder: OpusEncoderWrapper?) {
         encoder = freshEncoder
         pending = CaptureFrame()
-        gateOpen = false
-        sendTerminator = false
+        lastVoiceAt = 0
         openFrames = 0
         suppressor?.reset()
     }
@@ -382,8 +387,8 @@ final class AudioEngine: VoiceSink {
 
         input.removeTap(onBus: 0)
         let tapFrames = AVAudioFrameCount(hardwareFormat.sampleRate * 0.02)
-        input.installTap(onBus: 0, bufferSize: tapFrames, format: hardwareFormat) { [weak self] buffer, _ in
-            self?.handleInput(buffer, converter: converter)
+        input.installTap(onBus: 0, bufferSize: tapFrames, format: hardwareFormat) { [weak self] buffer, time in
+            self?.handleInput(buffer, time: time, converter: converter)
         }
 
         let source = AVAudioSourceNode(format: AudioEngine.format48kMono) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
@@ -405,7 +410,45 @@ final class AudioEngine: VoiceSink {
         engine.prepare()
     }
 
-    private func handleInput(_ buffer: AVAudioPCMBuffer, converter: AVAudioConverter) {
+    /// Enqueue the registration between packets for the old and new listeners. The
+    /// tap can still be converting an old buffer, so tag its samples at the source.
+    func updateCapture(register: (() -> Void)? = nil) {
+        if let register, transmitTarget == .normal {
+            processingQueue.async { register() }
+            return
+        }
+        let generation = mach_absolute_time()
+        let target = transmitTarget
+        let connection = mediaConnection
+        let mode: CaptureFrame.Mode
+        if connection == nil || isMuted || (transmitMode == .pushToTalk && !isPushToTalkPressed) {
+            mode = .closed
+        } else {
+            mode = transmitMode == .voiceActivity ? .voiceActivity : .open
+        }
+        processingQueue.async {
+            let wasOpen = self.pending.gateOpen
+            if self.pending.select(target, generation: generation, mode: mode, endTalk: self.encode) {
+                self.encodingConnection = connection
+                self.suppressor?.reset()
+                self.encoder?.reset()
+                self.lastVoiceAt = 0
+                self.openFrames = 0
+                if wasOpen { self.publishGate(false) }
+            }
+            register?()
+        }
+        captureStart.withLock { $0 = generation }
+    }
+
+    private func handleInput(_ buffer: AVAudioPCMBuffer, time: AVAudioTime, converter: AVAudioConverter) {
+        let generation = captureStart.withLock { $0 }
+        // A tap delivered after a change may still start before it.
+        guard time.isHostTimeValid, time.hostTime >= generation else { return }
+        if converterGeneration != generation {
+            converter.reset()
+            converterGeneration = generation
+        }
         let ratio = 48_000.0 / buffer.format.sampleRate
         let outCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
         guard let out = AVAudioPCMBuffer(pcmFormat: AudioEngine.format48kMono, frameCapacity: outCapacity) else { return }
@@ -422,20 +465,11 @@ final class AudioEngine: VoiceSink {
         }
         guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else { return }
         let samples = Array(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
-        let current = transmitTarget
-        let target = bufferTarget == .normal ? current : bufferTarget
-        bufferTarget = current
-        processingQueue.async { [weak self] in self?.process(samples, for: target) }
+        processingQueue.async { [weak self] in self?.process(samples, generation: generation) }
     }
 
-    private func process(_ samples: [Float], for target: VoiceTargetID) {
-        if pending.select(target) {
-            // Both stages carry audio into the next frame (overlap and Opus lookahead).
-            suppressor?.reset()
-            encoder?.reset()
-        }
-        let cleaned = suppressor?.process(samples) ?? samples
-        pending.samples.append(contentsOf: cleaned)
+    private func process(_ samples: [Float], generation: UInt64) {
+        pending.append(samples, generation: generation) { suppressor?.process($0) ?? $0 }
         let frameSize = 48 * frameMilliseconds
         while pending.samples.count >= frameSize {
             let frame = Array(pending.samples[0..<frameSize])
@@ -455,7 +489,7 @@ final class AudioEngine: VoiceSink {
             DispatchQueue.main.async { self.inputLevelDb = level }
         }
 
-        if !gateOpen {
+        if !pending.gateOpen {
             if db < floorDb { floorDb = db } else { floorDb += 0.01 }
             floorDb = min(max(floorDb, -80), -20)
         }
@@ -470,47 +504,37 @@ final class AudioEngine: VoiceSink {
         }
 
         let now = Date().timeIntervalSinceReferenceDate
-        var shouldSend: Bool
-        switch transmitMode {
-        case .pushToTalk:
-            shouldSend = isPushToTalkPressed
-        case .continuous:
-            shouldSend = true
-        case .voiceActivity:
+        if pending.mode == .voiceActivity {
             if db >= threshold {
                 openFrames += 1
-                if openFrames >= 2 || gateOpen { lastVoiceAt = now }
+                if openFrames >= 2 || pending.gateOpen { lastVoiceAt = now }
             } else {
                 openFrames = 0
             }
-            shouldSend = now - lastVoiceAt < 0.35
         }
-        if isMuted { shouldSend = false }
+        let wasOpen = pending.gateOpen
+        guard let packet = pending.packet(frame, voiceActive: now - lastVoiceAt < 0.35) else { return }
+        if pending.gateOpen != wasOpen { publishGate(pending.gateOpen) }
+        encode(packet)
+        if packet.terminator { encoder?.reset() }
+    }
 
-        if shouldSend != gateOpen {
-            gateOpen = shouldSend
-            if !shouldSend { sendTerminator = true }
-            let open = shouldSend
-            DispatchQueue.main.async {
-                self.isTransmitting = open
-                self.onTransmitChanged?(open)
-            }
+    private func publishGate(_ open: Bool) {
+        DispatchQueue.main.async {
+            self.isTransmitting = open
+            self.onTransmitChanged?(open)
         }
+    }
 
-        guard let encoder, gateOpen || sendTerminator else { return }
-        let terminator = !gateOpen && sendTerminator
-        sendTerminator = false
-        // End the previous talk with silence if the new frame belongs elsewhere.
-        let payload = terminator && sentTarget != pending.target ? [Float](repeating: 0, count: frame.count) : frame
+    private func encode(_ frame: CaptureFrame.Packet) {
+        guard let encoder, let encodingConnection else { return }
         let packet: Data
         do {
-            packet = try payload.withUnsafeBufferPointer { try encoder.encode($0.baseAddress!, frameSize: frame.count) }
+            packet = try frame.samples.withUnsafeBufferPointer { try encoder.encode($0.baseAddress!, frameSize: $0.count) }
         } catch {
             return
         }
-        if !terminator { sentTarget = pending.target }
-        onEncodedPacket?(packet, frame.count / 480, terminator, sentTarget)
-        if terminator { encoder.reset() }
+        onEncodedPacket?(packet, frame.samples.count / 480, frame.terminator, frame.target, encodingConnection)
     }
 
     private func withStreams<Result>(_ body: () -> Result) -> Result {

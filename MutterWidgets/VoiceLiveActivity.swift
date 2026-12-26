@@ -27,7 +27,7 @@ struct VoiceLiveActivity: Widget {
                     if !context.isStale {
                         HStack(spacing: 8) {
                             MuteButton(state: context.state)
-                            TalkButton(state: context.state)
+                            if context.state.isMediaPaused != true { TalkButton(state: context.state) }
                         }
                     }
                 }
@@ -40,7 +40,7 @@ struct VoiceLiveActivity: Widget {
                     .foregroundStyle(context.isStale || context.state.speakers.isEmpty ? context.state.color(\.muted) : context.state.color(\.speaking))
                     .symbolEffect(.variableColor.iterative, isActive: !context.isStale && !context.state.speakers.isEmpty)
             } compactTrailing: {
-                if context.isStale {
+                if context.isStale || context.state.isMediaPaused == true {
                     Image(systemName: "pause.circle").foregroundStyle(context.state.color(\.muted))
                 } else if context.state.isReconnecting == true {
                     Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(context.state.color(\.warn))
@@ -52,7 +52,7 @@ struct VoiceLiveActivity: Widget {
                     Text("\(context.state.onlineCount)").font(.caption2.weight(.semibold)).foregroundStyle(context.state.color(\.muted))
                 }
             } minimal: {
-                if context.isStale {
+                if context.isStale || context.state.isMediaPaused == true || context.state.isReconnecting == true {
                     Image(systemName: "waveform.slash").foregroundStyle(context.state.color(\.muted))
                 } else {
                     Image(systemName: context.state.isMuted ? "mic.slash.fill" : "waveform")
@@ -91,7 +91,7 @@ private struct LockScreenView: View {
             Spacer(minLength: 6)
             if !context.isStale {
                 MuteButton(state: context.state)
-                TalkButton(state: context.state)
+                if context.state.isMediaPaused != true { TalkButton(state: context.state) }
             }
         }
         .padding(14)
@@ -108,6 +108,8 @@ private struct SpeakersLine: View {
                 Label("Not updating · open Mutter", systemImage: "pause.circle").foregroundStyle(state.color(\.muted))
             } else if state.isReconnecting == true {
                 Label("Reconnecting…", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(state.color(\.warn))
+            } else if state.isMediaPaused == true {
+                Label("Voice paused · open Mutter", systemImage: "pause.circle").foregroundStyle(state.color(\.warn))
             } else if state.isDeafened {
                 Label("Deafened", systemImage: "speaker.slash.fill").foregroundStyle(state.color(\.danger))
             } else if state.isTransmitting {

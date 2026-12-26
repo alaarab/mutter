@@ -305,6 +305,46 @@ func userStreamChecks() throws {
     print("PASS: playout keeps time across losses and never steps the output gain")
 }
 
+private func captureChecks() {
+    let before = [Float](repeating: 1, count: 2880)
+    let after = [Float](repeating: 2, count: 2880)
+    let whisper = VoiceTargetID(1)
+    for mode in [CaptureFrame.Mode.open, .voiceActivity] {
+        var capture = CaptureFrame()
+        var encoded: [CaptureFrame.Packet] = []
+        _ = capture.select(whisper, generation: 1, mode: mode)
+        if let first = capture.packet(before, voiceActive: true) { encoded.append(first) }
+        capture.samples += before.prefix(960)
+        _ = capture.select(whisper, generation: 2, mode: .closed) { encoded.append($0) }
+        check(capture.samples.isEmpty && !capture.gateOpen, "release retained part of the old talk")
+        if let next = capture.packet(after, voiceActive: true) { encoded.append(next) }
+        check(encoded.count == 2 && encoded[0].samples == before && !encoded[0].terminator,
+              "explicit close cut off speech or sent another packet")
+        check(encoded[1].terminator && encoded[1].target == whisper && encoded[1].samples.allSatisfy { $0 == 0 },
+              "release or mute sent microphone samples in the terminator")
+        _ = capture.select(whisper, generation: 3, mode: mode)
+        capture.append(after, generation: 2) { _ in fatalError("closed microphone reached the suppressor after reopening") }
+        check(capture.samples.isEmpty, "closed microphone samples carried into the next talk")
+    }
+
+    var capture = CaptureFrame()
+    _ = capture.select(whisper, generation: 1, mode: .open)
+    capture.samples += before.prefix(1920)
+    check(capture.select(whisper, generation: 2, mode: .open), "Bob reused Alice's capture state")
+    capture.append(before, generation: 1) { _ in fatalError("late Alice buffer reached Bob's suppressor") }
+    capture.append(after, generation: 2) { $0 }
+    let bob = capture.packet(Array(capture.samples.prefix(2880)), voiceActive: false)
+    check(bob?.samples == after, "Alice's partial whisper reached Bob through target 1")
+
+    var endings: [CaptureFrame.Packet] = []
+    _ = capture.select(.normal, generation: 3, mode: .voiceActivity) { endings.append($0) }
+    check(endings.count == 1 && endings[0].target == whisper && endings[0].terminator, "ended whisper in the channel")
+    _ = capture.packet(before, voiceActive: true)
+    let tail = capture.packet(after, voiceActive: false)
+    check(tail?.terminator == true && tail?.samples == after, "voice activity lost its natural ending")
+    check(capture.packet(after, voiceActive: false) == nil, "voice activity ended twice")
+}
+
 @main struct AudioProbe {
     static func main() throws {
         var capture = CaptureFrame()
@@ -315,6 +355,7 @@ func userStreamChecks() throws {
         check(capture.target == .normal && capture.samples == [Float](repeating: 0, count: 960),
               "partial 60 ms whisper reached the channel")
         check(!capture.select(.normal) && capture.samples.count == 960, "discarded same-target audio")
+        captureChecks()
         jitterBufferChecks()
         try userStreamChecks()
     }

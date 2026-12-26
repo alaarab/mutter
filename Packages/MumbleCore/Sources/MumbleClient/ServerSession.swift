@@ -56,6 +56,11 @@ public final class ServerSession {
     }
 
     public var isConnected: Bool { state == .connected }
+    public var mediaConnection: Int? { isConnected && mediaState == .ready ? connectionNumber : nil }
+
+    public func voicePresence(gateOpen: Bool) -> (isTransmitting: Bool, isMediaPaused: Bool) {
+        (gateOpen && mediaConnection != nil, isConnected && mediaState != .ready)
+    }
 
     public var rootChannel: Channel? { channels[Channel.rootID] }
 
