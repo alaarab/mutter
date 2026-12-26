@@ -2,18 +2,34 @@ import MumbleProtocol
 import XCTest
 @testable import MumbleClient
 
+private func isAudio(_ packet: Data) -> Bool {
+    // Legacy clients omit the sender that the server supplies on the way back.
+    guard !packet.isEmpty else { return false }
+    var incoming = Data(packet)
+    incoming.insert(1, at: 1)
+    if case .audio? = VoiceCodec.decode(incoming, format: .legacy) { return true }
+    return false
+}
+
 private final class TestVoice: VoiceTransport {
     var onReady: (() -> Void)?
     var onDatagram: ((Data) -> Void)?
     var onFailure: ((Error) -> Void)?
+    let peer: CryptState
     var packets: [Data] = []
+    var audio: [Data] { packets.filter(isAudio) }
+
+    init(peer: CryptState) { self.peer = peer }
     var packetsSent: UInt32 { UInt32(packets.count) }
     var bytesIn: UInt64 = 0
     var bytesOut: UInt64 = 0
     var cancelled = false
 
     func start() { onReady?() }
-    func send(_ data: Data) { packets.append(data) }
+    func send(_ data: Data) {
+        guard let plain = peer.decrypt(data) else { return XCTFail("Unreadable UDP packet") }
+        packets.append(plain)
+    }
     func cancel() { cancelled = true }
 }
 
@@ -23,6 +39,7 @@ private final class TestCall: ControlTransport {
     var bytesOut: UInt64 = 0
     var cancelled = false
     var tunnels: [Data] = []
+    var tunneledAudio: [Data] { tunnels.filter(isAudio) }
     var requests = 0
     var voices: [TestVoice] = []
     var time = Date()
@@ -56,19 +73,20 @@ private final class TestCall: ControlTransport {
         reply()
     }
 
-    func reply() {
-        guard let voice = voices.last, let probe = voice.packets.last,
-              let plain = peer.decrypt(probe), case .ping? = VoiceCodec.decode(plain, format: .legacy),
-              let reply = peer.encrypt(plain) else { return XCTFail("Missing UDP probe") }
+    func reply(to probe: Data? = nil) {
+        guard let voice = voices.last, let plain = probe ?? voice.packets.last(where: {
+            if case .ping? = VoiceCodec.decode($0, format: .legacy) { return true }
+            return false
+        }), let reply = peer.encrypt(plain) else { return XCTFail("Missing UDP probe") }
         voice.onDatagram?(reply)
     }
 
     @MainActor
     func connect() -> MumbleClient {
-        let client = MumbleClient(now: { self.time })
+        let client = MumbleClient(now: { self.time }, automaticEvents: false)
         client.makeControl = { _, _, _, _ in self }
         client.makeVoice = { _, _ in
-            let voice = TestVoice()
+            let voice = TestVoice(peer: self.peer)
             self.voices.append(voice)
             return voice
         }
@@ -112,13 +130,52 @@ final class UDPRecoveryTests: XCTestCase {
             XCTAssertEqual(call.requests, 2)
             call.setup(CryptSetupMessage(serverNonce: Data(call.peer.encryptIV)))
             deliver()
+            client.tick()
+            call.reply()
         }
         client.sendAudio(opus: Data([7]), frameCount: 2, isTerminator: false)
         await step(client) {
+            client.tick()
             var audio = AudioPacket()
             audio.opusData = Data([7])
-            XCTAssertEqual(call.voices.first?.packets.last.flatMap(call.peer.decrypt),
+            XCTAssertEqual(call.voices.first?.audio.last,
                            VoiceCodec.encodeAudio(audio, format: .legacy))
+        }
+    }
+
+    func testSilentPathIsReplacedAndOldRepliesCannotRestoreUDP() async {
+        let call = TestCall()
+        let client = call.connect()
+        defer { client.disconnect() }
+        await step(client) {
+            client.tick()
+            guard let old = call.voices.first, let probe = old.packets.last else { return XCTFail("No probe") }
+            call.time.addTimeInterval(6)
+            client.tick()
+            call.time.addTimeInterval(6)
+            client.tick()
+            call.reply(to: probe)
+        }
+        client.sendAudio(opus: Data([1]), frameCount: 2, isTerminator: false)
+        await step(client) {
+            XCTAssertEqual(call.tunneledAudio.count, 1)
+            XCTAssertEqual(call.voices.first?.audio.count, 0)
+            client.networkReturned()
+            XCTAssertEqual(call.voices.first?.cancelled, true)
+            XCTAssertEqual(call.voices.count, 2)
+        }
+        client.sendAudio(opus: Data([2]), frameCount: 2, isTerminator: false)
+        await step(client) {
+            XCTAssertEqual(call.tunneledAudio.count, 2)
+            XCTAssertEqual(call.voices.last?.audio.count, 0)
+            call.reply()
+        }
+        client.sendAudio(opus: Data([3]), frameCount: 2, isTerminator: false)
+        await step(client) {
+            client.tick()
+            XCTAssertEqual(call.voices.last?.audio.count, 1)
+            XCTAssertEqual(call.tunneledAudio.count, 2)
+            XCTAssertFalse(call.cancelled)
         }
     }
 
@@ -135,9 +192,10 @@ final class UDPRecoveryTests: XCTestCase {
         }
         client.sendAudio(opus: Data([8]), frameCount: 2, isTerminator: false)
         await step(client) {
+            client.tick()
             var audio = AudioPacket()
             audio.opusData = Data([8])
-            XCTAssertEqual(call.tunnels.last, VoiceCodec.encodeAudio(audio, format: .legacy))
+            XCTAssertEqual(call.tunneledAudio.last, VoiceCodec.encodeAudio(audio, format: .legacy))
             call.time.addTimeInterval(5)
             client.tick()
             XCTAssertEqual(call.voices.count, 2)
@@ -146,18 +204,20 @@ final class UDPRecoveryTests: XCTestCase {
         }
         client.sendAudio(opus: Data([8]), frameCount: 2, isTerminator: false)
         await step(client) {
+            client.tick()
             var audio = AudioPacket()
             audio.frameNumber = 2
             audio.opusData = Data([8])
-            XCTAssertEqual(call.tunnels.last, VoiceCodec.encodeAudio(audio, format: .legacy))
+            XCTAssertEqual(call.tunneledAudio.last, VoiceCodec.encodeAudio(audio, format: .legacy))
             call.reply()
         }
         client.sendAudio(opus: Data([9]), frameCount: 2, isTerminator: false)
         await step(client) {
+            client.tick()
             var audio = AudioPacket()
             audio.frameNumber = 4
             audio.opusData = Data([9])
-            XCTAssertEqual(call.voices.last?.packets.last.flatMap(call.peer.decrypt),
+            XCTAssertEqual(call.voices.last?.audio.last,
                            VoiceCodec.encodeAudio(audio, format: .legacy))
             XCTAssertFalse(call.cancelled)
             XCTAssertEqual(client.connectionNumber, 1)

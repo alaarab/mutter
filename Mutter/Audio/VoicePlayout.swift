@@ -25,11 +25,11 @@ final class VoicePlayout {
 
     func receiveAudio(_ packet: AudioPacket) {
         guard let sender = packet.senderSession else { return }
-        pruneIdleStreamsIfDue()
         let (current, existing) = withStreams { (generation, streams[sender]) }
         guard let current else { return }
         guard let stream = existing ?? addStream(for: sender, generation: current) else { return }
         stream.push(packet)
+        pruneIdleStreamsIfDue()
     }
 
     private func addStream(for sender: UInt32, generation current: UUID) -> UserStream? {
@@ -47,6 +47,11 @@ final class VoicePlayout {
         guard let previousSnapshot else { return nil }
         releaseAwayFromRenderThread([previousSnapshot])
         return created
+    }
+
+    func setDeafened(_ deafened: Bool, running: Bool) {
+        if deafened || !running { suspend() }
+        else { resume() }
     }
 
     func resume() {

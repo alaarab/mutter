@@ -60,6 +60,7 @@ final class AppModel {
         screenShare = viewer
         screenSharer = ScreenSharer(client: client, sender: viewer.sender) { viewer.makeConfiguration() }
         client.voiceSink = audio
+        session.onStateChange = { [weak self] state in self?.sessionStateDidChange(state) }
         session.onMediaChange = { [weak self] connection in
             self?.audio.mediaConnection = connection
             self?.refreshPresence(immediate: true)
@@ -150,12 +151,16 @@ final class AppModel {
         let target = servers.connectionTarget(server, defaultUsername: settings.defaultUsername,
                                               defaultIdentityID: settings.defaultIdentityID)
         let action = target.joinAction(current: activeServer, state: session.state, lost: isShowingLostSession)
-        if action != .connect {
+        let replacing = session.state.isActive && activeServer?.sameAccount(as: target) == true
+        if action != .connect || replacing {
             activeServer = target
+            if action == .connect { stopTalking() }
             client.replaceCredentials(for: target.endpoint, username: target.username,
-                                      password: servers.password(for: target), tokens: target.tokens)
+                                      password: servers.password(for: target), tokens: target.tokens,
+                                      reconnect: action == .connect)
             isSessionMinimized = false
-            if action == .retry { retryConnection() } else { client.reconnectNow() }
+            if action == .retry { retryConnection() }
+            if action == .reconnect { client.reconnectNow() }
             return
         }
         var options = servers.connectionOptions(for: target)
@@ -219,17 +224,16 @@ final class AppModel {
         stopPresence()
     }
 
-    func sessionStateDidChange(_ state: ConnectionState) {
+    private func sessionStateDidChange(_ state: ConnectionState) {
         DiagnosticsLog.shared.add("connection", "state → \(state)\(session.lastError.map { " (\($0))" } ?? "")")
         switch state {
         case .connected:
-            if let server = activeServer {
-                servers.markConnected(server.id)
-                // A reconnect has used whatever was saved since.
-                let saved = servers.connectionTarget(server, defaultUsername: settings.defaultUsername,
-                                                     defaultIdentityID: settings.defaultIdentityID)
-                if saved.sameAccount(as: server) { activeServer = saved }
-            }
+            guard let server = activeServer else { return }
+            servers.markConnected(server.id)
+            // A reconnect has used whatever was saved since.
+            let saved = servers.connectionTarget(server, defaultUsername: settings.defaultUsername,
+                                                 defaultIdentityID: settings.defaultIdentityID)
+            if saved.sameAccount(as: server) { activeServer = saved }
             applyAudioSettings()
             applyShareSettings()
             screenSharer.prepare()
@@ -374,7 +378,6 @@ final class AppModel {
         } else {
             applyMute(action)
         }
-        refreshPresence()
     }
 
     func setWhisperTarget(_ target: WhisperTarget?) {

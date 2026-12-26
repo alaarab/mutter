@@ -47,11 +47,13 @@ public final class MumbleClient {
     let queue = DispatchQueue(label: "mutter.mumble.client", qos: .userInteractive)
     private let messagePreparationQueue = DispatchQueue(label: "mutter.mumble.messages", qos: .userInitiated)
     private static let handshakeTimeout: TimeInterval = 30
+    private static let udpTimeout: TimeInterval = 10
     var makeControl: (ServerEndpoint, SecIdentity?, DispatchQueue, @escaping ControlConnection.VerifyHandler) -> ControlTransport = ControlConnection.init
     var makeVoice: (ServerEndpoint, DispatchQueue) -> VoiceTransport = VoiceConnection.init
     private var control: ControlTransport?
     private var voice: VoiceTransport?
     private var retryVoiceAt: Date?
+    private let automaticEvents: Bool
     private let now: () -> Date
     private let crypt: CryptState
 
@@ -85,6 +87,7 @@ public final class MumbleClient {
     private var talkTimer: DispatchSourceTimer?
     private var lastControlReceiveAt = Date()
     private var lastUDPReply: Date?
+    private var udpProbe: (stamp: UInt64, sent: Date)?
     private var udpAvailable = false
     private var hasAskedForTunnel = false
     private var tcpPingSamples: [Double] = []
@@ -126,10 +129,12 @@ public final class MumbleClient {
     }
 
     @MainActor
-    init(now: @escaping () -> Date) {
+    init(now: @escaping () -> Date, automaticEvents: Bool = true) {
+        self.automaticEvents = automaticEvents
         self.now = now
         crypt = CryptState(now: now)
         session = ServerSession()
+        guard automaticEvents else { return }
         network.pathUpdateHandler = { [weak self] path in
             if path.status == .satisfied { self?.networkReturned() }
         }
@@ -169,28 +174,33 @@ public final class MumbleClient {
     }
 
     /// Only future handshakes use the saved credentials.
-    public func replaceCredentials(for endpoint: ServerEndpoint, username: String, password: String?, tokens: [String]) {
+    public func replaceCredentials(for endpoint: ServerEndpoint, username: String, password: String?, tokens: [String], reconnect: Bool = false) {
         queue.async {
             guard self.endpoint?.matches(endpoint) == true, self.options?.username == username else { return }
             self.options?.password = password
             self.options?.tokens = tokens
+            if reconnect { self.restartControl() }
         }
     }
 
     public func retryConnection() {
         queue.async {
             guard self.endpoint != nil, self.options != nil, self.control == nil else { return }
-            self.teardown(keepState: true)
-            self.sessionGeneration += 1
-            self.intentionalDisconnect = false
-            self.reconnectAttempt = 0
-            self.isRestoringRoster = true
-            self.ui { session in
-                session.lastError = nil
-                session.state = .connecting
-            }
-            self.openControl()
+            self.restartControl()
         }
+    }
+
+    private func restartControl() {
+        teardown(keepState: true)
+        sessionGeneration += 1
+        intentionalDisconnect = false
+        reconnectAttempt = 0
+        isRestoringRoster = true
+        ui { session in
+            session.lastError = nil
+            session.state = .connecting
+        }
+        openControl()
     }
 
     public func disconnect() {
@@ -276,6 +286,7 @@ public final class MumbleClient {
         voice?.cancel()
         voice = nil
         retryVoiceAt = nil
+        udpProbe = nil
         udpAvailable = false
         hasAskedForTunnel = false
         lastUDPReply = nil
@@ -334,8 +345,8 @@ public final class MumbleClient {
             let delay = min(30.0, pow(2.0, Double(attempt)))
             isRestoringRoster = true
             ui { session in
-                session.state = .reconnecting(attempt: attempt)
                 session.lastError = error
+                session.state = .reconnecting(attempt: attempt)
                 session.isTransmitting = false
                 session.markEveryoneQuiet()
                 if attempt == 1 { session.appendNotice(.disconnected(reason: error.errorDescription)) }
@@ -345,8 +356,8 @@ public final class MumbleClient {
             queue.asyncAfter(deadline: .now() + delay, execute: work)
         } else {
             ui { session in
-                session.state = .disconnected
                 session.lastError = error
+                session.state = .disconnected
                 session.isTransmitting = false
                 session.markEveryoneQuiet()
                 session.appendNotice(.disconnected(reason: error.errorDescription))
@@ -364,11 +375,16 @@ public final class MumbleClient {
 
     /// Someone is waiting for a lost connection.
     public func reconnectNow() {
-        queue.async { self.networkReturned() }
+        queue.async { self.retryPendingReconnect() }
     }
 
     /// The phone is on a network again: try now, and soon after that, whatever the delay was.
     func networkReturned() {
+        if isSynced, !udpAvailable, voice != nil { openVoice() }
+        retryPendingReconnect()
+    }
+
+    private func retryPendingReconnect() {
         guard reconnectAttempt > 0 else { return }
         reconnectAttempt = 1
         if reconnectWorkItem != nil { reconnect() }
@@ -591,8 +607,8 @@ public final class MumbleClient {
             session.serverInfo.maxBandwidth = sync.maxBandwidth
             session.serverInfo.permissions = permissions
             session.serverCertificate = certificate
-            session.state = .connected
             session.lastError = nil
+            session.state = .connected
             session.appendNotice(.connected)
             if let welcome = sync.welcomeText, !welcome.isEmpty {
                 session.appendMessage(ChatMessage(senderSession: nil, senderName: "Server", html: welcome, scope: .system))
@@ -800,7 +816,8 @@ public final class MumbleClient {
         guard let endpoint else { return }
         voice?.cancel()
         udpAvailable = false
-        retryVoiceAt = nil
+        udpProbe = nil
+        retryVoiceAt = now().addingTimeInterval(2 * Self.udpTimeout)
         let connection = makeVoice(endpoint, queue)
         connection.onReady = { [weak self, weak connection] in
             guard let self, let connection, self.voice === connection else { return }
@@ -815,6 +832,7 @@ public final class MumbleClient {
             self.voice = nil
             connection.cancel()
             self.udpAvailable = false
+            self.udpProbe = nil
             self.lastUDPReply = nil
             self.retryVoiceAt = self.now().addingTimeInterval(5)
             self.ui { $0.stats.isUsingUDP = false }
@@ -844,18 +862,19 @@ public final class MumbleClient {
         guard let packet = VoiceCodec.decode(data, format: wireFormat) else { return }
         switch packet {
         case .ping(let ping):
-            if !viaTunnel {
-                lastUDPReply = now()
-                hasAskedForTunnel = false
-                let roundTrip = Double(nowMicros() &- ping.timestamp) / 1000.0
-                if roundTrip >= 0 && roundTrip < 60_000 {
-                    udpPingSamples.append(roundTrip)
-                    if udpPingSamples.count > 20 { udpPingSamples.removeFirst() }
-                }
-                if !udpAvailable {
-                    udpAvailable = true
-                    ui { $0.stats.isUsingUDP = true }
-                }
+            guard !viaTunnel, let probe = udpProbe, probe.stamp == ping.timestamp else { return }
+            let time = now()
+            let elapsed = time.timeIntervalSince(probe.sent)
+            guard (0..<Self.udpTimeout).contains(elapsed) else { return }
+            udpProbe = nil
+            lastUDPReply = time
+            retryVoiceAt = nil
+            hasAskedForTunnel = false
+            udpPingSamples.append(elapsed * 1000)
+            if udpPingSamples.count > 20 { udpPingSamples.removeFirst() }
+            if !udpAvailable {
+                udpAvailable = true
+                ui { $0.stats.isUsingUDP = true }
             }
         case .audio(let audio):
             guard let sender = audio.senderSession, let user = users[sender] else { return }
@@ -934,8 +953,9 @@ public final class MumbleClient {
 
     private func sendUDPPing() {
         guard crypt.isValid, let voice else { return }
-        let ping = UDPPing(timestamp: nowMicros())
+        let ping = UDPPing(timestamp: nextPingStamp())
         if let encrypted = crypt.encrypt(VoiceCodec.encodePing(ping, format: wireFormat)) {
+            udpProbe = (ping.timestamp, now())
             voice.send(encrypted)
         }
     }
@@ -943,6 +963,7 @@ public final class MumbleClient {
     private func startTimers() {
         lastControlReceiveAt = now()
         lastUDPReply = lastControlReceiveAt
+        guard automaticEvents else { return }
         pingTimer?.cancel()
         let pingSource = DispatchSource.makeTimerSource(queue: queue)
         pingSource.schedule(deadline: .now() + 1, repeating: 5.0)
@@ -977,7 +998,6 @@ public final class MumbleClient {
 
     func tick() {
         send(makePing())
-        sendUDPPing()
 
         let time = now()
         if isSynced, time.timeIntervalSince(lastControlReceiveAt) > 20 {
@@ -985,10 +1005,11 @@ public final class MumbleClient {
             return
         }
 
-        if isSynced, let retryVoiceAt, time >= retryVoiceAt { openVoice() }
-        if time.timeIntervalSince(lastUDPReply ?? .distantPast) > 10 {
+        if time.timeIntervalSince(lastUDPReply ?? .distantPast) > Self.udpTimeout {
             if udpAvailable {
                 udpAvailable = false
+                udpProbe = nil
+                retryVoiceAt = time.addingTimeInterval(2 * Self.udpTimeout)
                 ui { session in
                     session.stats.isUsingUDP = false
                     session.appendNotice(.info("UDP is blocked on this network. Voice is tunnelled over TCP."))
@@ -997,6 +1018,8 @@ public final class MumbleClient {
             askForTunnel()
         }
 
+        if isSynced, let retryVoiceAt, time >= retryVoiceAt { openVoice() }
+        else { sendUDPPing() }
         if udpAvailable { requestResyncIfNeeded() }
         publishStats()
     }

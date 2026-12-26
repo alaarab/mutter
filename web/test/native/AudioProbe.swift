@@ -305,7 +305,44 @@ func userStreamChecks() throws {
     print("PASS: playout keeps time across losses and never steps the output gain")
 }
 
+private func consecutivePressChecks() {
+    var capture = CaptureFrame()
+    var releases = CaptureReleases()
+    var packets: [CaptureFrame.Packet] = []
+    func emit(_ packet: CaptureFrame.Packet) { packets.append(packet) }
+    func encode(pad: Bool) {
+        if let frame = capture.nextFrame(size: 2880, padLast: pad) {
+            capture.encode(frame, aboveThreshold: false, now: 1, emit: emit)
+        }
+    }
+    func deliver(_ samples: [Float], start: UInt64, arrival: UInt64) {
+        releases.split(count: samples.count, rate: 48_000, hostTime: start, arrival: arrival,
+                       opened: capture.generation, seconds: { Double($0) / 1000 }, consume: { range in
+            capture.append(Array(samples[range]), generation: capture.generation) { $0 }
+            encode(pad: false)
+        }, finish: {
+            encode(pad: true)
+            let next = releases.advance()
+            _ = capture.select(.normal, generation: next.time, mode: next.mode, endTalk: emit)
+        })
+    }
+    func sound(_ value: Float, _ ms: Int) -> [Float] { Array(repeating: value, count: ms * 48) }
+    _ = capture.select(.normal, generation: 1100, mode: .open)
+    deliver(sound(9, 100), start: 499, arrival: 1500)
+    check(packets.isEmpty && capture.samples.isEmpty, "encoded speech recorded at 499–599 ms")
+
+    _ = capture.select(.normal, generation: 1600, mode: .open)
+    deliver(sound(1, 40), start: 1600, arrival: 1640)
+    check(releases.deferChange(to: .closed, at: 1650, current: capture), "release cut off the first press")
+    check(releases.deferChange(to: .open, at: 1670, current: capture), "second press replaced a pending close")
+    deliver(sound(1, 10) + sound(9, 20) + sound(2, 60), start: 1640, arrival: 1730)
+    check(packets.count == 3 && packets[0].samples == sound(1, 50) + sound(0, 10)
+          && packets[1].terminator && packets[1].samples == sound(0, 10)
+          && packets[2].samples == sound(2, 60), "lost a press or sent audio between presses")
+}
+
 private func captureChecks() {
+    consecutivePressChecks()
     func tap(_ start: UInt64?, arrival: UInt64 = 150, opened: UInt64 = 100, closed: UInt64? = nil)
         -> (range: Range<Int>, reachedClose: Bool) {
         CaptureFrame.sampleRange(count: 4800, rate: 48_000, hostTime: start, arrival: arrival,
@@ -319,8 +356,8 @@ private func captureChecks() {
     for start in unusable {
         check(tap(start, arrival: 1500, opened: 1501).range.isEmpty, "accepted a tap delivered before opening")
         check(tap(start, arrival: 1500, opened: 1101).range.isEmpty, "delivery delay could expose earlier samples")
-        let safe = tap(start, arrival: 1500, opened: 1100)
-        check(safe.range == 0..<4800 && !safe.reachedClose, "missing or invalid host time left the microphone dead")
+        let delayed = tap(start, arrival: 1500, opened: 1100)
+        check(delayed.range.isEmpty && !delayed.reachedClose, "sent pre-press or undated audio")
         let late = tap(start, arrival: 1500, opened: 1100, closed: 1499)
         check(late.range.isEmpty && !late.reachedClose, "unknown timing crossed or prematurely finished a release")
     }
@@ -339,6 +376,23 @@ private func captureChecks() {
 
     let before = [Float](repeating: 1, count: 2880)
     let after = [Float](repeating: 2, count: 2880)
+    var vad = CaptureFrame()
+    var speech: [[Float]] = []
+    func feed(_ frame: [Float], loud: Bool = true) {
+        vad.encode(frame, aboveThreshold: loud, now: 10) { speech.append($0.samples) }
+    }
+    _ = vad.select(.normal, generation: 1, mode: .voiceActivity)
+    feed(before)
+    feed(after, loud: false)
+    feed(after)
+    check(speech.isEmpty, "voice activity admitted a transient")
+    _ = vad.select(.normal, generation: 2, mode: .closed)
+    _ = vad.select(.normal, generation: 3, mode: .voiceActivity)
+    feed(before)
+    check(speech.isEmpty, "a voice candidate survived mute")
+    feed(after)
+    check(speech == [before, after], "voice confirmation lost or reordered the first 60 ms")
+
     let whisper = VoiceTargetID(1)
     for mode in [CaptureFrame.Mode.open, .voiceActivity] {
         var capture = CaptureFrame()
@@ -503,7 +557,41 @@ func rebuildScheduleChecks() throws {
         jobs.removeFirst().1.perform()
     }
 
+    enum SessionError: Error { case busy }
+    var attempts = 0
+    func resume() {
+        check(audio.action(for: .interruptionEnded(shouldResume: true)) == .start, "unauthorized resume")
+        do {
+            try audio.start(activate: {
+                attempts += 1
+                if attempts == 1 { throw SessionError.busy }
+            }, deactivate: {}, retryActivation: resume, run: {})
+            audio.chooseHeadset("headset", connected: { _ in true })
+        } catch SessionError.busy {} catch { preconditionFailure("unexpected activation failure") }
+    }
+
     try audio.start(activate: {}, deactivate: {}, run: {})
+    audio.chooseHeadset("headset", connected: { _ in true })
+    check(audio.selectedDeviceUID == "headset", "automatic headset selection failed")
+    audio.selectBuiltIn()
+    audio.interrupt()
+    resume()
+    check(!audio.hasSession, "failed activation kept the session")
+    advance(0.3)
+    check(attempts == 2 && audio.isRunning && jobs.isEmpty, "authorized resume needed a foreground event")
+    check(audio.selectedDeviceUID == nil, "resume overrode the built-in route with a headset")
+    for cancel in [audio.interrupt, audio.stop] {
+        audio.interrupt()
+        attempts = 0
+        resume()
+        cancel()
+        advance(0.3)
+        check(attempts == 1 && !audio.hasSession, "cancelled activation retry restarted the session")
+        try audio.start(activate: {}, deactivate: {}, run: {})
+    }
+    audio.chooseHeadset("headset", connected: { _ in true })
+    check(audio.selectedDeviceUID == "headset", "a new call inherited the last call's output")
+
     for (index, delay) in [0.3, 1, 3, 10, 10].enumerated() {
         scheduler.failed(retry)
         scheduler.failed(unexpected)
@@ -584,6 +672,19 @@ func interruptionChecks() {
     playout.reset()
     phrase(502)
     check(block().max() == OpusDecoderWrapper.level, "session number inherited another user's volume")
+
+    playout.setVolume(0.5, for: 1)
+    playout.setDeafened(true, running: true)
+    phrase(504)
+    check(playout.activeStreams.isEmpty, "deafened audio created a stream")
+    playout.setDeafened(false, running: true)
+    check(block().allSatisfy { $0 == 0 }, "undeafen replayed the rest of a decoded packet")
+    phrase(1000)
+    check(block().max() == OpusDecoderWrapper.level * 0.5, "undeafen lost local volume")
+    playout.setDeafened(true, running: true)
+    playout.setDeafened(false, running: false)
+    phrase(1002)
+    check(playout.activeStreams.isEmpty, "undeafen resumed interrupted audio")
 }
 
 @main struct AudioProbe {

@@ -5,7 +5,7 @@ import Foundation
 final class VoiceActivityController {
     private var activity: Activity<VoiceActivityAttributes>?
     private var lastState: VoiceActivityAttributes.ContentState?
-    private var pending: Task<Void, Never>?
+    private let updates = VoiceActivityUpdates()
     private var freshness = LiveActivityFreshness()
 
     nonisolated static func endAllOnLaunch() {
@@ -47,24 +47,20 @@ final class VoiceActivityController {
     func update(_ state: VoiceActivityAttributes.ContentState, now: Date = Date(), immediate: Bool = false) -> Task<Void, Never>? {
         guard let activity else { return nil }
         let stateChanged = state != lastState
-        guard freshness.shouldPublish(stateChanged: stateChanged, at: now) else { return nil }
+        let needed = freshness.shouldPublish(stateChanged: stateChanged, at: now)
+        let staleDate = freshness.staleDate(publishedAt: now)
+        let keepAlive = needed && !stateChanged
+        let task = updates.submit(needed: needed, immediate: immediate || keepAlive) {
+            await activity.update(ActivityContent(state: state, staleDate: staleDate))
+        }
+        guard let task else { return nil }
         lastState = state
         freshness.recordPublish(at: now)
-        let content = ActivityContent(state: state, staleDate: freshness.staleDate(publishedAt: now))
-        pending?.cancel()
-        let task = Task {
-            if stateChanged && !immediate {
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                guard !Task.isCancelled else { return }
-            }
-            await activity.update(content)
-        }
-        pending = task
         return task
     }
 
     func end() {
-        pending?.cancel()
+        updates.cancel()
         freshness.reset()
         guard let current = activity else { return }
         activity = nil

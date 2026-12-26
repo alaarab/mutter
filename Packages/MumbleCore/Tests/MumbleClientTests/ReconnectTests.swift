@@ -2,6 +2,15 @@ import MumbleProtocol
 import XCTest
 @testable import MumbleClient
 
+private final class StubControl: ControlTransport {
+    var onEvent: ((ControlConnection.Event) -> Void)?
+    let bytesIn: UInt64 = 0
+    let bytesOut: UInt64 = 0
+    func start() {}
+    func cancel() {}
+    func send(_ data: Data, written: (() -> Void)?) { written?() }
+}
+
 @MainActor
 final class ReconnectTests: XCTestCase {
     /// Runs in one go on the client's queue, so nothing the real network does comes in between.
@@ -70,6 +79,100 @@ final class ReconnectTests: XCTestCase {
     /// The server lets us in, and puts us in its default channel.
     private var signIn: [ControlConnection.Event] {
         [channel(0, "Root"), channel(4, "Private"), me(in: 0), frame(.serverSync) { $0.uint32(1, 1) }]
+    }
+
+    private let endpoint = ServerEndpoint(host: "test.invalid", port: 64738)
+
+    private func guest() -> MumbleClient {
+        let client = MumbleClient(now: Date.init, automaticEvents: false)
+        client.makeControl = { _, _, _, _ in StubControl() }
+        client.connect(to: endpoint, options: ConnectionOptions(username: "Me"))
+        return client
+    }
+
+    func testReplacingCredentialsKeepsPrivateThroughTheNewHandshake() async {
+        let (signIn, inPrivate) = (signIn, me(in: 4))
+        for stage in [ConnectionState.connected, .connecting, .authenticating] {
+            let client = guest()
+            defer { client.disconnect() }
+            let checked = expectation(description: "replacement from \(stage)")
+            client.queue.async {
+                (signIn + [inPrivate]).forEach(client.handleControl)
+                if stage != .connected {
+                    client.handleControl(.closed)
+                    client.networkReturned()
+                    if stage == .authenticating { client.handleControl(.ready) }
+                }
+            }
+            client.replaceCredentials(for: endpoint, username: "Me", password: "updated", tokens: [], reconnect: true)
+            client.queue.async {
+                XCTAssertEqual(client.connectionNumber, stage == .connected ? 2 : 3)
+                signIn.forEach(client.handleControl)
+                XCTAssertEqual(client.lostChannel?.name, "Private")
+                XCTAssertFalse(client.canSendAudio(to: .normal, connection: client.connectionNumber))
+                client.handleControl(inPrivate)
+                XCTAssertTrue(client.canSendAudio(to: .normal, connection: client.connectionNumber))
+                checked.fulfill()
+            }
+            await fulfillment(of: [checked], timeout: 2)
+        }
+    }
+
+    #if os(iOS) && !SWIFT_PACKAGE
+    func testBothButtonsFromTheSameLiveMicrophoneKeepItMuted() async throws {
+        let bridge = IntentBridge()
+        let updates = VoiceActivityUpdates()
+        let published = expectation(description: "immediate mute")
+        var muted = false
+        let talk = MuteAction(displayedMuted: muted)
+        let microphone = MuteAction(displayedMuted: muted)
+        bridge.handler = { action in
+            guard case .microphone(let intent) = action else { return XCTFail("expected mute") }
+            muted = intent.applying(muted: muted, deafened: false).muted
+        }
+        await bridge.dispatch(.microphone(talk))
+        XCTAssertTrue(muted)
+        // Hold the main actor across both submissions, before the deferred task can run.
+        let deferred = try XCTUnwrap(updates.submit(needed: true, immediate: false) {
+            XCTFail("published the deferred state")
+        })
+        XCTAssertNotNil(updates.submit(needed: false, immediate: true) { published.fulfill() })
+        XCTAssertTrue(deferred.isCancelled)
+        await bridge.dispatch(.microphone(microphone))
+        XCTAssertTrue(muted)
+        await fulfillment(of: [published], timeout: 2)
+        XCTAssertEqual(MuteAction(displayedMuted: muted), .unmute)
+    }
+    #endif
+
+    func testKickAndRejectedReconnectEndTheCallWithoutAView() async {
+        let kick = frame(.userRemove) { $0.uint32(1, 1) }
+        let rejection = frame(.reject) { $0.uint32(1, RejectType.wrongServerPassword.rawValue) }
+        let signIn = signIn
+        for reconnect in [false, true] {
+            let client = guest()
+            let ended = expectation(description: "terminal state")
+            var states: [ConnectionState] = []
+            client.session.onStateChange = { [weak client] state in
+                states.append(state)
+                if state == .disconnected {
+                    XCTAssertNil(client?.session.mediaConnection)
+                    XCTAssertNotNil(client?.session.lastError)
+                    ended.fulfill()
+                }
+            }
+            client.queue.async {
+                signIn.forEach(client.handleControl)
+                if reconnect {
+                    client.handleControl(.closed)
+                    client.networkReturned()
+                    client.handleControl(.ready)
+                }
+                client.handleControl(reconnect ? rejection : kick)
+            }
+            await fulfillment(of: [ended], timeout: 2)
+            XCTAssertEqual(Array(states.suffix(2)), [reconnect ? .authenticating : .connected, .disconnected])
+        }
     }
 
     func testDroppingAgainBeforeTheReturnIsConfirmedStillLeadsBack() async {

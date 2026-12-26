@@ -129,7 +129,7 @@ private struct MuteButton: View {
     let state: VoiceActivityAttributes.ContentState
 
     var body: some View {
-        Button(intent: ToggleMuteIntent()) {
+        state.microphoneButton {
             Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
                 .font(.icon(16, .semibold))
                 .frame(width: 40, height: 40)
@@ -144,18 +144,35 @@ private struct TalkButton: View {
     let state: VoiceActivityAttributes.ContentState
 
     var body: some View {
-        Button(intent: ToggleTalkIntent()) {
-            Image(systemName: state.isPushToTalk ? "hand.tap.fill" : "waveform")
-                .font(.icon(16, .semibold))
-                .frame(width: 40, height: 40)
-                .foregroundStyle(state.isTransmitting ? state.color(\.onStatus) : state.color(\.ink))
-                .background(state.isTransmitting ? state.color(\.speaking) : state.color(\.elevated), in: Circle())
+        Group {
+            if state.isPushToTalk {
+                Button(intent: ToggleTalkIntent()) { icon }
+            } else {
+                state.microphoneButton { icon }
+            }
         }
         .buttonStyle(.plain)
+    }
+
+    private var icon: some View {
+        Image(systemName: state.isPushToTalk ? "hand.tap.fill" : "waveform")
+            .font(.icon(16, .semibold))
+            .frame(width: 40, height: 40)
+            .foregroundStyle(state.isTransmitting ? state.color(\.onStatus) : state.color(\.ink))
+            .background(state.isTransmitting ? state.color(\.speaking) : state.color(\.elevated), in: Circle())
     }
 }
 
 private extension VoiceActivityAttributes.ContentState {
+    @MainActor @ViewBuilder
+    func microphoneButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        if MuteAction(displayedMuted: isMuted) == .mute {
+            Button(intent: MuteIntent(), label: label)
+        } else {
+            Button(intent: UnmuteIntent(), label: label)
+        }
+    }
+
     func color(_ key: KeyPath<ThemeColors, UInt32>) -> Color {
         let style = theme.flatMap(ThemeStyle.init(rawValue:)) ?? .defaultStyle
         return Color(hex: style.palette.dark[keyPath: key])

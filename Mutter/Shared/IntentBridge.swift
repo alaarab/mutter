@@ -3,6 +3,10 @@ import Foundation
 enum MuteAction: Sendable {
     case mute, unmute, toggle
 
+    init(displayedMuted: Bool) {
+        self = displayedMuted ? .unmute : .mute
+    }
+
     func applying(muted: Bool, deafened: Bool) -> (muted: Bool, deafened: Bool) {
         switch self {
         case .mute: return (true, deafened)
@@ -34,5 +38,28 @@ final class IntentBridge {
 
     func dispatch(_ action: IntentAction) async {
         await handler?(action)
+    }
+}
+
+@MainActor
+final class VoiceActivityUpdates {
+    private var pending: Task<Void, Never>?
+
+    func cancel() {
+        pending?.cancel()
+        pending = nil
+    }
+
+    func submit(needed: Bool, immediate: Bool, publish: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+        guard needed || (immediate && pending != nil) else { return nil }
+        cancel()
+        let task = Task {
+            if !immediate { try? await Task.sleep(nanoseconds: 300_000_000) }
+            guard !Task.isCancelled else { return }
+            await publish()
+            if !Task.isCancelled { self.pending = nil }
+        }
+        pending = task
+        return task
     }
 }

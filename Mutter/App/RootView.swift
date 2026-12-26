@@ -70,9 +70,6 @@ struct RootView: View {
         .onChange(of: hasStorageError) { _, _ in
             presentPendingTrustPrompt()
         }
-        .onChange(of: model.session.state) { _, state in
-            model.sessionStateDidChange(state)
-        }
         .onChange(of: scenePhase) { _, phase in
             DiagnosticsLog.shared.add("app", "scene → \(phase)")
             if phase != .active { model.releaseHeldControls() }

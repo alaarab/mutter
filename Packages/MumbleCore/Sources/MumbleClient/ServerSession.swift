@@ -12,8 +12,12 @@ public final class ServerSession {
     public internal(set) var mediaState: MediaState = .ready {
         didSet { if isConnected && mediaState != oldValue { onMediaChange?(mediaConnection) } }
     }
+    @ObservationIgnored public var onStateChange: (@MainActor (ConnectionState) -> Void)?
     public internal(set) var state: ConnectionState = .disconnected {
-        didSet { if isConnected || oldValue == .connected { onMediaChange?(mediaConnection) } }
+        didSet {
+            if isConnected || oldValue == .connected { onMediaChange?(mediaConnection) }
+            if state != oldValue { onStateChange?(state) }
+        }
     }
     public internal(set) var lastError: ConnectionError?
     public internal(set) var endpoint: ServerEndpoint?

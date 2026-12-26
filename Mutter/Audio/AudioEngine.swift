@@ -102,10 +102,14 @@ final class AudioEngine: VoiceSink {
         didSet { if oldValue != isPushToTalkPressed && transmitMode == .pushToTalk { updateCapture() } }
     }
     var isMuted = false { didSet { if oldValue != isMuted { updateCapture() } } }
-    var isDeafened = false
+    var isDeafened = false {
+        didSet {
+            if oldValue != isDeafened { playout.setDeafened(isDeafened, running: isRunning) }
+        }
+    }
     var route: AudioRoute = .speaker {
         didSet {
-            selectedDeviceUID = nil
+            resources.selectBuiltIn()
             applyOutputRoute()
         }
     }
@@ -121,18 +125,14 @@ final class AudioEngine: VoiceSink {
     @ObservationIgnored private let processingQueue = DispatchQueue(label: "mutter.audio.encode", qos: .userInteractive)
     @ObservationIgnored private var pending = CaptureFrame()
     @ObservationIgnored private var encodingConnection: Int?
-    @ObservationIgnored private var closingAt: UInt64?
+    @ObservationIgnored private var releases = CaptureReleases()
     @ObservationIgnored private var converterGeneration: UInt64 = 0
-    @ObservationIgnored private var lastVoiceAt: TimeInterval = 0
     @ObservationIgnored private let resources = AudioResources()
     @ObservationIgnored private let playout = VoicePlayout()
     @ObservationIgnored private var levelTick = 0
     @ObservationIgnored private var suppressor: NoiseSuppressor? = NoiseSuppressor()
     @ObservationIgnored private var floorDb: Float = -60
-    @ObservationIgnored private var openFrames = 0
     @ObservationIgnored private var isRebuilding = false
-    /// The headset chosen for this call; nil means `route`.
-    @ObservationIgnored private var selectedDeviceUID: String?
     @ObservationIgnored private var knownDeviceUIDs: Set<String> = []
     @ObservationIgnored private var playoutDiagnostics: DispatchSourceTimer?
 
@@ -176,17 +176,23 @@ final class AudioEngine: VoiceSink {
     private func handle(_ request: AudioResources.Request) {
         switch resources.action(for: request) {
         case .none: break
-        case .start: startAudio()
+        case .start: startAudio(request)
         case .checkPlayback: checkPlayback()
         case .rebuild: scheduleRebuild(reason: "retry", resetsBackoff: true, immediate: true)
         }
     }
 
-    private func startAudio() {
+    private func startAudio(_ request: AudioResources.Request) {
+        let retry: (() -> Void)?
+        if case .interruptionEnded(true) = request {
+            retry = { [weak self] in self?.handle(request) }
+        } else {
+            retry = nil
+        }
         do {
             try resources.start(activate: configureSession, deactivate: {
                 try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }, run: startGraph)
+            }, retryActivation: retry, run: startGraph)
             lastError = nil
             chooseHeadset()
         } catch {
@@ -204,8 +210,7 @@ final class AudioEngine: VoiceSink {
 
     /// A headset already connected takes the call, as it would a phone call.
     private func chooseHeadset() {
-        if let uid = selectedDeviceUID, !isConnected(uid) { selectedDeviceUID = nil }
-        if selectedDeviceUID == nil { selectedDeviceUID = Self.headsetInputs().first?.uid }
+        resources.chooseHeadset(Self.headsetInputs().first?.uid, connected: isConnected)
         applyOutputRoute()
     }
 
@@ -247,9 +252,7 @@ final class AudioEngine: VoiceSink {
     private func installCaptureState(encoder freshEncoder: OpusEncoderWrapper?) {
         encoder = freshEncoder
         pending = CaptureFrame()
-        closingAt = nil
-        lastVoiceAt = 0
-        openFrames = 0
+        releases = CaptureReleases()
         suppressor?.reset()
     }
 
@@ -264,7 +267,7 @@ final class AudioEngine: VoiceSink {
 
     /// Plays through a connected headset for this call, or nil for `route`.
     func useDevice(_ uid: String?) {
-        selectedDeviceUID = uid
+        resources.selectedDeviceUID = uid
         applyOutputRoute()
     }
 
@@ -336,7 +339,7 @@ final class AudioEngine: VoiceSink {
         guard resources.hasSession else { return }
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: sessionMode, options: categoryOptions)
-        if let uid = selectedDeviceUID {
+        if let uid = resources.selectedDeviceUID {
             try? session.overrideOutputAudioPort(.none)
             // A headset with a microphone is chosen through its input; one
             // without (A2DP-only) is where iOS plays once nothing is preferred.
@@ -356,7 +359,8 @@ final class AudioEngine: VoiceSink {
     private func rebuildIfRunning() {
         guard resources.hasSession else { return }
         DiagnosticsLog.shared.add("audio", "voice processing \(useVoiceProcessing ? "on" : "off"), restarting engine")
-        stop()
+        resources.interrupt()
+        suspendAudio()
         engine = AVAudioEngine()
         observeConfigurationChanges()
         start()
@@ -431,7 +435,7 @@ final class AudioEngine: VoiceSink {
         engine.prepare()
         try engine.start()
         if resuming {
-            playout.resume()
+            playout.setDeafened(isDeafened, running: true)
             startPlayoutDiagnostics()
         }
     }
@@ -457,20 +461,18 @@ final class AudioEngine: VoiceSink {
             mode = transmitMode == .voiceActivity ? .voiceActivity : .open
         }
         processingQueue.async {
-            if mode == .closed, connection == self.encodingConnection, register == nil,
-               self.pending.mode == .open || self.pending.gateOpen {
-                // Wait for the tap containing the release, even if earlier taps are still arriving.
-                guard self.closingAt == nil else { return }
-                self.closingAt = generation
+            if connection == self.encodingConnection, target == self.pending.target, register == nil,
+               self.releases.deferChange(to: mode, at: generation, current: self.pending) {
+                guard mode == .closed else { return }
                 self.processingQueue.asyncAfter(deadline: .now() + 0.15) {
-                    if self.closingAt == generation { self.finishCapture() }
+                    if self.releases.closingAt == generation { self.finishCapture() }
                 }
             } else {
-                if connection == self.encodingConnection, self.pending.gateOpen, self.pending.target != target {
-                    // What was already said still goes to the people it was for.
-                    self.closingAt = self.closingAt ?? generation
-                    self.finishCapture()
+                if connection == self.encodingConnection, self.pending.target != target,
+                   self.pending.mode == .open || self.pending.gateOpen {
+                    self.flushCapture()
                 }
+                self.releases = CaptureReleases()
                 self.selectCapture(target, connection: connection, generation: generation, mode: mode)
                 register?()
             }
@@ -478,32 +480,37 @@ final class AudioEngine: VoiceSink {
     }
 
     private func selectCapture(_ target: VoiceTargetID, connection: Int?, generation: UInt64, mode: CaptureFrame.Mode) {
-        closingAt = nil
         let wasOpen = pending.gateOpen
         if pending.select(target, generation: generation, mode: mode, endTalk: encode) {
             encodingConnection = connection
             suppressor?.reset()
             encoder?.reset()
-            lastVoiceAt = 0
-            openFrames = 0
             if wasOpen { publishGate(false) }
         }
     }
 
-    private func finishCapture() {
-        guard let closingAt else { return }
+    private func flushCapture() {
         pending.samples += suppressor?.drain() ?? []
         encodePending(padLast: true)
-        selectCapture(pending.target, connection: encodingConnection, generation: closingAt, mode: .closed)
+    }
+
+    private func finishCapture() {
+        flushCapture()
+        let next = releases.advance()
+        selectCapture(pending.target, connection: encodingConnection, generation: next.time, mode: next.mode)
     }
 
     private func handleInput(_ buffer: AVAudioPCMBuffer, hostTime: UInt64?, arrival: UInt64, converter: AVAudioConverter) {
+        releases.split(count: Int(buffer.frameLength), rate: buffer.format.sampleRate, hostTime: hostTime,
+                       arrival: arrival, opened: pending.generation, seconds: AVAudioTime.seconds(forHostTime:),
+                       consume: { self.convert(buffer, range: $0, converter: converter) }, finish: finishCapture)
+    }
+
+    private func convert(_ buffer: AVAudioPCMBuffer, range: Range<Int>, converter: AVAudioConverter) {
         let generation = pending.generation
-        let (range, reachedClose) = CaptureFrame.sampleRange(
-            count: Int(buffer.frameLength), rate: buffer.format.sampleRate, hostTime: hostTime,
-            arrival: arrival, opened: generation, closed: closingAt, seconds: AVAudioTime.seconds(forHostTime:))
-        defer { if reachedClose { finishCapture() } }
-        guard !range.isEmpty else { return }
+        let length = buffer.frameLength
+        defer { buffer.frameLength = length }
+        // Ranges arrive in order. Moving a prefix down leaves the next range intact.
         if range.lowerBound > 0 {
             let stride = Int(buffer.format.streamDescription.pointee.mBytesPerFrame)
             for plane in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList) {
@@ -538,13 +545,8 @@ final class AudioEngine: VoiceSink {
 
     private func encodePending(padLast: Bool = false) {
         let frameSize = 48 * frameMilliseconds
-        let remainder = pending.samples.count % frameSize
-        if padLast && remainder > 0 {
-            pending.samples += [Float](repeating: 0, count: frameSize - remainder)
-        }
-        while pending.samples.count >= frameSize {
-            let frame = Array(pending.samples[0..<frameSize])
-            pending.samples.removeFirst(frameSize)
+        for _ in stride(from: 0, to: pending.samples.count, by: frameSize) {
+            guard let frame = pending.nextFrame(size: frameSize, padLast: padLast) else { break }
             encodeFrame(frame)
         }
     }
@@ -574,20 +576,12 @@ final class AudioEngine: VoiceSink {
             }
         }
 
-        let now = Date().timeIntervalSinceReferenceDate
-        if pending.mode == .voiceActivity {
-            if db >= threshold {
-                openFrames += 1
-                if openFrames >= 2 || pending.gateOpen { lastVoiceAt = now }
-            } else {
-                openFrames = 0
-            }
-        }
         let wasOpen = pending.gateOpen
-        guard let packet = pending.packet(frame, voiceActive: now - lastVoiceAt < 0.35) else { return }
-        if pending.gateOpen != wasOpen { publishGate(pending.gateOpen) }
-        encode(packet)
-        if packet.terminator { encoder?.reset() }
+        pending.encode(frame, aboveThreshold: db >= threshold, now: Date().timeIntervalSinceReferenceDate, emit: encode)
+        if pending.gateOpen != wasOpen {
+            publishGate(pending.gateOpen)
+            if !pending.gateOpen { encoder?.reset() }
+        }
     }
 
     private func publishGate(_ open: Bool) {
@@ -609,7 +603,7 @@ final class AudioEngine: VoiceSink {
     }
 
     func receiveAudio(_ packet: AudioPacket) {
-        if !isDeafened { playout.receiveAudio(packet) }
+        playout.receiveAudio(packet)
     }
 
     func voiceStreamsDidReset() {
@@ -621,7 +615,6 @@ final class AudioEngine: VoiceSink {
     }
 
     private func render(into out: UnsafeMutablePointer<Float>, frames: Int) {
-        guard !isDeafened else { return }
         for stream in playout.activeStreams { stream.mix(into: out, frames: frames, masterGain: 1) }
         for index in 0..<frames {
             let sample = out[index]
@@ -640,7 +633,7 @@ final class AudioEngine: VoiceSink {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
-            guard resources.hasSession else { return }
+            guard !resources.isStopped else { return }
             DiagnosticsLog.shared.add("audio", "interruption began (another app took the audio session)")
             resources.interrupt()
             suspendAudio()
@@ -666,7 +659,7 @@ final class AudioEngine: VoiceSink {
             } else if reason == .oldDeviceUnavailable {
                 // Back to iPhone or Speaker when the chosen headset goes away;
                 // reapplied either way, since iOS falls back to the earpiece.
-                useDevice(selectedDeviceUID.flatMap { isConnected($0) ? $0 : nil })
+                useDevice(resources.selectedDeviceUID.flatMap { isConnected($0) ? $0 : nil })
             } else {
                 refreshRoute()
             }

@@ -72,8 +72,24 @@ final class AudioResources {
     private enum State { case stopped, waitingForSession, running, needsGraph }
     private var state = State.stopped
 
+    var isStopped: Bool { state == .stopped }
     var isRunning: Bool { state == .running }
     var hasSession: Bool { isRunning || state == .needsGraph }
+
+    @ObservationIgnored var selectedDeviceUID: String? {
+        didSet { if selectedDeviceUID != nil { prefersBuiltIn = false } }
+    }
+    @ObservationIgnored private var prefersBuiltIn = false
+
+    func selectBuiltIn() {
+        selectedDeviceUID = nil
+        prefersBuiltIn = !isStopped
+    }
+
+    func chooseHeadset(_ first: @autoclosure () -> String?, connected: (String) -> Bool) {
+        if let uid = selectedDeviceUID, connected(uid) { return }
+        selectedDeviceUID = prefersBuiltIn ? nil : first()
+    }
 
     @ObservationIgnored private var deactivateSession: (() throws -> Void)?
     @ObservationIgnored var stopInput: (() -> Void)?
@@ -104,9 +120,15 @@ final class AudioResources {
     }
 
     func start(activate: () throws -> Void, deactivate: @escaping () throws -> Void,
-               run: () throws -> Void) throws {
+               retryActivation: (() -> Void)? = nil, run: () throws -> Void) throws {
         state = .waitingForSession
-        try activate()
+        do {
+            try activate()
+        } catch {
+            if let retryActivation { rebuilds.failed(retryActivation) }
+            throw error
+        }
+        rebuilds.cancel()
         deactivateSession = deactivate
         do {
             try run()
@@ -147,6 +169,8 @@ final class AudioResources {
 
     func stop() {
         state = .stopped
+        selectedDeviceUID = nil
+        prefersBuiltIn = false
         releaseSession()
     }
 
