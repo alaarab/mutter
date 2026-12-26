@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import http from 'node:http';
-import { startEnvironment } from './harness.mjs';
+import { startEnvironment, openClient } from './harness.mjs';
 
 test('chat images make no remote requests until explicitly loaded', { timeout: 60_000 }, async t => {
   const requests = [];
@@ -81,6 +81,21 @@ test('hostile markup stays inert and cannot break chat rendering', { timeout: 60
   assert.ok(headers.get('content-security-policy').includes("script-src 'self'"));
   assert.ok(headers.get('content-security-policy').includes("frame-src 'none'"));
   assert.equal(headers.get('referrer-policy'), 'no-referrer');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('nested pre elements highlight only the innermost code block', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Reader');
+  const blocks = await page.eval(`(() => {
+    const html = '<pre>Example<pre><code class="language-js">const x = 1</code></pre></pre>';
+    const detail = { id: 'nested', date: new Date(), senderName: 'Writer', scope: { channelId: 0 }, html };
+    mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
+    return [...document.querySelectorAll('#messages [data-id="nested"] .code-block')]
+      .map(block => block.querySelector('pre').textContent);
+  })()`);
+  assert.deepEqual(blocks, ['const x = 1']);
   assert.deepEqual(page.errors(), []);
 });
 

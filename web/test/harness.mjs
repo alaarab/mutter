@@ -128,3 +128,42 @@ export const CANVAS_SHARE = `(() => {
 export function findUser(name) {
   return `[...mutter.client.users.values()].find(u => u.name === ${JSON.stringify(name)})`;
 }
+
+// Feed the production framer in the page and control when the engine receives each message.
+export const CONTROLLED_FRAMER = `
+  const queued = [];
+  window.AudioWorkletProcessor = class {
+    port = { postMessage: data => queued.push(data) };
+  };
+  window.registerProcessor = (name, processor) => {
+    if (name === 'mutter-framer') window.Framer = processor;
+  };
+  await import('/app/worklets.js');
+  window.AudioWorkletNode = class extends AudioWorkletNode {
+    constructor(context, name, options) {
+      super(context, name, options);
+      if (name !== 'mutter-framer') return;
+      const framer = new Framer();
+      const port = { postMessage(data) {
+        if (data.type === 'finish') window.beforeFinish?.();
+        framer.port.onmessage({ data });
+      } };
+      Object.defineProperty(this, 'port', { value: port });
+      window.currentFrame = 0;
+      Object.defineProperty(context, 'currentTime', { get: () => currentFrame / context.sampleRate });
+      window.feed = samples => {
+        framer.process([[samples]]);
+        window.currentFrame += samples.length;
+      };
+      window.deliver = () => queued.splice(0).forEach(data => port.onmessage({ data }));
+    }
+  };
+  window.encoded = [];
+  const encode = AudioEncoder.prototype.encode;
+  AudioEncoder.prototype.encode = function (frame) {
+    const samples = new Float32Array(frame.numberOfFrames);
+    frame.copyTo(samples, { planeIndex: 0 });
+    encoded.push(samples);
+    encode.call(this, frame);
+  };
+`;

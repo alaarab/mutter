@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep } from './harness.mjs';
+import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, sleep, CONTROLLED_FRAMER } from './harness.mjs';
 
 const INSTRUMENT = `
   window.capturedTracks = [];
@@ -251,21 +251,24 @@ test('auto connect keeps the saved password in secure storage', { timeout: 60_00
 });
 
 // Plays packets from a made-up speaker (session 2) and records what reaches the mixer.
-const LISTENER = `async () => {
+const LISTENER = `async (frameMs = 20, packetCount = 3) => {
   const { AudioEngine } = await import('/app/audio.js');
   const { normalizeSettings } = await import('/app/preferences.js');
   const packets = [];
   const encoder = new AudioEncoder({ output: (chunk) => { const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); packets.push(bytes); }, error() {} });
-  encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: 20000 } });
-  for (let index = 0; index < 3; index++) {
-    encoder.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: 960, numberOfChannels: 1, timestamp: index * 20000, data: new Float32Array(960).fill(0.01) }));
+  const samples = frameMs * 48;
+  encoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000, opus: { frameDuration: frameMs * 1000 } });
+  for (let index = 0; index < packetCount; index++) {
+    encoder.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: samples, numberOfChannels: 1, timestamp: index * frameMs * 1000, data: new Float32Array(samples).fill(0.01) }));
   }
   await encoder.flush();
   const posted = [];
+  const markers = [];
   const originalPost = MessagePort.prototype.postMessage;
   MessagePort.prototype.postMessage = function (message, ...rest) {
     if (message?.session === 2) {
       posted.push(message.type);
+      if (message.type === 'push') markers.push(message.samples[0]);
     }
     return originalPost.call(this, message, ...rest);
   };
@@ -282,6 +285,8 @@ const LISTENER = `async () => {
   return {
     engine,
     packets,
+    posted,
+    markers,
     count: (type) => posted.filter((sent) => sent === type).length,
     wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
     voice: (frameNumber, opus = packets[1], isTerminator = false) =>
@@ -292,6 +297,159 @@ const LISTENER = `async () => {
     },
   };
 }`;
+
+test('all four 10 ms packets reach the mixer in order', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  await page.eval(`(async () => {
+    window.decoded = [];
+    window.AudioDecoder = class extends AudioDecoder {
+      constructor(init) {
+        super({ ...init, output(audio) {
+          decoded.push([audio.timestamp, audio.numberOfFrames]);
+          init.output(audio);
+        } });
+      }
+    };
+    window.listener = await (${LISTENER})(10, 4);
+    for (let i = 0; i < 4; i++) {
+      listener.voice(i, listener.packets[i]);
+      await listener.wait(10);
+    }
+  })()`);
+  await page.waitFor("listener.count('push') >= 4", { label: 'four mixer pushes' });
+  assert.deepEqual(await page.eval('decoded'), [[0, 480], [10000, 480], [20000, 480], [30000, 480]]);
+  await page.eval('listener.stop()');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('suspending playback discards buffered and incoming voice and fresh voice still plays', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openInstrumented(environment);
+  await page.eval(`(async () => {
+    window.AudioDecoder = class extends AudioDecoder {
+      constructor(init) {
+        super({ ...init, output(audio) {
+          if (audio.timestamp === 20000) window.lateOutput = () => init.output(audio);
+          else init.output(audio);
+        } });
+      }
+    };
+    window.listener = await (${LISTENER})();
+    listener.voice(0);
+    listener.voice(2);
+  })()`);
+  await page.waitFor("listener.count('push') === 1 && !!window.lateOutput");
+  const result = await page.eval(`(async () => {
+    const { engine, voice, packets, count, wait, stop } = listener;
+    const context = audioContexts.at(-1);
+    await context.suspend();
+    for (const frame of [4, 6, 8]) voice(frame, packets[0]);
+    await wait(100);
+    const quiet = engine.captureOutput(200);
+    await context.resume();
+    lateOutput();
+    const silent = (await quiet).every(value => value === 0);
+    const pushes = count('push');
+    voice(10, packets[0], true);
+    const audible = (await engine.captureOutput(500)).some(value => value !== 0);
+    await stop();
+    return { silent, pushes, audible };
+  })()`);
+  assert.deepEqual(result, { silent: true, pushes: 1, audible: true });
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a completed word rejects its duplicate but a later counter restart plays', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  await page.eval(`(async () => {
+    window.AudioDecoder = class extends AudioDecoder {
+      constructor(init) { super(init); window.decoder = this; }
+    };
+    window.listener = await (${LISTENER})();
+    const { voice, packets } = listener;
+    window.now = 0;
+    performance.now = () => now;
+    voice(100);
+    voice(102);
+    voice(104, packets[2], true);
+    voice(102);
+  })()`);
+  await page.waitFor("listener.count('end') === 1");
+  await page.eval('now += 1100; listener.voice(102); decoder.flush()');
+  assert.equal(await page.eval("listener.count('push')"), 3);
+  await page.eval('listener.voice(0); listener.voice(2); listener.voice(4, listener.packets[2], true); decoder.flush()');
+  assert.equal(await page.eval("listener.count('push')"), 6);
+  await page.eval('now += 1100; listener.voice(0); decoder.flush()');
+  assert.equal(await page.eval("listener.count('push')"), 6, 'the same zero alone is ambiguous');
+  await page.eval('listener.voice(2); listener.voice(4, listener.packets[2], true); decoder.flush()');
+  assert.equal(await page.eval("listener.count('push')"), 9, 'the confirmed restart includes its first packet');
+  await page.eval('listener.voice(1000); listener.voice(102); listener.voice(1002, listener.packets[2], true); decoder.flush()');
+  assert.equal(await page.eval("listener.count('push')"), 11, 'a large backward jump alone cannot restart active speech');
+  await page.eval('listener.stop()');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a missing terminator after a short word is not filled with old voice after silence', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  await page.eval(`(async () => {
+    window.AudioDecoder = class extends AudioDecoder {
+      constructor(init) {
+        // Chrome counts output timestamps on without the gaps, so go by the order of the packets.
+        const markers = [];
+        super({ ...init, output(audio) {
+          const marker = markers.shift();
+          audio.copyTo = samples => samples.fill(marker);
+          init.output(audio);
+        } });
+        this.markers = markers;
+      }
+      decode(chunk) {
+        this.markers.push((chunk.timestamp / 10000) % 10 < 4 ? 0.25 : -0.5);
+        super.decode(chunk);
+      }
+    };
+    window.listener = await (${LISTENER})();
+    let now = 0;
+    performance.now = () => now;
+    const { voice, packets } = listener;
+    let start = 0;
+    for (const pause of [400, 600, 900, 1100]) {
+      voice(start);
+      voice(start + 2);
+      now += pause;
+      voice(start + 6);
+      voice(start + 8, packets[0], true);
+      start += 10;
+    }
+  })()`);
+  await page.waitFor("listener.count('end') === 4");
+  assert.deepEqual(await page.eval('listener.markers'), Array(4).fill([0.25, 0.25, -0.5, -0.5]).flat());
+  await page.eval('listener.stop()');
+  assert.deepEqual(page.errors(), []);
+});
+
+test('an early empty terminator waits for the final audio packet', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  await page.eval(`(async () => {
+    window.listener = await (${LISTENER})();
+    listener.voice(0);
+    listener.voice(4, new Uint8Array(), true);
+    listener.voice(2);
+  })()`);
+  await page.waitFor("listener.count('end') === 1");
+  assert.deepEqual(await page.eval("listener.posted.filter(type => type !== 'gain')"), ['push', 'push', 'end']);
+  await page.eval('listener.stop()');
+  assert.deepEqual(page.errors(), []);
+});
 
 test('an empty terminator packet still ends the speaker’s stream', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
@@ -389,6 +547,46 @@ async function openWithDevices(environment, name) {
 const MICROPHONE_IN_USE = `window.capturedTracks.at(-1).getSettings().deviceId`;
 const OUTPUT_IN_USE = `window.audioContexts.at(-1).sinkId`;
 
+test('suspension and microphone replacement discard partial and queued input and voice resumes', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openInstrumented(environment);
+  await page.eval(`(async () => {
+    ${UNPLUGGABLE}
+    ${CONTROLLED_FRAMER}
+    Object.assign(mutter.settings, { transmitMode: 'continuous', noiseSuppression: 'off' });
+  })()`);
+  await fillConnectForm(page, environment, 'Speaker');
+  await page.click('#connectBtn');
+  await trustIfAsked(page, environment);
+  await page.waitFor(`mutter.client.mediaState === 'ready' && ${LIVE_TRACKS} === 1`);
+  for (const loss of ['suspend', 'unplug']) {
+    assert.equal(await page.eval(`(() => {
+      feed(new Float32Array(960).fill(0.5));
+      deliver();
+      feed(new Float32Array(960 + 896).fill(0.75));
+      return mutter.audio.isTransmitting;
+    })()`), true);
+    if (loss === 'suspend') {
+      await page.eval('audioContexts.at(-1).suspend()');
+      await page.waitFor('!mutter.audio.isTransmitting', { label: 'talking light off during suspension' });
+      await page.eval('audioContexts.at(-1).resume()');
+    } else {
+      await page.eval("unplugMicrophone('every microphone')");
+      await page.waitFor("mutter.audio.captureError === 'No microphone' && !mutter.audio.isTransmitting");
+      await page.eval('plugIn()');
+      await page.waitFor(`${LIVE_TRACKS} === 1 && !mutter.audio.captureError`);
+    }
+    assert.deepEqual(await page.eval(`(() => {
+      encoded.length = 0;
+      feed(new Float32Array(960).fill(0.125));
+      deliver();
+      return [mutter.audio.isTransmitting, ...encoded.map(frame => Math.max(...frame))];
+    })()`), [true, 0.125], loss);
+  }
+  assert.deepEqual(page.errors(), []);
+});
+
 test('unplugging the chosen headset falls back to the defaults and plugging it in returns to it', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
@@ -412,6 +610,94 @@ test('unplugging the chosen headset falls back to the defaults and plugging it i
   await page.eval('window.plugIn()');
   await page.waitFor(`${MICROPHONE_IN_USE} === '${ids.microphone}' && ${OUTPUT_IN_USE} === '${ids.output}'`, { label: 'back on the headset' });
   assert.equal(await page.eval(LIVE_TRACKS), 1);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('a screen opened without the headset follows output recovery and fallback', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment({ chromeArgs: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+  t.after(() => environment.close());
+  const page = await openWithDevices(environment, 'Headset');
+  const sharer = await openClient(environment, 'Sharer');
+  await page.eval(`(async () => {
+    const setSink = HTMLMediaElement.prototype.setSinkId;
+    HTMLMediaElement.prototype.setSinkId = async function (id) {
+      if (unplugged.has(id)) throw new DOMException('Output missing', 'NotFoundError');
+      return setSink.call(this, id);
+    };
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    window.headset = devices.filter(device => device.kind === 'audiooutput').at(-1).deviceId;
+    await mutter.audio.setOutputDevice(headset);
+    await unplugOutput(headset);
+  })()`);
+  const fallback = `${OUTPUT_IN_USE} === '' && audioContexts.at(-1).state === 'running'`;
+  await page.waitFor(fallback);
+  await sharer.eval('navigator.mediaDevices.getUserMedia({ audio: true, video: true }).then(stream => mutter.share.start({ stream }))');
+  await page.waitFor('mutter.share.available.size === 1');
+  await page.click('.offer .watch');
+  await page.waitFor("mutter.share.watching?.state === 'connected' && mutter.share.watching.stream.getAudioTracks().length", { timeout: 15_000 });
+  await page.eval("window.screenVideo = document.querySelector('video.remote'); true");
+  assert.equal(await page.eval('screenVideo.sinkId'), '');
+  await page.eval('plugIn()');
+  await page.waitFor(`${OUTPUT_IN_USE} === headset && screenVideo.sinkId === headset`, { label: 'voice and screen returned to the headset' });
+  await page.eval('unplugOutput(headset)');
+  await page.waitFor(`${fallback} && screenVideo.sinkId === ''`, { label: 'both outputs fell back again' });
+});
+
+test('the returning output resumes before capture and a busy microphone recovers without another device change', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openWithDevices(environment, 'Speaker');
+  await page.eval(`(async () => {
+    const context = window.audioContexts.at(-1);
+    const resume = context.resume.bind(context);
+    context.resume = async () => {
+      if (window.unplugged.has('')) {
+        window.failedResume = true;
+        throw new DOMException('No output', 'NotFoundError');
+      }
+      return resume();
+    };
+    await window.unplugOutput('');
+  })()`);
+  await page.waitFor('window.failedResume');
+  await page.eval(`(async () => {
+    const context = window.audioContexts.at(-1);
+    window.unplugged.add('every microphone');
+    const schedule = window.setTimeout;
+    const timers = [];
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay === 500) return timers.push({ callback, delay });
+      return schedule(callback, delay, ...args);
+    };
+    await mutter.audio.setInputDevice('');
+    window.setTimeout = schedule;
+    window.recovery = [];
+    const apply = context.setSinkId.bind(context);
+    context.setSinkId = id => {
+      window.recovery.push('output');
+      return apply(id);
+    };
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    let busy = true;
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      window.recovery.push('capture while ' + context.state);
+      if (busy) {
+        busy = false;
+        throw new DOMException('Busy', 'NotReadableError');
+      }
+      return open(constraints);
+    };
+    const enumerate = navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices);
+    let finishEnumeration;
+    navigator.mediaDevices.enumerateDevices = () => new Promise(resolve => { finishEnumeration = resolve; });
+    window.plugIn();
+    if (!timers.length) throw new Error('Expected a microphone retry');
+    for (const timer of timers) if (timer.delay <= 700) timer.callback();
+    finishEnumeration(enumerate());
+    navigator.mediaDevices.enumerateDevices = enumerate;
+  })()`);
+  await page.waitFor(`${LIVE_TRACKS} === 1 && !mutter.audio.captureError`, { label: 'microphone reopened' });
+  assert.deepEqual(await page.eval('window.recovery'), ['output', 'capture while running', 'capture while running']);
   assert.deepEqual(page.errors(), []);
 });
 
@@ -502,6 +788,35 @@ test('a dropped connection returns you to the channel you were in, unless it is 
   await reconnect();
   await sleep(500);
   assert.equal(channel(), 0);
+  assert.deepEqual(page.errors(), []);
+});
+
+test('continuous voice stays quiet while restoring a channel and until consent after refusal', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Speaker');
+  await page.eval(`mutter.settings.transmitMode = 'continuous'; mutter.client.joinChannel(3)`);
+  await page.waitFor('mutter.client.myUser?.channelId === 3 && mutter.audio.isTransmitting');
+  await page.eval(`{
+    const join = mutter.client.joinChannel.bind(mutter.client);
+    mutter.client.joinChannel = id => { window.finishJoin = () => join(id); };
+  }`);
+  environment.server.drop('Speaker');
+  await page.waitFor('!!window.finishJoin', { label: 'return requested' });
+  const checkQuiet = async status => {
+    await sleep(150);
+    assert.equal(await page.eval("document.getElementById('meStatus').textContent"), status);
+    assert.equal(await page.eval('mutter.audio.isTransmitting'), false);
+    assert.equal(await page.eval(`document.querySelectorAll('.talking, .speaking, #meterFill.open, #talkers .names, #vsTalkers .names').length`), 0);
+  };
+  await checkQuiet('Restoring channel…');
+  environment.server.channels.delete(3);
+  await page.eval('finishJoin()');
+  await page.waitFor("!document.getElementById('resumeMedia').hidden");
+  await checkQuiet('Media paused');
+  await page.click('#resumeMedia');
+  await page.waitFor("mutter.audio.isTransmitting && !!document.querySelector('#meAvatar.speaking')");
+  assert.equal(await page.eval("document.getElementById('meStatus').textContent"), 'Always on');
   assert.deepEqual(page.errors(), []);
 });
 

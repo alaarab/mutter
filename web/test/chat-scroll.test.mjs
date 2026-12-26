@@ -95,6 +95,23 @@ test('moves group only within the same destination channel', { timeout: 60_000 }
   assert.deepEqual(reader.errors(), []);
 });
 
+test('trimming the first join keeps the remaining names in the notice', { timeout: 60_000 }, async (t) => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Reader');
+  const notice = await page.eval(`(async () => {
+    for (const name of ['Alpha', 'Bravo', 'Charlie']) {
+      const detail = { id: name, date: new Date(), scope: { system: true }, presence: { kind: 'join', name } };
+      mutter.client.dispatchEvent(new CustomEvent('text', { detail }));
+    }
+    await Promise.resolve();
+    mutter.client.dispatchEvent(new CustomEvent('text-removed', { detail: { id: 'Alpha' } }));
+    return document.querySelector('#messages .presence[data-id="Bravo"] .content')?.textContent;
+  })()`);
+  assert.equal(notice, 'Bravo and Charlie joined');
+  assert.deepEqual(page.errors(), []);
+});
+
 test('consecutive joins share one notice that stays expanded after revealing all names', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

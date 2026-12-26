@@ -398,6 +398,25 @@ try {
     await alpha.waitFor('mutter.client.users.size === 2');
   });
 
+  await step('screen audio can be enabled after declining it and muted across roster updates', async () => {
+    await bravo.click('.offer .watch');
+    await bravo.waitFor("mutter.share.watching?.state === 'connected'", { timeout: 15_000 });
+    await bravo.click('#railSettings');
+    await bravo.click('#shareAudio');
+    await bravo.waitFor(`mutter.share.watching?.state === 'connected' && mutter.share.watching.stream.getAudioTracks().some(track => !track.muted && track.readyState === 'live') &&
+      !document.querySelector('video.remote').muted && !document.querySelector('video.remote').paused`,
+      { timeout: 15_000, label: 'renegotiated screen audio plays' });
+    await bravo.eval("window.playingScreen = document.querySelector('video.remote'); true");
+    await bravo.click('#shareAudio');
+    if (!await bravo.eval('playingScreen.muted')) throw new Error('screen audio stayed on');
+    await bravo.eval("mutter.client.dispatchEvent(new Event('users'))");
+    if (!await bravo.eval('playingScreen.muted && playingScreen.isConnected')) throw new Error('roster update restored audio');
+    await bravo.click('#shareAudio');
+    if (!await bravo.eval('!playingScreen.muted && !playingScreen.paused')) throw new Error('screen audio stayed off');
+    await bravo.click('#settingsClose');
+    await bravo.eval('mutter.share.unwatch()');
+  });
+
   await step('Stop sharing clears the offer everywhere', async () => {
     await alpha.click('#shareBtn');
     await alpha.waitFor('!mutter.share.sharing');

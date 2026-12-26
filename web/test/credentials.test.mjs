@@ -55,6 +55,69 @@ test('a remembered password is cleared on edits and forgetting', { timeout: 60_0
   }
 });
 
+test('a typed password belongs to the server only after submitting the form', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const fields = `[document.getElementById('password').value, document.getElementById('remember').checked]`;
+  const page = await openClient(environment, 'Guest', {
+    beforeConnect: async page => {
+      await page.type('#host', 'typo.invalid');
+      await page.type('#password', 'first');
+      await page.click('#remember');
+      await page.type('#host', '127.0.0.1');
+      assert.deepEqual(await page.eval(fields), ['first', true]);
+    },
+  });
+  await page.click('#leaveBtn');
+  await page.waitFor("mutter.client.state === 'disconnected'");
+  assert.deepEqual(await page.eval(fields), ['first', true]);
+  await page.type('#host', 'other.invalid');
+  assert.deepEqual(await page.eval(fields), ['', false]);
+});
+
+test('TURN credentials follow the relay host across changes of scheme, port and transport', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await environment.browser.newPage(environment.bridge.url);
+  await page.waitFor('!!window.mutter');
+  const change = async (id, value) => {
+    await page.type('#' + id, value);
+    await page.eval(`document.getElementById('${id}').dispatchEvent(new Event('change'))`);
+  };
+  const credentials = `[mutter.settings.turn.username, mutter.settings.turn.credential,
+    document.getElementById('turnUser').value, document.getElementById('turnPass').value]`;
+  await change('turnUser', 'Guest');
+  await change('turnPass', 'first');
+  for (const url of ['turn:relay.invalid:3478', 'turns:RELAY.invalid:443?transport=tcp']) {
+    await change('turnUrl', url);
+    assert.deepEqual(await page.eval(credentials), ['Guest', 'first', 'Guest', 'first']);
+  }
+  await change('turnUrl', 'turns:other.invalid:443?transport=tcp');
+  assert.deepEqual(await page.eval(credentials), ['', '', '', '']);
+  const first = 'turn:a.invalid:3478?transport=udp';
+  await change('turnUrl', first + ',turn:b.invalid:3478');
+  await change('turnUser', 'Guest');
+  await change('turnPass', 'second');
+  await change('turnUrl', 'turns:B.invalid:443 ' + first);
+  assert.deepEqual(await page.eval(credentials), ['Guest', 'second', 'Guest', 'second']);
+  await change('turnUrl', first + ',turn:b.invalid:3478');
+  await change('turnUrl', first + ',turn:c.invalid:3478');
+  assert.deepEqual(await page.eval(credentials), ['', '', '', '']);
+  assert.deepEqual(await page.eval(`(async () => {
+    let servers;
+    window.RTCPeerConnection = class {
+      constructor(config) { servers = config.iceServers; }
+      createDataChannel() {}
+      createOffer() {}
+      setLocalDescription() { this.onicecandidate({ candidate: null }); }
+      close() {}
+    };
+    const { probeIce } = await import('/app/share.js');
+    await probeIce({ turn: mutter.settings.turn });
+    return servers;
+  })()`), [{ urls: first }, { urls: 'turn:c.invalid:3478' }]);
+});
+
 test('browser recovers malformed saved data and treats server hostnames consistently', { timeout: 60_000 }, async t => {
   const environment = await startEnvironment();
   t.after(() => environment.close());

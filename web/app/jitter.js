@@ -1,4 +1,5 @@
 const MAX_REQUIRED_CALM_SECONDS = 240;
+export const UNDERRUN_CONFIRM_MS = 300;
 
 export class JitterPolicy {
   constructor({

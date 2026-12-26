@@ -18,6 +18,12 @@ const OPAQUE_LABEL = /^[\w+/=-]{16,}$/;
 
 const splitList = (text) => (text ?? '').split(/[\s,]+/).filter(Boolean);
 
+export function turnHosts(url) {
+  const hosts = splitList(url).map(entry =>
+    entry.replace(/^turns?:(?:\/\/)?/i, '').split('?')[0].replace(/:\d+$/, '').toLowerCase());
+  return [...new Set(hosts)].sort().join(' ');
+}
+
 function refillWatchBucket(buckets, session, now) {
   const bucket = buckets.get(session) ?? { tokens: WATCH_BUCKET.burst, at: now, warned: false };
   bucket.tokens = Math.min(WATCH_BUCKET.burst, bucket.tokens + ((now - bucket.at) / 1000) * WATCH_BUCKET.rate);
@@ -197,6 +203,7 @@ export class ScreenShare extends EventTarget {
   #ownSample = { bytes: 0, at: 0, lastLimit: null };
   #screenGeneration = 0;
   #screenStart = null;
+  #screenChannel = null;
   #sessionGeneration = 0;
   #sendChain = Promise.resolve();
   #receiveChain = Promise.resolve();
@@ -249,6 +256,7 @@ export class ScreenShare extends EventTarget {
       return Promise.resolve();
     }
     if (!this.#screenStart) {
+      this.#screenChannel = this.client.myUser?.channelId;
       const starting = this.#openScreen(options).finally(() => {
         if (this.#screenStart === starting) this.#screenStart = null;
       });
@@ -546,6 +554,19 @@ export class ScreenShare extends EventTarget {
     this.#emit('state');
   }
 
+  setShareAudio(enabled) {
+    this.settings.shareAudio = enabled;
+    if (enabled) {
+      for (const viewer of [...this.watches.values()]) {
+        if (viewer.declinedAudio && viewer.state !== 'failed') {
+          this.#endWatch(viewer.sender);
+          this.watch(viewer.sender);
+        }
+      }
+    }
+    this.#emit('state');
+  }
+
   async watch(sender, { restart = false } = {}) {
     const offer = this.available.get(sender);
     if (!offer) {
@@ -568,7 +589,6 @@ export class ScreenShare extends EventTarget {
       state: 'connecting',
       stats: { fps: 0, kbps: 0, w: 0, h: 0, codec: '' },
       sample: { bytes: 0, at: performance.now() },
-      startedAt: performance.now(),
     };
     this.watches.set(sender, viewer);
     connection.ontrack = (event) => {
@@ -576,7 +596,7 @@ export class ScreenShare extends EventTarget {
       this.#emit('stream', { sender });
     };
     connection.onconnectionstatechange = () => {
-      if (!this.#isCurrentWatch(viewer)) {
+      if (!this.#isCurrentWatch(viewer) || viewer.state === 'failed') {
         return;
       }
       viewer.state = connection.connectionState;
@@ -591,8 +611,18 @@ export class ScreenShare extends EventTarget {
       }
       this.#emit('state');
     };
-    this.#stateOf(connection).connectTimer = setTimeout(() => this.#giveUpIfStillConnecting(viewer), VIEWER_CONNECT_TIMEOUT_MS);
-    this.#send([sender], { t: 'watch', id: offer.id, n: viewer.watch }, null, viewer);
+    this.#requestWatch(viewer);
+  }
+
+  #requestWatch(viewer) {
+    if (this.#mediaPaused) {
+      viewer.state = 'paused';
+    } else {
+      viewer.state = 'connecting';
+      viewer.startedAt = performance.now();
+      this.#stateOf(viewer.pc).connectTimer = setTimeout(() => this.#giveUpIfStillConnecting(viewer), VIEWER_CONNECT_TIMEOUT_MS);
+      this.#send([viewer.sender], { t: 'watch', id: viewer.id, n: viewer.watch }, null, viewer);
+    }
     this.#emit('state');
   }
 
@@ -868,6 +898,7 @@ export class ScreenShare extends EventTarget {
         for (const transceiver of connection.getTransceivers()) {
           if (transceiver.receiver.track?.kind === 'audio') {
             transceiver.stop();
+            viewer.declinedAudio = true;
           }
         }
       }
@@ -1072,9 +1103,13 @@ export class ScreenShare extends EventTarget {
     }
   }
 
+  get #mediaPaused() {
+    return this.client.mediaState === 'restoring' || this.client.mediaState === 'paused';
+  }
+
   #channelMembers() {
     const me = this.client.myUser;
-    if (!me || this.client.mediaState === 'restoring' || this.client.mediaState === 'paused') {
+    if (!me || this.#mediaPaused) {
       return [];
     }
     return this.client
@@ -1110,6 +1145,10 @@ export class ScreenShare extends EventTarget {
     if (!this.client.myUser) {
       return;
     }
+    if ((this.sharing || this.#screenStart) && this.#screenChannel !== this.client.myUser.channelId) {
+      this.stop();
+      this.#emit('channelchange');
+    }
     const members = new Set(this.#channelMembers());
     for (const source of this.#sources()) {
       const departed = [...source.announced].filter((session) => !members.has(session));
@@ -1130,9 +1169,12 @@ export class ScreenShare extends EventTarget {
         this.#announceSource(source, newcomers);
       }
     }
-    for (const sender of [...this.watches.keys()]) {
+    for (const [sender, viewer] of [...this.watches]) {
       if (!this.#isChannelMember(sender)) {
         this.#dropViewer(sender);
+      } else if (viewer.state === 'paused' && !this.#mediaPaused) {
+        if (this.available.get(sender)?.id === viewer.id) this.#requestWatch(viewer);
+        else this.#dropViewer(sender);
       }
     }
     for (const sender of [...this.available.keys()]) {

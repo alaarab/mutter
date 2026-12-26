@@ -157,6 +157,20 @@ assert.equal(underrunsCounted(lostTerminators), 0);
 assert.equal(lostTerminators.policy.target, FRAME * 3);
 console.log(' ok  spurts whose terminator was lost do not count as underruns or grow the buffer');
 
+for (const packets of [1, 2]) {
+  const mixer = startMixer();
+  speak(mixer, packets);
+  render(mixer, 3000);
+  const output = new Float32Array(RENDER_QUANTUM);
+  for (let i = 0; i < 3; i++) {
+    send(mixer, { type: 'push', session: SPEAKER, samples: new Float32Array(FRAME).fill(-0.2) });
+  }
+  mixer.process([], [[output]]);
+  assert.ok(output.every(sample => sample <= 0) && output.some(sample => sample < 0), `${packets} old packets`);
+  assert.equal(underrunsCounted(mixer), 0);
+}
+console.log(' ok  a short word without a terminator does not replay with the next sentence');
+
 const delayedSpurt = startMixer();
 speak(delayedSpurt, 12);
 render(delayedSpurt, 30);

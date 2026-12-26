@@ -67,6 +67,18 @@ for (const action of ['stop', 'disconnect']) {
   });
 }
 
+test('a channel change while choosing a screen cancels the capture', { timeout: 2000 }, async t => {
+  const stream = capture();
+  const { client, share } = setup(t, async () => stream);
+  const starting = share.start();
+  client.myUser.channelId = 1;
+  client.dispatchEvent(new Event('users'));
+  await starting;
+  assert.equal(share.sharing, null);
+  assert.equal(stream.track.readyState, 'ended');
+  assert.equal(client.packets.length, 0);
+});
+
 test('a capture without video releases its audio before rejecting', async t => {
   const stream = capture({ video: false });
   const { share } = setup(t, () => Promise.resolve(stream));
@@ -197,6 +209,31 @@ test('changing between text and motion keeps the 1080p limit', async t => {
   share.setContentHint('detail');
   assert.deepEqual([requested, ...applied].map(({ width, height, frameRate }) => [width?.max, height?.max, frameRate.ideal]),
     [[1920, 1080, 30], [1920, 1080, 60], [1920, 1080, 30]]);
+});
+
+test('a late connection during timeout diagnostics leaves a retryable failure', { timeout: 2000 }, async t => {
+  const { share } = setup(t);
+  const stats = Promise.withResolvers();
+  t.after(() => { delete globalThis.RTCPeerConnection; delete globalThis.MediaStream; });
+  globalThis.MediaStream = class {};
+  globalThis.RTCPeerConnection = class {
+    getStats() { return stats.promise; }
+    close() { this.connectionState = 'closed'; }
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  share.available.set(2, { id: 'screen' });
+  await share.watch(2);
+  const { pc } = share.watching;
+  t.mock.timers.tick(25_000);
+  assert.equal(share.watching.state, 'failed');
+  pc.connectionState = 'connected';
+  pc.onconnectionstatechange?.();
+  stats.resolve(new Map());
+  await new Promise(setImmediate);
+  assert.equal(pc.connectionState, 'closed');
+  assert.equal(share.watching.state, 'failed');
+  await share.watch(2, { restart: true });
+  assert.notEqual(share.watching.pc, pc);
 });
 
 test('a camera whose connection breaks shows the person again and is asked for once more', async t => {

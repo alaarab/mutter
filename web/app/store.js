@@ -1,4 +1,5 @@
 import { normalizeSettings } from './preferences.js';
+import { turnHosts } from './share.js';
 import { DEFAULT_PORT } from '../src/mumble.js';
 
 const SETTINGS_KEY = 'mutter.settings';
@@ -45,7 +46,15 @@ function saveJson(key, value) {
 }
 
 export const settings = normalizeSettings(loadJson(SETTINGS_KEY, {}));
-settings.turn.credential = restored.turn || settings.turn.credential;
+const origin = window.location?.origin ?? '';
+const relayKey = () => JSON.stringify([turnHosts(settings.turn.url), settings.turn.username]);
+// A password typed before the URL is a draft belonging to this port alone.
+const savedTurn = settings.turn.url ? restored.relays?.[relayKey()]
+  : restored.turnOrigin === origin ? restored.turn : '';
+settings.turn.credential = savedTurn || settings.turn.credential;
+if (restored.turn && restored.turnOrigin === undefined && !settings.turn.credential) {
+  credentialStorage.notice = 'The saved TURN password has no known relay. Enter it again in Settings.';
+}
 
 let lastSavedSettings = null;
 
@@ -96,7 +105,21 @@ function saveServers() {
 function saveCredentials() {
   if (!credentialStorage.available) return credentialWrites;
   // The vault spans desktop ports. Absence from this origin's list is not a deletion.
-  const value = { servers: { ...restored.servers }, turn: settings.turn.credential };
+  const value = { ...restored, servers: { ...restored.servers } };
+  const { url, credential } = settings.turn;
+  if (url) {
+    const key = relayKey();
+    value.relays = { ...restored.relays };
+    if (credential) value.relays[key] = credential;
+    else delete value.relays[key];
+  }
+  if (!url && credential) {
+    value.turn = credential;
+    value.turnOrigin = origin;
+  } else if (value.turnOrigin === origin || (credential && value.turnOrigin === undefined)) {
+    value.turn = '';
+    delete value.turnOrigin;
+  }
   for (const server of servers) {
     if (typeof server.password === 'string') value.servers[secretKey(server)] = server.password;
   }
@@ -120,7 +143,7 @@ export function flushCredentials() { return credentialWrites; }
 
 // Desktop keeps the original secrets in their records until the vault has accepted them.
 if (window.mutterCredentials) {
-  const legacyTurn = restored.turn ? '' : settings.turn.credential;
+  const legacyTurn = savedTurn ? '' : settings.turn.credential;
   const legacyServers = servers.filter(server => server.password && !restored.servers[secretKey(server)]);
   if (legacyTurn || legacyServers.length) {
     await saveCredentials();

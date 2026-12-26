@@ -10,6 +10,7 @@ import tls from 'node:tls';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
+import { text } from 'node:stream/consumers';
 import { after, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startFakeServer } from './fake-server.mjs';
@@ -285,6 +286,28 @@ test('bridge is loopback-only and rejects foreign hosts, origins, and missing to
   const allowed = await upgrade();
   assert.equal(allowed.status, 101);
   allowed.socket.destroy();
+});
+
+test('the bridge asks visitors from other sites to open the address directly', { timeout: 10_000 }, async () => {
+  const get = headers => new Promise((resolve, reject) => {
+    http.get(url, { headers, signal: AbortSignal.timeout(5000) }, resolve).on('error', reject);
+  });
+  for (const site of ['cross-site', 'same-site']) {
+    const response = await get({ 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': site });
+    assert.equal(response.statusCode, 403);
+    assert.match(response.headers['content-type'], /^text\/plain/);
+    assert.equal(await text(response), 'Please open this address directly in your browser.');
+  }
+  for (const headers of [
+    {},
+    { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'none' },
+    { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'same-origin' },
+    { 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'cross-site' },
+  ]) {
+    const response = await get(headers);
+    response.resume();
+    assert.equal(response.statusCode, 200);
+  }
 });
 
 test('bad JSON, null, and invalid target types close only their connection', async t => {
