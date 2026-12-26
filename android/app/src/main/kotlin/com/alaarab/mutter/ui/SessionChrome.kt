@@ -217,7 +217,7 @@ fun SheetHeader(
 }
 
 @Composable
-fun ShareBanner(app: MutterApplication) {
+fun ShareBanner(app: MutterApplication, mediaReady: Boolean) {
     val shares by app.shares.shares.collectAsStateWithLifecycle()
     val ownShare by app.sharer.sharing.collectAsStateWithLifecycle()
     val problem by app.sharer.problem.collectAsStateWithLifecycle()
@@ -262,7 +262,7 @@ fun ShareBanner(app: MutterApplication) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             shares.forEach { share ->
-                TextButton({ app.shares.watch(share) }) {
+                TextButton({ app.shares.watch(share) }, enabled = mediaReady) {
                     Icon(
                         if (share.camera) Icons.Rounded.Videocam
                         else Icons.AutoMirrored.Rounded.ScreenShare,

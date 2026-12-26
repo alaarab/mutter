@@ -28,6 +28,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.alaarab.mutter.bestEffort
+import java.security.MessageDigest
+import java.util.Base64
 import java.util.BitSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,7 +39,7 @@ private const val LONGEST_IMAGE_SIDE = 1280
 private const val DECODED_IMAGE_BYTES = 24 * 1024 * 1024
 
 /** Without this, scrolling back to a picture decodes it again and moves the chat as it appears. */
-private val decodedImages =
+internal val decodedImages =
     object : LruCache<String, Bitmap>(DECODED_IMAGE_BYTES) {
         override fun sizeOf(key: String, value: Bitmap) = key.length + value.allocationByteCount
     }
@@ -85,7 +87,7 @@ private fun styleOf(span: CharacterStyle): SpanStyle? =
         else -> null
     }
 
-private fun decodeSharedImage(source: String): Bitmap? =
+private fun decodeSharedImage(source: String, key: String): Bitmap? =
     runCatching {
             val bytes = dataImageBytes(source)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -99,7 +101,7 @@ private fun decodeSharedImage(source: String): Bitmap? =
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         }
         .getOrNull()
-        ?.also { decodedImages.put(source, it) }
+        ?.also { decodedImages.put(key, it) }
 
 @Composable
 fun RichMessage(html: String, color: Color = LocalPalette.current.body) {
@@ -120,10 +122,14 @@ fun RichMessage(html: String, color: Color = LocalPalette.current.body) {
     val images = remember(html) { imageSources(html) }
     images.forEach { src ->
         if (src.startsWith("data:image/") && src.length < 3 * 1024 * 1024) {
+            val key = remember(src) {
+                val digest = MessageDigest.getInstance("SHA-256").digest(src.toByteArray())
+                Base64.getEncoder().encodeToString(digest)
+            }
             val bitmap by
-                produceState<Bitmap?>(decodedImages[src], src) {
+                produceState<Bitmap?>(decodedImages[key], key) {
                     value =
-                        decodedImages[src] ?: withContext(Dispatchers.IO) { decodeSharedImage(src) }
+                        decodedImages[key] ?: withContext(Dispatchers.IO) { decodeSharedImage(src, key) }
                 }
             bitmap?.let {
                 Image(

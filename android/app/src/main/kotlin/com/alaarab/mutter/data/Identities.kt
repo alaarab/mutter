@@ -8,18 +8,20 @@ import java.security.cert.X509Certificate
 import java.util.UUID
 import javax.net.ssl.KeyManagerFactory
 
+internal class MissingIdentity :
+    IllegalArgumentException("The selected certificate is missing. Choose an identity in server settings.")
+
 class Identities(private val store: AppStore) {
     @Synchronized
     fun keyManagers(id: String): Array<javax.net.ssl.KeyManager> {
-        if (store.identity(id) == null) {
-            require(id == "default") {
-                "The selected certificate is missing. Choose an identity in server settings."
-            }
+        val bytes = store.identity(id) ?: run {
+            if (id != "default") throw MissingIdentity()
             create("Mutter", "default")
+            checkNotNull(store.identity(id))
         }
         val keys =
             KeyStore.getInstance("PKCS12").apply {
-                load(store.identity(id)!!.inputStream(), charArrayOf())
+                load(bytes.inputStream(), charArrayOf())
             }
         return KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
             .apply { init(keys, charArrayOf()) }

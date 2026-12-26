@@ -1,13 +1,19 @@
 package com.alaarab.mutter
 
 import android.app.NotificationManager
+import android.graphics.Bitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
+import com.alaarab.mutter.data.MediaState
 import com.alaarab.mutter.data.Server
 import com.alaarab.mutter.protocol.Proto
 import com.alaarab.mutter.protocol.VoicePacket
+import com.alaarab.mutter.sharing.SignalCodec
+import com.alaarab.mutter.ui.decodedImages
+import com.alaarab.mutter.ui.photoHtml
+import java.io.ByteArrayOutputStream
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -82,6 +88,119 @@ class RobustnessTest {
         ui.waitUntil(15000) { app.client.state.value.connected }
     }
 
+    private fun withContinuousVoice(test: () -> Unit) {
+        val previous = app.store.settings.value.voiceMode
+        try {
+            ui.runOnIdle {
+                app.client.mute(false)
+                app.store.updateSettings { it.copy(voiceMode = "continuous") }
+            }
+            connect()
+            ui.waitUntil(10000) { app.audio.transmitting.value }
+            test()
+        } finally {
+            ui.runOnIdle {
+                app.disconnect()
+                app.store.updateSettings { it.copy(voiceMode = previous) }
+            }
+        }
+    }
+
+    private fun retryAfterKick(): Int {
+        val room = "Private-$name"
+        ui.runOnIdle { app.client.action(7, Proto().number(2, 0).text(3, room).bool(8, true)) }
+        ui.waitUntil(5000) { app.client.state.value.channel?.name == room }
+        val channel = requireNotNull(app.client.state.value.channel).id
+        val before = control("stats").getInt("voicePackets")
+        ui.waitUntil(5000) { control("stats").getInt("voicePackets") > before }
+        control("kick")
+        ui.waitUntil(5000) { app.client.state.value.status == "disconnected" }
+        ui.runOnIdle { app.client.dismissError() }
+        ui.waitUntil(5000) { !app.audio.transmitting.value }
+        ui.onNodeWithText(name).performClick()
+        ui.waitUntil(15000) { app.client.state.value.connected }
+        assertEquals(0, app.client.state.value.self?.channel)
+        assertEquals(MediaState.Restoring, app.client.state.value.media)
+        ui.waitUntil(5000) { control("stats").optInt("returnChannel") == channel }
+        return channel
+    }
+
+    private fun denyReturn() {
+        control("denyReturn")
+        ui.waitUntil(5000) { app.client.state.value.media == MediaState.Paused }
+        ui.runOnIdle { app.client.dismissError() }
+    }
+
+    @Test
+    fun repeatingTheSameNotificationIntentCannotReopenCapture() = withContinuousVoice {
+        val manager = app.getSystemService(NotificationManager::class.java)
+        ui.waitUntil(5000) { manager.activeNotifications.any { it.id == 1 } }
+        val actions = manager.activeNotifications.first { it.id == 1 }.notification.actions
+        val mute = actions.first { it.title.toString() == "Mute" }.actionIntent
+        val deafen = actions.first { it.title.toString() == "Deafen" }.actionIntent
+        mute.send()
+        mute.send()
+        ui.waitUntil(5000) {
+            app.client.state.value.self?.selfMute == true && !app.audio.transmitting.value
+        }
+        Thread.sleep(300)
+        assertTrue(app.client.state.value.self!!.selfMute)
+        assertFalse(app.audio.transmitting.value)
+        deafen.send()
+        deafen.send()
+        ui.waitUntil(5000) { app.client.state.value.self?.selfDeaf == true }
+        Thread.sleep(300)
+        assertTrue(app.client.state.value.self!!.selfDeaf)
+        assertFalse(app.audio.transmitting.value)
+    }
+
+    @Test
+    fun manualRetryAfterKickKeepsContinuousVoiceOutOfRoot() = withContinuousVoice {
+        val channel = retryAfterKick()
+        ui.waitUntil(5000) { app.audio.hasMicrophone }
+        Thread.sleep(400)
+        assertFalse(app.audio.transmitting.value)
+        assertEquals(0, control("stats").getInt("rootVoice"))
+        val before = control("stats").getInt("voicePackets")
+        control("confirmReturn")
+        ui.waitUntil(5000) {
+            app.client.state.value.self?.channel == channel &&
+                control("stats").getInt("voicePackets") > before
+        }
+    }
+
+    @Test
+    fun aShareAnnouncedWhilePausedCanOnlyBeWatchedAfterResume() = withContinuousVoice {
+        retryAfterKick()
+        denyReturn()
+        val sender = requireNotNull(app.client.state.value.me)
+        val message = """{"t":"announce","id":"test","title":"Slides"}"""
+        for (packet in SignalCodec().encode(message.toByteArray())) {
+            ui.runOnIdle { app.client.onPlugin(sender, "mutter/rtc", packet) }
+        }
+        ui.onNodeWithText("Watch Slides").assertIsNotEnabled()
+        ui.runOnIdle {
+            app.shares.watch(app.shares.shares.value.single())
+            assertNull(app.shares.watching.value)
+        }
+        ui.onNodeWithText("Resume voice and sharing in Root").performClick()
+        ui.onNodeWithText("Watch Slides").assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals("test", app.shares.watching.value?.id) }
+    }
+
+    @Test
+    fun continuousVoiceDoesNotClaimToTransmitDuringOrAfterAFailedReturn() = withContinuousVoice {
+        retryAfterKick()
+        fun checkStatus(label: String) {
+            ui.onNodeWithText(label).assertIsDisplayed()
+            ui.onNodeWithText("Transmitting").assertDoesNotExist()
+            ui.onNodeWithText("Always transmitting").assertDoesNotExist()
+        }
+        checkStatus("Returning to your channel")
+        denyReturn()
+        checkStatus("Voice paused")
+    }
+
     private fun loopback(): List<VoicePacket> {
         val received = CopyOnWriteArrayList<VoicePacket>()
         app.client.onVoice = { received.add(it) }
@@ -133,6 +252,36 @@ class RobustnessTest {
                 app.store.updateSettings { it.copy(voiceMode = previous) }
             }
         }
+    }
+
+    @Test
+    fun aFullServerOnReconnectPreservesTheRoomMuteAndDeafen() {
+        connect()
+        ui.runOnIdle { app.client.join(1) }
+        ui.waitUntil(5000) { app.client.state.value.self?.channel == 1 }
+        ui.runOnIdle { app.client.deafen(true) }
+        val previous = app.client.state.value.me
+        control("fullOnce")
+        control("drop")
+        ui.waitUntil(10000) { app.client.state.value.reconnectAttempt == 2 }
+        ui.waitUntil(15000) {
+            val state = app.client.state.value
+            state.mediaReady && state.me != previous && state.self?.channel == 1
+        }
+        assertEquals(3, control("stats").getInt("authentications"))
+        val self = requireNotNull(app.client.state.value.self)
+        assertTrue(self.selfMute)
+        assertTrue(self.selfDeaf)
+    }
+
+    @Test
+    fun aFullServerOnFirstLoginIsTerminal() {
+        control("fullOnce")
+        begin()
+        ui.runOnIdle { app.client.answerTrust(true) }
+        ui.waitUntil(5000) { app.client.state.value.status == "disconnected" }
+        assertEquals("Server full", app.client.state.value.error)
+        assertEquals(1, control("stats").getInt("authentications"))
     }
 
     @Test
@@ -221,6 +370,34 @@ class RobustnessTest {
     }
 
     @Test
+    fun aDeletedCallCertificateStopsReconnectWithAnActionableError() {
+        app.identities.create(name, name)
+        try {
+            begin(server.copy(identity = name))
+            ui.runOnIdle { app.client.answerTrust(true) }
+            ui.waitUntil(15000) { app.client.state.value.connected }
+            ui.runOnIdle {
+                val bookmark = app.store.servers.value.single { it.id == name }
+                app.store.saveServer(bookmark.copy(identity = "default"))
+                app.store.deleteIdentity(name)
+            }
+            control("drop")
+            ui.waitUntil(15000) { app.client.state.value.status == "disconnected" }
+            assertEquals(
+                "The selected certificate is missing. Choose an identity in server settings.",
+                app.client.state.value.error,
+            )
+            assertEquals(1, control("stats").getInt("authentications"))
+        } finally {
+            ui.runOnIdle {
+                app.disconnect()
+                app.store.deleteServer(name)
+                if (app.store.identities.value.any { it.id == name }) app.store.deleteIdentity(name)
+            }
+        }
+    }
+
+    @Test
     fun switchingServersWhileConnectedLandsOnTheNewServer() {
         connect()
         val other = server.copy(id = "$name-other", port = 64742)
@@ -276,6 +453,70 @@ class RobustnessTest {
             peer.disconnect()
             ui.runOnIdle { app.store.deleteServer(other.id) }
         }
+    }
+
+    @Test
+    fun aReplacementGuestNeedsReselectionForTextAndPhotos() {
+        connect()
+        val peer = com.alaarab.mutter.protocol.MumbleConnection(app.store, app.identities)
+        val guest = server.copy(id = "$name-peer", username = "Peer")
+        try {
+            peer.connect(guest)
+            ui.waitUntil(15000) { app.client.state.value.someone("Peer") != null }
+            val selected = app.client.state.value.someone("Peer")!!.recipient
+            ui.onNodeWithTag("tab-chat").performClick()
+            ui.onNode(hasContentDescription("Send to ", substring = true)).performClick()
+            ui.onNodeWithText("Peer").performClick()
+            ui.onNodeWithText("Message").performTextInput("private draft")
+            ui.dismissKeyboard()
+            ui.activityRule.scenario.recreate()
+            ui.onNodeWithContentDescription("Send message").assertIsEnabled()
+            ui.onNodeWithContentDescription("Attach photo").assertIsEnabled()
+            peer.disconnect()
+            ui.waitUntil(5000) { app.client.state.value.someone("Peer") == null }
+            peer.connect(guest)
+            ui.waitUntil(15000) { app.client.state.value.someone("Peer") != null }
+            ui.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+            ui.onNodeWithContentDescription("Attach photo").assertIsNotEnabled()
+            for (html in listOf("private draft", photoHtml(byteArrayOf(1, 2, 3)))) {
+                assertEquals("Choose the recipient again.", app.client.sendText(html, selected))
+            }
+            assertFalse(app.client.state.value.messages.any { it.own })
+            ui.onNodeWithContentDescription("Send to Recipient left").performClick()
+            ui.onNodeWithText("Peer").performClick()
+            ui.onNodeWithContentDescription("Send message").assertIsEnabled()
+            ui.onNodeWithContentDescription("Attach photo").assertIsEnabled()
+        } finally {
+            peer.disconnect()
+        }
+    }
+
+    @Test
+    fun chatReusesWelcomeTextAndCachesPhotosWithoutDataUrls() {
+        connect()
+        ui.waitUntil(5000) { app.client.state.value.messages.isNotEmpty() }
+        val state = app.client.state.value
+        assertSame(state.welcome, state.messages.first().html)
+        ui.onNodeWithTag("tab-chat").performClick()
+        val before = decodedImages.snapshot().keys.toSet()
+        repeat(2) { index ->
+            val pixels = IntArray(320 * 320) {
+                kotlin.random.Random.nextInt() or android.graphics.Color.BLACK
+            }
+            val bitmap = Bitmap.createBitmap(pixels, 320, 320, Bitmap.Config.ARGB_8888)
+            val bytes = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, bytes)
+            bitmap.recycle()
+            val html = photoHtml(bytes.toByteArray())
+            assertTrue(html.length > 50_000)
+            assertNull(app.client.sendText(html))
+            ui.waitUntil(5000) { (decodedImages.snapshot().keys - before).size == index + 1 }
+        }
+        ui.onNode(hasScrollToNodeAction()).performScrollToIndex(0)
+        ui.runOnIdle { app.disconnect() }
+        val keys = decodedImages.snapshot().keys - before
+        assertEquals(2, keys.size)
+        assertTrue(keys.all { it.length <= 64 && !it.startsWith("data:") })
     }
 
     @Test
