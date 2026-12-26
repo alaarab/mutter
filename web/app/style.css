@@ -3751,6 +3751,11 @@ body[data-members="off"] #members {
     margin: 0 10px 10px;
   }
 
+  /* Short screens: the header and voice strip leave less room for a draft. */
+  .composer textarea {
+    max-height: clamp(44px, calc(100dvh - 180px), 200px);
+  }
+
   .messages {
     padding-top: 8px;
   }

@@ -665,6 +665,18 @@ test('busy rooms keep tiles, channel counts and chat controls in their own space
     })()`);
     assert.deepEqual(layout, [12, false, true, true], 'every tile reachable at ' + width);
   }
+  // A phone on its side: a long draft scrolls inside the box, and Send stays in reach.
+  await page.send('Emulation.setDeviceMetricsOverride', { width: 640, height: 300, deviceScaleFactor: 1, mobile: true });
+  await page.eval("mutter.showTab('chat')");
+  await page.waitFor("document.body.dataset.layout === 'phone'");
+  const reachable = await page.eval(`(() => {
+    const input = document.querySelector('#chatInput');
+    input.value = Array(10).fill('line').join('\\n');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const composer = document.querySelector('.composer').getBoundingClientRect();
+    return [composer.bottom <= innerHeight, input.scrollHeight > input.clientHeight, input.clientHeight >= 40];
+  })()`);
+  assert.deepEqual(reachable, [true, true, true], 'a long draft on a phone on its side');
   assert.deepEqual(page.errors(), []);
 });
 
