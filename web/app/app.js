@@ -563,6 +563,7 @@ client.addEventListener('users', scheduleRender);
 client.addEventListener('server', scheduleRender);
 share.addEventListener('available', scheduleRender);
 share.addEventListener('state', scheduleRender);
+share.addEventListener('channelchange', () => toast('You stopped sharing', 'leave'));
 for (const eventName of ['cameras', 'feed']) {
   share.addEventListener(eventName, () => {
     if (document.body.dataset.tab === 'voice') {
@@ -614,6 +615,7 @@ function openChannelMenu(anchor, channel) {
 }
 
 function watchUser(user) {
+  if (!share.available.has(user.session)) return;
   share.watch(user.session);
   showTab('screen');
 }
@@ -1322,7 +1324,10 @@ $('shareBtn').onclick = async () => {
     return;
   }
   try {
+    const connection = client.connectionSignal;
+    const channelId = client.myUser?.channelId;
     const permissionError = await globalThis.mutterScreenCapture?.getPermissionError?.().catch(() => null);
+    if (!client.isConnected || connection !== client.connectionSignal || channelId !== client.myUser?.channelId) return;
     if (permissionError) {
       toast(permissionError, 'warn');
       return;
@@ -1497,9 +1502,11 @@ $('micSelect').onchange = async () => {
 };
 $('outSelect').onchange = async () => {
   await audio.setOutputDevice($('outSelect').value);
-  document.querySelectorAll('video.remote').forEach((video) => audio.applySink(video));
   saveSettings();
 };
+audio.addEventListener('output', () => {
+  document.querySelectorAll('video.remote').forEach((video) => audio.applySink(video));
+});
 
 for (const [id, key] of [
   ['turnUrl', 'url'],
@@ -1521,7 +1528,7 @@ $('stunUrl').onchange = () => {
   saveSettings();
 };
 $('shareAudio').onchange = () => {
-  settings.shareAudio = $('shareAudio').checked;
+  share.setShareAudio($('shareAudio').checked);
   saveSettings();
 };
 

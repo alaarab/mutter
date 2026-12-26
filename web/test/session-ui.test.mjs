@@ -7,6 +7,7 @@ import { startEnvironment, openClient, fillConnectForm, trustIfAsked, findUser, 
 import { startFakeServer } from './fake-server.mjs';
 import { frame, MessageType } from '../src/mumble.js';
 import { Writer } from '../src/protobuf.js';
+import { SignalAssembler } from '../src/rtcsignal.js';
 
 const RECORD_ENCODER = `
   window.encoderBitrates = [];
@@ -156,6 +157,71 @@ test('a new channel is named in the app, without window.prompt', { timeout: 60_0
   assert.equal(await page.eval(`document.getElementById('channelDialog').open`), false);
   assert.equal(await page.eval(`!!${channelNamed('Not this one')}`), false);
   assert.deepEqual(page.errors(), []);
+});
+
+test('leaving during the desktop permission check never opens the picker', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const result = await page.eval(`(async () => {
+    const permission = Promise.withResolvers();
+    window.mutterScreenCapture = { getPermissionError: () => permission.promise };
+    let opened = 0;
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      opened++;
+      return document.createElement('canvas').captureStream();
+    };
+    const start = document.getElementById('shareBtn').onclick();
+    mutter.client.disconnect();
+    permission.resolve(null);
+    await start;
+    return { opened, sharing: !!mutter.share.sharing };
+  })()`);
+  assert.deepEqual(result, { opened: 0, sharing: false });
+});
+
+test('a watch requested while paused reaches the sharer once after consent', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment({ chromeArgs: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+  t.after(() => environment.close());
+  const { server } = environment;
+  const viewer = await openClient(environment, 'Viewer');
+  const sharer = await openClient(environment, 'Sharer');
+  await viewer.eval('mutter.client.joinChannel(3)');
+  await viewer.waitFor('mutter.client.myUser.channelId === 3');
+  server.channels.delete(3);
+  server.drop('Viewer');
+  await viewer.waitFor("mutter.client.mediaState === 'paused' && !document.getElementById('resumeMedia').hidden");
+  const sent = t.mock.method(server, 'onPlugin');
+  await sharer.eval(CANVAS_SHARE);
+  await viewer.waitFor('!!document.querySelector(".offer .watch")');
+  await viewer.click('.offer .watch');
+  assert.equal(await viewer.eval('mutter.share.watching.state'), 'paused');
+  await viewer.click('#resumeMedia');
+  await viewer.waitFor(`mutter.share.watching?.state === 'connected' && document.querySelector('video.remote')?.videoWidth === 640`,
+    { timeout: 20_000, label: 'the requested screen plays' });
+  const assembler = new SignalAssembler();
+  const watches = [];
+  for (const { arguments: [user, packet] } of sent.mock.calls) {
+    if (user.name !== 'Viewer') continue;
+    const message = await assembler.push(user.session, packet.data);
+    if (message?.t === 'watch') watches.push(packet.receiverSessions);
+  }
+  assert.deepEqual(watches, [[server.userNamed('Sharer').session]]);
+});
+
+test('an old Watch action closes the profile and keeps chat visible after sharing ends', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment();
+  t.after(() => environment.close());
+  const page = await openClient(environment, 'Alpha');
+  const bravo = await openClient(environment, 'Bravo');
+  await bravo.eval(CANVAS_SHARE);
+  await page.waitFor('mutter.share.available.size === 1 && document.querySelectorAll(".member").length === 2');
+  await page.eval(`[...document.querySelectorAll('.member')].find(member => member.textContent.includes('Bravo')).click()`);
+  await bravo.click('#shareBtn');
+  await page.waitFor('document.getElementById("screenBtn").hidden && !mutter.share.available.size');
+  await page.eval(`[...document.querySelectorAll('#popover .action')].find(button => button.textContent.includes('Watch their screen')).click()`);
+  assert.equal(await page.eval('document.body.dataset.tab'), 'chat');
+  assert.equal(await page.eval('document.getElementById("popover").inert'), true);
 });
 
 test('a relay without its password or a mistyped server does not stop screen sharing', { timeout: 60_000 }, async (t) => {

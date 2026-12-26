@@ -613,6 +613,36 @@ test('unplugging the chosen headset falls back to the defaults and plugging it i
   assert.deepEqual(page.errors(), []);
 });
 
+test('a screen opened without the headset follows output recovery and fallback', { timeout: 60_000 }, async t => {
+  const environment = await startEnvironment({ chromeArgs: ['--disable-features=WebRtcHideLocalIpsWithMdns'] });
+  t.after(() => environment.close());
+  const page = await openWithDevices(environment, 'Headset');
+  const sharer = await openClient(environment, 'Sharer');
+  await page.eval(`(async () => {
+    const setSink = HTMLMediaElement.prototype.setSinkId;
+    HTMLMediaElement.prototype.setSinkId = async function (id) {
+      if (unplugged.has(id)) throw new DOMException('Output missing', 'NotFoundError');
+      return setSink.call(this, id);
+    };
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    window.headset = devices.filter(device => device.kind === 'audiooutput').at(-1).deviceId;
+    await mutter.audio.setOutputDevice(headset);
+    await unplugOutput(headset);
+  })()`);
+  const fallback = `${OUTPUT_IN_USE} === '' && audioContexts.at(-1).state === 'running'`;
+  await page.waitFor(fallback);
+  await sharer.eval('navigator.mediaDevices.getUserMedia({ audio: true, video: true }).then(stream => mutter.share.start({ stream }))');
+  await page.waitFor('mutter.share.available.size === 1');
+  await page.click('.offer .watch');
+  await page.waitFor("mutter.share.watching?.state === 'connected' && mutter.share.watching.stream.getAudioTracks().length", { timeout: 15_000 });
+  await page.eval("window.screenVideo = document.querySelector('video.remote'); true");
+  assert.equal(await page.eval('screenVideo.sinkId'), '');
+  await page.eval('plugIn()');
+  await page.waitFor(`${OUTPUT_IN_USE} === headset && screenVideo.sinkId === headset`, { label: 'voice and screen returned to the headset' });
+  await page.eval('unplugOutput(headset)');
+  await page.waitFor(`${fallback} && screenVideo.sinkId === ''`, { label: 'both outputs fell back again' });
+});
+
 test('the returning output resumes before capture and a busy microphone recovers without another device change', { timeout: 60_000 }, async (t) => {
   const environment = await startEnvironment();
   t.after(() => environment.close());
