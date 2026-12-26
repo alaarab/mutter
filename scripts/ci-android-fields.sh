@@ -27,7 +27,7 @@ mkdir -p "$results" "$work/avd/fields.avd" "$work/apk"
 test -d "$sdk/$image"
 
 commit="$(git rev-parse HEAD)"
-run="$(gh run list -R alaarab/mutter --workflow android.yml --commit "$commit" --event push --status success \
+run="$(gh run list -R alaarab/mutter --workflow android.yml --commit "$commit" --status success \
   --limit 1 --json databaseId --jq '.[0].databaseId')"
 [ -n "$run" ] || { echo "No green android run for $commit" >&2; exit 1; }
 gh run download "$run" -R alaarab/mutter -n mutter-android-debug -D "$work/apk"
