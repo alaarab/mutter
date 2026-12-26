@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -183,7 +182,7 @@ fun IdentitiesScreen(app: MutterApplication) {
                 Modifier.fillMaxWidth(),
                 label = { Text("Certificate password") },
                 textObfuscationMode = TextObfuscationMode.Hidden,
-                keyboardOptions = KeyboardOptions.Default,
+                keyboardOptions = SecretKeyboard,
             )
             OutlinedButton(
                 { picker.launch(arrayOf("application/x-pkcs12", "application/octet-stream")) },

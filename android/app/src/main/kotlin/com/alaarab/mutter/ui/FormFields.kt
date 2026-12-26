@@ -15,6 +15,10 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
+/** Tells the keyboard not to learn, suggest or correct what is typed. */
+internal val SecretKeyboard =
+    KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password)
+
 @Composable
 fun FormField(
     state: TextFieldState,
@@ -41,8 +45,7 @@ fun FormField(
             textStyle = style,
             cursorBrush = cursor,
             textObfuscationMode = TextObfuscationMode.Hidden,
-            keyboardOptions =
-                KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardOptions = SecretKeyboard.copy(imeAction = ImeAction.Done),
             decorator = decorator,
         )
     } else {
