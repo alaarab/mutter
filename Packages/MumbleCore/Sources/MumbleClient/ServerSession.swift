@@ -8,14 +8,24 @@ public enum MediaState: Sendable { case ready, restoring, paused }
 @MainActor
 @Observable
 public final class ServerSession {
-    public internal(set) var mediaState: MediaState = .ready
-    public internal(set) var state: ConnectionState = .disconnected
+    @ObservationIgnored public var onMediaChange: (@MainActor (Int?) -> Void)?
+    public internal(set) var mediaState: MediaState = .ready {
+        didSet { if isConnected && mediaState != oldValue { onMediaChange?(mediaConnection) } }
+    }
+    @ObservationIgnored public var onStateChange: (@MainActor (ConnectionState) -> Void)?
+    public internal(set) var state: ConnectionState = .disconnected {
+        didSet {
+            if isConnected || oldValue == .connected { onMediaChange?(mediaConnection) }
+            if state != oldValue { onStateChange?(state) }
+        }
+    }
     public internal(set) var lastError: ConnectionError?
     public internal(set) var endpoint: ServerEndpoint?
     public internal(set) var serverInfo = ServerInfo()
     public internal(set) var channels: [UInt32: Channel] = [:] {
         didSet { cachedRoster = nil }
     }
+    @ObservationIgnored public var onMembershipChange: (@MainActor () -> Void)?
     public internal(set) var users: [UInt32: User] = [:] {
         didSet { cachedRoster = nil }
     }
@@ -56,6 +66,11 @@ public final class ServerSession {
     }
 
     public var isConnected: Bool { state == .connected }
+    public var mediaConnection: Int? { isConnected && mediaState == .ready ? connectionNumber : nil }
+
+    public func voicePresence(gateOpen: Bool) -> (isTransmitting: Bool, isMediaPaused: Bool) {
+        (gateOpen && mediaConnection != nil, isConnected && mediaState != .ready)
+    }
 
     public var rootChannel: Channel? { channels[Channel.rootID] }
 

@@ -152,6 +152,7 @@ struct VoiceBar: View {
     }
 
     private var statusLine: String {
+        if session.isConnected && session.mediaState != .ready { return "Voice paused" }
         if model.isDeafened { return "Deafened" }
         if model.isMuted { return "Muted" }
         if audio.isTransmitting { return "Transmitting" }

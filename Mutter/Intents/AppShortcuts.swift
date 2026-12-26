@@ -74,8 +74,20 @@ struct MutterShortcuts: AppShortcutsProvider {
             systemImageName: "bolt.fill"
         )
         AppShortcut(
+            intent: MuteIntent(),
+            phrases: ["Mute me in \(.applicationName)"],
+            shortTitle: "Mute",
+            systemImageName: "mic.slash.fill"
+        )
+        AppShortcut(
+            intent: UnmuteIntent(),
+            phrases: ["Unmute me in \(.applicationName)"],
+            shortTitle: "Unmute",
+            systemImageName: "mic.fill"
+        )
+        AppShortcut(
             intent: ToggleMuteIntent(),
-            phrases: ["Toggle mute in \(.applicationName)", "Mute me in \(.applicationName)", "Unmute me in \(.applicationName)"],
+            phrases: ["Toggle mute in \(.applicationName)"],
             shortTitle: "Toggle mute",
             systemImageName: "mic.slash.fill"
         )

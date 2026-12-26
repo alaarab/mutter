@@ -103,6 +103,12 @@ final class NoiseSuppressor {
         return output
     }
 
+    func drain() -> [Float] {
+        guard level != .off, !inputQueue.isEmpty else { return [] }
+        let count = inputQueue.count
+        return Array(process([Float](repeating: 0, count: frameSize)).prefix(count))
+    }
+
     func reset() {
         inputQueue.removeAll(keepingCapacity: true)
         outputQueue.removeAll(keepingCapacity: true)

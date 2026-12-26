@@ -3,16 +3,20 @@ import MediaPlayer
 
 @MainActor
 final class RemoteCommands {
-    var onToggle: (@MainActor () -> Void)?
+    var onCommand: (@MainActor (MuteAction) -> Void)?
     private var targets: [(MPRemoteCommand, Any)] = []
+
+    static func bindings(_ center: MPRemoteCommandCenter) -> [(MPRemoteCommand, MuteAction)] {
+        [(center.togglePlayPauseCommand, .toggle), (center.playCommand, .unmute), (center.pauseCommand, .mute)]
+    }
 
     func activate() {
         guard targets.isEmpty else { return }
         let center = MPRemoteCommandCenter.shared()
-        for command in [center.togglePlayPauseCommand, center.playCommand, center.pauseCommand] {
+        for (command, action) in Self.bindings(center) {
             command.isEnabled = true
             let target = command.addTarget { [weak self] _ in
-                Task { @MainActor in self?.onToggle?() }
+                Task { @MainActor in self?.onCommand?(action) }
                 return .success
             }
             targets.append((command, target))
@@ -28,12 +32,13 @@ final class RemoteCommands {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
-    func setNowPlaying(server: String, channel: String, muted: Bool, speakers: [String]) {
+    func setNowPlaying(server: String, channel: String, muted: Bool, isPlaying: Bool, speakers: [String]) {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: channel.isEmpty ? server : "# \(channel)",
             MPMediaItemPropertyArtist: speakers.isEmpty ? server : "\(server) · \(speakers.joined(separator: ", "))",
             MPNowPlayingInfoPropertyIsLiveStream: true,
-            MPNowPlayingInfoPropertyPlaybackRate: muted ? 0.0 : 1.0,
+            // A headset sends Play while this is 0 and Pause while it is 1.
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
         ]
         info[MPMediaItemPropertyAlbumTitle] = muted ? "Muted" : "Live"
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

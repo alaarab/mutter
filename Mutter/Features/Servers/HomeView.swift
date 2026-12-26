@@ -134,7 +134,7 @@ struct HomeView: View {
                 }
             }
             .refreshable { await model.servers.refreshStatus() }
-            .task {
+            .task(id: model.servers.servers.map(\.endpoint)) {
                 await model.servers.refreshStatus()
             }
             .onAppear {

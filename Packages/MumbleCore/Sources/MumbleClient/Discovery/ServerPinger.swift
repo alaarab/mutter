@@ -7,6 +7,12 @@ public struct ServerPingResult: Hashable, Sendable {
     public var users: UInt32
     public var maxUsers: UInt32
     public var latencyMs: Double
+
+    public init(users: UInt32, maxUsers: UInt32, latencyMs: Double) {
+        self.users = users
+        self.maxUsers = maxUsers
+        self.latencyMs = latencyMs
+    }
 }
 
 public enum ServerPinger {

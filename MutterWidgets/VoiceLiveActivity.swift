@@ -13,7 +13,7 @@ struct VoiceLiveActivity: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(context.attributes.serverName)
+                        Text(context.attributes.displayName(for: context.state))
                             .font(.custom(BrandFont.display, size: 15).weight(.bold))
                             .lineLimit(1)
                         Text("# \(context.state.channelName)")
@@ -27,7 +27,7 @@ struct VoiceLiveActivity: Widget {
                     if !context.isStale {
                         HStack(spacing: 8) {
                             MuteButton(state: context.state)
-                            TalkButton(state: context.state)
+                            if context.state.isMediaPaused != true { TalkButton(state: context.state) }
                         }
                     }
                 }
@@ -40,7 +40,7 @@ struct VoiceLiveActivity: Widget {
                     .foregroundStyle(context.isStale || context.state.speakers.isEmpty ? context.state.color(\.muted) : context.state.color(\.speaking))
                     .symbolEffect(.variableColor.iterative, isActive: !context.isStale && !context.state.speakers.isEmpty)
             } compactTrailing: {
-                if context.isStale {
+                if context.isStale || context.state.isMediaPaused == true {
                     Image(systemName: "pause.circle").foregroundStyle(context.state.color(\.muted))
                 } else if context.state.isReconnecting == true {
                     Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(context.state.color(\.warn))
@@ -52,7 +52,7 @@ struct VoiceLiveActivity: Widget {
                     Text("\(context.state.onlineCount)").font(.caption2.weight(.semibold)).foregroundStyle(context.state.color(\.muted))
                 }
             } minimal: {
-                if context.isStale {
+                if context.isStale || context.state.isMediaPaused == true || context.state.isReconnecting == true {
                     Image(systemName: "waveform.slash").foregroundStyle(context.state.color(\.muted))
                 } else {
                     Image(systemName: context.state.isMuted ? "mic.slash.fill" : "waveform")
@@ -78,7 +78,7 @@ private struct LockScreenView: View {
             .frame(width: 44, height: 44)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(context.attributes.serverName)
+                Text(context.attributes.displayName(for: context.state))
                     .font(.custom(BrandFont.display, size: 16).weight(.bold))
                     .foregroundStyle(context.state.color(\.ink))
                     .lineLimit(1)
@@ -91,7 +91,7 @@ private struct LockScreenView: View {
             Spacer(minLength: 6)
             if !context.isStale {
                 MuteButton(state: context.state)
-                TalkButton(state: context.state)
+                if context.state.isMediaPaused != true { TalkButton(state: context.state) }
             }
         }
         .padding(14)
@@ -108,6 +108,8 @@ private struct SpeakersLine: View {
                 Label("Not updating · open Mutter", systemImage: "pause.circle").foregroundStyle(state.color(\.muted))
             } else if state.isReconnecting == true {
                 Label("Reconnecting…", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(state.color(\.warn))
+            } else if state.isMediaPaused == true {
+                Label("Voice paused · open Mutter", systemImage: "pause.circle").foregroundStyle(state.color(\.warn))
             } else if state.isDeafened {
                 Label("Deafened", systemImage: "speaker.slash.fill").foregroundStyle(state.color(\.danger))
             } else if state.isTransmitting {
@@ -127,7 +129,7 @@ private struct MuteButton: View {
     let state: VoiceActivityAttributes.ContentState
 
     var body: some View {
-        Button(intent: ToggleMuteIntent()) {
+        state.microphoneButton {
             Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
                 .font(.icon(16, .semibold))
                 .frame(width: 40, height: 40)
@@ -142,18 +144,35 @@ private struct TalkButton: View {
     let state: VoiceActivityAttributes.ContentState
 
     var body: some View {
-        Button(intent: ToggleTalkIntent()) {
-            Image(systemName: state.isPushToTalk ? "hand.tap.fill" : "waveform")
-                .font(.icon(16, .semibold))
-                .frame(width: 40, height: 40)
-                .foregroundStyle(state.isTransmitting ? state.color(\.onStatus) : state.color(\.ink))
-                .background(state.isTransmitting ? state.color(\.speaking) : state.color(\.elevated), in: Circle())
+        Group {
+            if state.isPushToTalk {
+                Button(intent: ToggleTalkIntent()) { icon }
+            } else {
+                state.microphoneButton { icon }
+            }
         }
         .buttonStyle(.plain)
+    }
+
+    private var icon: some View {
+        Image(systemName: state.isPushToTalk ? "hand.tap.fill" : "waveform")
+            .font(.icon(16, .semibold))
+            .frame(width: 40, height: 40)
+            .foregroundStyle(state.isTransmitting ? state.color(\.onStatus) : state.color(\.ink))
+            .background(state.isTransmitting ? state.color(\.speaking) : state.color(\.elevated), in: Circle())
     }
 }
 
 private extension VoiceActivityAttributes.ContentState {
+    @MainActor @ViewBuilder
+    func microphoneButton<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        if MuteAction(displayedMuted: isMuted) == .mute {
+            Button(intent: MuteIntent(), label: label)
+        } else {
+            Button(intent: UnmuteIntent(), label: label)
+        }
+    }
+
     func color(_ key: KeyPath<ThemeColors, UInt32>) -> Color {
         let style = theme.flatMap(ThemeStyle.init(rawValue:)) ?? .defaultStyle
         return Color(hex: style.palette.dark[keyPath: key])

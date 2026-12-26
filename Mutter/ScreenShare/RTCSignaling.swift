@@ -180,28 +180,33 @@ final class SignalSender {
     private static let maximumQueuedFragments = 60
 
     private struct QueuedFragment {
-        let receivers: [UInt32]
+        var receivers: [UInt32]
         let data: Data
         let messageNumber: Int
         /// An announce or a stop is sent only once, so it never makes room for the rest.
         let isEssential: Bool
         let replaces: String?
         let scope: String?
+        let canSend: ((Date) -> Bool)?
     }
 
     private let transmit: @MainActor ([UInt32], Data) -> Void
+    private let currentTime: () -> Date
     private var fragmenter = SignalFragmenter()
     private var tokens = SignalSender.burst
-    private var lastRefill = Date()
+    private var lastRefill: Date
     private var queue: [QueuedFragment] = []
     private var nextMessageNumber = 0
     private var drainTask: Task<Void, Never>?
 
-    init(transmit: @escaping @MainActor ([UInt32], Data) -> Void) {
+    init(now: @escaping () -> Date = Date.init, transmit: @escaping @MainActor ([UInt32], Data) -> Void) {
+        currentTime = now
+        lastRefill = now()
         self.transmit = transmit
     }
 
-    func send(_ message: SignalMessage, to receivers: [UInt32], replacing replaces: String? = nil, scope: String? = nil) {
+    func send(_ message: SignalMessage, to receivers: [UInt32], replacing replaces: String? = nil, scope: String? = nil,
+              canSend: ((Date) -> Bool)? = nil) {
         guard !receivers.isEmpty, let fragments = try? fragmenter.fragments(for: message) else { return }
         let messageNumber = nextMessageNumber
         nextMessageNumber += 1
@@ -211,7 +216,7 @@ final class SignalSender {
         let isEssential = message.kind == .announce || message.kind == .stop
         for fragment in fragments {
             queue.append(QueuedFragment(receivers: receivers, data: fragment, messageNumber: messageNumber,
-                                        isEssential: isEssential, replaces: replaces, scope: scope))
+                                        isEssential: isEssential, replaces: replaces, scope: scope, canSend: canSend))
         }
         while queue.count > Self.maximumQueuedFragments, let oldest = queue.first(where: { !$0.isEssential })?.messageNumber {
             queue.removeAll { $0.messageNumber == oldest }
@@ -223,6 +228,13 @@ final class SignalSender {
         queue.removeAll { $0.scope == scope }
     }
 
+    func cancel(scope: String, to departed: Set<UInt32>) {
+        for index in queue.indices where queue[index].scope == scope {
+            queue[index].receivers.removeAll(where: departed.contains)
+        }
+        queue.removeAll { $0.receivers.isEmpty }
+    }
+
     func reset() {
         queue.removeAll()
         drainTask?.cancel()
@@ -230,12 +242,12 @@ final class SignalSender {
         tokens = Self.burst
     }
 
-    private func drain() {
-        let now = Date()
+    func drain() {
+        let now = currentTime()
         tokens = min(Self.burst, tokens + now.timeIntervalSince(lastRefill) * Self.ratePerSecond)
         lastRefill = now
-        while tokens >= 1, !queue.isEmpty {
-            let item = queue.removeFirst()
+        while tokens >= 1, let index = queue.firstIndex(where: { $0.canSend?(now) ?? true }) {
+            let item = queue.remove(at: index)
             transmit(item.receivers, item.data)
             tokens -= 1
         }

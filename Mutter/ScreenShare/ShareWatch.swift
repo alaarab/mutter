@@ -16,7 +16,8 @@ final class ShareWatch: NSObject {
 
     @ObservationIgnored private let sender: SignalSender
     @ObservationIgnored private let configuration: () -> RTCConfiguration
-    @ObservationIgnored private let onFailure: (ShareWatch) -> Void
+    @ObservationIgnored private(set) var deadline: Timer?
+    @ObservationIgnored private var sentWatch = false
     @ObservationIgnored private var peerConnection: RTCPeerConnection?
     @ObservationIgnored private var statsTimer: Timer?
     @ObservationIgnored private var lastBytes: UInt64 = 0
@@ -31,17 +32,30 @@ final class ShareWatch: NSObject {
     private static let gatheringPollNanoseconds: UInt64 = 50_000_000
     private static let maximumQueuedCandidates = 256
 
-    init(share: ActiveShare, sender: SignalSender, configuration: @escaping () -> RTCConfiguration, onFailure: @escaping (ShareWatch) -> Void) {
+    init(share: ActiveShare, sender: SignalSender, configuration: @escaping () -> RTCConfiguration) {
         self.share = share
         self.sender = sender
         self.configuration = configuration
-        self.onFailure = onFailure
         super.init()
     }
 
-    func start() {
+    func start(allow: @escaping (Date) -> Bool) {
         DiagnosticsLog.shared.add("share", "watching \(share.title)")
-        sender.send(.watch(share.id, tag: tag), to: [share.sender])
+        deadline = Timer.scheduledTimer(withTimeInterval: 25, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isClosed, !self.isLive else { return }
+                self.error = "Timed out connecting to the sharer."
+                self.connectionState = "Connection failed"
+                self.close(sendLeave: true)
+            }
+        }
+        sender.send(.watch(share.id, tag: tag), to: [share.sender], scope: localCandidates.scope) { [weak self] now in
+            guard let self, !self.isClosed else { return false }
+            if self.sentWatch { return true }
+            self.sentWatch = allow(now)
+            self.connectionState = self.sentWatch ? "Connecting…" : "Retrying shortly…"
+            return self.sentWatch
+        }
     }
 
     func refresh(_ updated: ActiveShare) {
@@ -49,7 +63,7 @@ final class ShareWatch: NSObject {
     }
 
     func receiveOffer(_ message: SignalMessage) {
-        guard let sdp = message.sdp else { return }
+        guard !isClosed, sentWatch, let sdp = message.sdp else { return }
         guard !message.isForAnotherWatch(than: tag) else {
             DiagnosticsLog.shared.add("share", "ignored an offer for an earlier watch")
             return
@@ -58,6 +72,7 @@ final class ShareWatch: NSObject {
     }
 
     func receiveCandidates(_ candidates: [ICECandidateInit]) {
+        guard !isClosed, sentWatch else { return }
         let accepted = candidates.prefix(Self.maximumQueuedCandidates).filter { $0.candidate.utf8.count <= 4096 }
         if let peerConnection, remoteDescriptionSet {
             addCandidates(accepted, to: peerConnection)
@@ -70,11 +85,13 @@ final class ShareWatch: NSObject {
     func close(sendLeave: Bool) {
         guard !isClosed else { return }
         isClosed = true
+        deadline?.invalidate()
+        deadline = nil
         sender.cancel(scope: localCandidates.scope)
         localCandidates.cancel()
         pendingCandidates.removeAll()
         remoteDescriptionSet = false
-        if sendLeave { sender.send(.leave(share.id), to: [share.sender]) }
+        if sendLeave && sentWatch { sender.send(.leave(share.id), to: [share.sender]) }
         statsTimer?.invalidate()
         statsTimer = nil
         peerConnection?.close()
@@ -103,6 +120,7 @@ final class ShareWatch: NSObject {
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let connection = ScreenShareModel.factory.peerConnection(with: configuration(), constraints: constraints, delegate: self) else {
             error = "Couldn't start the viewer."
+            close(sendLeave: true)
             return
         }
         peerConnection = connection
@@ -134,7 +152,7 @@ final class ShareWatch: NSObject {
             guard isCurrent(connection) else { return }
             self.error = error.localizedDescription
             DiagnosticsLog.shared.add("share", "answer failed: \(error.localizedDescription)")
-            onFailure(self)
+            close(sendLeave: true)
         }
     }
 
@@ -200,7 +218,10 @@ final class ShareWatch: NSObject {
         let label: String
         switch newState {
         case .checking: label = "Connecting…"
-        case .connected, .completed: label = "Live"
+        case .connected, .completed:
+            deadline?.invalidate()
+            deadline = nil
+            label = "Live"
         case .disconnected: label = "Reconnecting…"
         case .failed: label = "Connection failed"
         case .closed: label = "Closed"

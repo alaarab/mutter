@@ -273,7 +273,7 @@ struct ScreenShareViewer: View {
             .ignoresSafeArea()
             if let spotlight, spotlight.videoTrack == nil || !spotlight.isLive {
                 ShareConnectingState(watch: spotlight, overVideo: spotlight.videoTrack != nil)
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(spotlight.error != nil)
             }
             VStack(spacing: 0) {
                 topBar(spotlight: spotlight)
@@ -407,6 +407,7 @@ struct ScreenShareViewer: View {
 }
 
 private struct ShareConnectingState: View {
+    @Environment(AppModel.self) private var model
     let watch: ShareWatch
     var overVideo = false
 
@@ -417,6 +418,11 @@ private struct ShareConnectingState: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
+            if watch.error != nil {
+                Button("Retry") { model.screenShare.watch(watch.share) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.screenShare.canWatch(watch.share))
+            }
         }
         .padding(.horizontal, overVideo ? 20 : 32)
         .padding(.vertical, overVideo ? 14 : 0)
