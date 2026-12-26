@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.net.Uri
 import android.text.InputType
+import android.view.KeyCharacterMap
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inspector.WindowInspector
 import android.view.inputmethod.EditorInfo
@@ -94,6 +95,22 @@ class TextFieldsTest {
         return connection!!
     }
 
+    /**
+     * Hands key presses to the focused window. Not through the phone's keyboard app: after this
+     * much fast typing it is seconds behind and writes into a connection that a sent message has
+     * already closed, so Android drops the letters before the app could see them.
+     */
+    private fun pressKeys(text: String) {
+        val keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())
+        assertNotNull("No keys for this text", keys)
+        ime()
+        ui.runOnUiThread {
+            val window = WindowInspector.getGlobalWindowViews().first { it.hasWindowFocus() }
+            keys.forEach { window.dispatchKeyEvent(it) }
+        }
+        ui.waitForIdle()
+    }
+
     /** Composes every word letter by letter without waiting for the screen in between. */
     private fun InputConnection.swiftly(text: String) =
         ui.runOnUiThread {
@@ -152,7 +169,7 @@ class TextFieldsTest {
 
         // Plain key events, as from a hardware keyboard.
         ui.waitUntil(5000) { app.client.textAvailable }
-        instrumentation.sendStringSync("the quick brown fox 0123456789")
+        pressKeys("the quick brown fox 0123456789")
         ui.waitForIdle()
         assertEquals("the quick brown fox 0123456789", field.shown())
         ui.onNodeWithContentDescription("Send message").performClick()
@@ -190,7 +207,7 @@ class TextFieldsTest {
         val field = hasContentDescription("Password (optional)") and hasSetTextAction()
         scrollTo(field).performClick()
         assertKeyboardTreatsItAsAPassword()
-        instrumentation.sendStringSync(PASSWORD)
+        pressKeys(PASSWORD)
         ui.waitForIdle()
         assertHidden(ui.onNode(field), PASSWORD.length)
         rotate(landscape = true)
@@ -210,11 +227,12 @@ class TextFieldsTest {
         scrollTo(hasText("Screen viewer")).performClick()
         val name = "relay-user-with-a-long-name-0123456789"
         scrollTo(hasText("TURN username") and hasSetTextAction()).performClick()
-        instrumentation.sendStringSync(name)
+        pressKeys(name)
+        assertEquals(name, ui.onNode(hasText("TURN username") and hasSetTextAction()).shown())
         ui.waitUntil(5000) { app.store.settings.value.turnUser == name }
         scrollTo(hasText("TURN password") and hasSetTextAction()).performClick()
         assertKeyboardTreatsItAsAPassword()
-        instrumentation.sendStringSync(PASSWORD)
+        pressKeys(PASSWORD)
         ui.waitUntil(5000) { app.store.settings.value.turnPassword == PASSWORD }
         assertHidden(ui.onNode(hasText("TURN password") and hasSetTextAction()), PASSWORD.length)
         assertEquals(name, app.store.settings.value.turnUser)
@@ -249,10 +267,11 @@ class TextFieldsTest {
             val before = app.store.identities.value.size
 
             scrollTo(name).performClick()
-            instrumentation.sendStringSync("Typed identity")
+            pressKeys("Typed identity")
+            assertEquals("Typed identity", ui.onNode(name).shown())
             scrollTo(secret).performClick()
             assertKeyboardTreatsItAsAPassword()
-            instrumentation.sendStringSync("wrong")
+            pressKeys("wrong")
             scrollTo(hasText("Choose certificate file")).performClick()
             ui.waitUntil(5000) { picker.hits == 1 }
             ui.waitForIdle()
@@ -264,7 +283,7 @@ class TextFieldsTest {
 
             scrollTo(secret).performTextClearance()
             scrollTo(secret).performClick()
-            instrumentation.sendStringSync(PASSWORD)
+            pressKeys(PASSWORD)
             ui.waitForIdle()
             assertHidden(scrollTo(secret), PASSWORD.length)
             rotate(landscape = true)
