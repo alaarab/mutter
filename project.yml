@@ -213,9 +213,20 @@ targets:
     platform: iOS
     sources:
       - path: Packages/MumbleCore/Tests/MumbleClientTests
+      - path: MutterTests
+      - path: Mutter/App/DiagnosticsLog.swift
+      - path: Mutter/Audio/RemoteCommands.swift
+      - path: Mutter/Shared/IntentBridge.swift
+      - path: Mutter/ScreenShare/BroadcastFrames.swift
+      - path: Mutter/ScreenShare/ICECandidateBatcher.swift
+      - path: Mutter/ScreenShare/RTCSignaling.swift
+      - path: Mutter/ScreenShare/ScreenShareModel.swift
+      - path: Mutter/ScreenShare/ShareWatch.swift
     dependencies:
       - package: MumbleCore
         product: MumbleClient
+      - package: WebRTC
+        product: WebRTC
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

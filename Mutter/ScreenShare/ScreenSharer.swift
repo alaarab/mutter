@@ -31,14 +31,12 @@ final class ScreenSharer: NSObject {
     @ObservationIgnored private let sender: SignalSender
     @ObservationIgnored private let configuration: () -> RTCConfiguration
     @ObservationIgnored private let receiver = BroadcastReceiver()
-    @ObservationIgnored private var watchLimiter = ShareWatchLimiter()
     @ObservationIgnored private var videoSource: RTCVideoSource?
     @ObservationIgnored private var videoCapturer: RTCVideoCapturer?
     @ObservationIgnored private var videoTrack: RTCVideoTrack?
-    @ObservationIgnored private var announced: Set<UInt32> = []
+    @ObservationIgnored private var audience: ShareAudience?
     @ObservationIgnored private var viewers: [UInt32: ViewerConnection] = [:]
     @ObservationIgnored private var membershipTimer: Timer?
-    @ObservationIgnored private var broadcastConnected = false
 
     static let title = "iPhone screen"
     private static let shareIdLength = 8
@@ -105,7 +103,6 @@ final class ScreenSharer: NSObject {
         stop()
         receiver.stop()
         isReady = false
-        broadcastConnected = false
     }
 
     func stop() {
@@ -117,12 +114,14 @@ final class ScreenSharer: NSObject {
         guard let current = sharing, message.id == current.id else { return }
         switch message.kind {
         case .watch:
-            Task { await offer(to: session, shareId: current.id, tag: message.watchTag) }
+            audience?.watch(session) { [weak self] in
+                await self?.offer(to: session, shareId: current.id, tag: message.watchTag)
+            }
         case .answer:
             guard let sdp = message.sdp, !message.isForAnotherWatch(than: viewers[session]?.watchTag) else { return }
             answer(from: session, sdp: sdp)
         case .leave:
-            closeViewer(session)
+            audience?.leave(session)
             publishViewerCount()
         case .ice:
             guard let viewer = viewers[session] else { return }
@@ -138,9 +137,17 @@ final class ScreenSharer: NSObject {
     }
 
     private func broadcastDidConnect() {
-        broadcastConnected = true
         problem = nil
-        guard client.session.state == .connected else {
+        audience = ShareAudience(session: client.session, sender: sender, onMove: { [weak self] in
+            self?.stop()
+            let notice = "You stopped sharing your screen because you changed channels."
+            self?.problem = notice
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                if self?.problem == notice { self?.problem = nil }
+            }
+        }, closeViewer: { [weak self] in self?.closeViewer($0) })
+        guard audience != nil else {
             problem = "Connect to a server before sharing your screen."
             receiver.disconnectClient()
             return
@@ -149,13 +156,12 @@ final class ScreenSharer: NSObject {
     }
 
     private func broadcastDidDisconnect() {
-        broadcastConnected = false
         DiagnosticsLog.shared.add("share", "broadcast extension disconnected")
         endSharing()
     }
 
     private func beginSharing(width: Int, height: Int) {
-        guard broadcastConnected, sharing == nil, client.session.state == .connected else { return }
+        guard let audience, sharing == nil, client.session.state == .connected else { return }
         let source = Self.factory.videoSource(forScreenCast: true)
         let capturer = RTCVideoCapturer(delegate: source)
         let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(Self.shareIdLength))
@@ -164,9 +170,14 @@ final class ScreenSharer: NSObject {
         videoCapturer = capturer
         videoTrack = track
         sharing = OwnScreenShare(id: id, width: width, height: height, viewers: 0)
-        announced = []
-        watchLimiter.reset()
-        announce(to: channelMembers())
+        var message = SignalMessage(kind: .announce, id: id)
+        message.shareKind = "screen"
+        message.title = Self.title
+        message.width = width
+        message.height = height
+        message.audio = false
+        audience.start(message)
+        guard sharing != nil else { return }
         membershipTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.followMembership() }
         }
@@ -174,12 +185,11 @@ final class ScreenSharer: NSObject {
     }
 
     private func endSharing() {
-        guard let current = sharing else { return }
-        sender.send(SignalMessage(kind: .stop, id: current.id), to: Array(announced))
-        for session in Array(viewers.keys) { closeViewer(session) }
+        audience?.stop()
+        audience = nil
+        guard sharing != nil else { return }
         membershipTimer?.invalidate()
         membershipTimer = nil
-        announced = []
         videoTrack = nil
         videoCapturer = nil
         videoSource = nil
@@ -187,53 +197,18 @@ final class ScreenSharer: NSObject {
         DiagnosticsLog.shared.add("share", "stopped sharing the screen")
     }
 
-    private func channelMembers() -> [UInt32] {
-        guard client.session.mediaState == .ready, let me = client.session.mySession, let channel = client.session.users[me]?.channelID else { return [] }
-        return client.session.users.values
-            .filter { $0.session != me && $0.channelID == channel }
-            .map(\.session)
-    }
-
-    private func isChannelMember(_ session: UInt32) -> Bool {
-        channelMembers().contains(session)
-    }
-
-    private func announce(to recipients: [UInt32]) {
-        guard let current = sharing, !recipients.isEmpty else { return }
-        announced.formUnion(recipients)
-        var message = SignalMessage(kind: .announce, id: current.id)
-        message.shareKind = "screen"
-        message.title = Self.title
-        message.width = current.width
-        message.height = current.height
-        message.audio = false
-        sender.send(message, to: recipients)
-    }
-
-    private func followMembership() {
-        guard let current = sharing else { return }
-        guard client.session.state == .connected else {
+    func followMembership() {
+        guard let audience else { return }
+        guard client.session.isConnected, client.session.me != nil else {
             stop()
             return
         }
-        let members = Set(channelMembers())
-        watchLimiter.forgetAll(except: Set(client.session.users.keys))
-        let departed = announced.subtracting(members)
-        if !departed.isEmpty {
-            announced.subtract(departed)
-            sender.send(SignalMessage(kind: .stop, id: current.id), to: Array(departed))
-        }
-        for session in viewers.keys where !members.contains(session) {
-            closeViewer(session)
-        }
-        announce(to: Array(members.subtracting(announced)))
+        audience.followMembership()
         publishViewerCount()
     }
 
     private func offer(to session: UInt32, shareId: String, tag: Int64?) async {
-        guard sharing?.id == shareId, let track = videoTrack, isChannelMember(session), watchLimiter.allow(session) else { return }
-        announced.insert(session)
-        closeViewer(session)
+        guard sharing?.id == shareId, let track = videoTrack else { return }
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let connection = Self.factory.peerConnection(with: configuration(), constraints: constraints, delegate: self) else { return }
         let viewer = ViewerConnection(connection: connection, watchTag: tag)

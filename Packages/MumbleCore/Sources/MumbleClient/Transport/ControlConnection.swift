@@ -5,7 +5,16 @@ import Security
 import CryptoKit
 import MumbleProtocol
 
-final class ControlConnection {
+protocol ControlTransport: AnyObject {
+    var bytesIn: UInt64 { get }
+    var bytesOut: UInt64 { get }
+    var onEvent: ((ControlConnection.Event) -> Void)? { get set }
+    func start()
+    func send(_ data: Data, written: (() -> Void)?)
+    func cancel()
+}
+
+final class ControlConnection: ControlTransport {
     enum Event {
         case ready
         case frame(ControlFrame)

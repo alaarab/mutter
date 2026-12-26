@@ -1,8 +1,15 @@
-import ActivityKit
 import Foundation
 
-struct VoiceActivityAttributes: ActivityAttributes {
+struct VoiceActivityAttributes: Codable {
+    // Older activities stored the name only in their immutable attributes.
+    var serverName: String?
+
+    func displayName(for state: ContentState) -> String {
+        state.serverName ?? serverName ?? "Mutter"
+    }
+
     struct ContentState: Codable, Hashable {
+        var serverName: String?
         var channelName: String
         var speakers: [String]
         var isMuted: Bool
@@ -13,7 +20,12 @@ struct VoiceActivityAttributes: ActivityAttributes {
         var isWhispering: Bool
         var theme: String? = nil
         var isReconnecting: Bool? = nil
+        var isMediaPaused: Bool? = nil
     }
-
-    var serverName: String
 }
+
+#if os(iOS)
+import ActivityKit
+
+extension VoiceActivityAttributes: ActivityAttributes {}
+#endif

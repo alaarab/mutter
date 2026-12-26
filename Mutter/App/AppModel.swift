@@ -28,6 +28,7 @@ final class AppModel {
     private(set) var activeServer: SavedServer?
     var isSessionMinimized = false
     private(set) var whisperTarget: WhisperTarget?
+    private var whisperID: VoiceTargetID = .normal
     var isWhisperMode = false { didSet { syncTransmitTarget() } }
     private(set) var isWhisperHeld = false
 
@@ -59,6 +60,16 @@ final class AppModel {
         screenShare = viewer
         screenSharer = ScreenSharer(client: client, sender: viewer.sender) { viewer.makeConfiguration() }
         client.voiceSink = audio
+        session.onStateChange = { [weak self] state in self?.sessionStateDidChange(state) }
+        session.onMembershipChange = { [weak self] in
+            guard let self else { return }
+            screenSharer.followMembership()
+            if !screenShare.shares.isEmpty { screenShare.pruneDepartedSharers() }
+        }
+        session.onMediaChange = { [weak self] connection in
+            self?.audio.mediaConnection = connection
+            self?.refreshPresence(immediate: true)
+        }
         client.prepareMessageForDisplay = { html in HTMLText.prepareInBackground(html) }
         AppModel.shared = self
         client.onPluginData = { [weak self] plugin in
@@ -95,8 +106,8 @@ final class AppModel {
             }
         }
         let client = self.client
-        audio.onEncodedPacket = { data, frames, terminator, target in
-            client.sendAudio(opus: data, frameCount: frames, isTerminator: terminator, target: target)
+        audio.onEncodedPacket = { data, frames, terminator, target, connection in
+            client.sendAudio(opus: data, frameCount: frames, isTerminator: terminator, target: target, connection: connection)
         }
         audio.onTransmitChanged = { [weak self] on in
             Task { @MainActor in
@@ -111,9 +122,9 @@ final class AppModel {
         IntentBridge.shared.handler = { [weak self] action in
             guard let self else { return }
             switch action {
-            case .toggleMute: self.toggleMute()
+            case .microphone(let action): self.applyMute(action)
             case .toggleDeafen: self.toggleDeafen()
-            case .toggleTalk: self.toggleTalk()
+            case .toggleTalk: self.applyTalk(.toggle)
             case .disconnect:
                 self.disconnect()
                 return
@@ -122,11 +133,11 @@ final class AppModel {
             // hand it the new state first rather than on the next refresh.
             await self.refreshPresence(immediate: true)?.value
         }
-        remote.onToggle = { [weak self] in
+        remote.onCommand = { [weak self] action in
             guard let self else { return }
             switch self.settings.headsetButtonAction {
-            case .toggleMute: self.toggleMute()
-            case .toggleTalk: self.toggleTalk()
+            case .toggleMute: self.applyMute(action)
+            case .toggleTalk: self.applyTalk(action)
             case .nothing: return
             }
             self.refreshPresence(immediate: true)
@@ -134,22 +145,35 @@ final class AppModel {
         applyAudioSettings()
     }
 
+    func saveServer(_ server: SavedServer, password: String, connect: Bool) -> Bool {
+        // Save & connect compares the new credentials with the ones used to join.
+        if connect { return servers.save(server, password: password) }
+        return servers.save(server, password: password, defaultUsername: settings.defaultUsername,
+                            defaultIdentityID: settings.defaultIdentityID, updating: &activeServer, client: client)
+    }
+
     func connect(_ server: SavedServer) {
-        var target = server
-        if target.username.isEmpty { target.username = settings.defaultUsername.isEmpty ? "Mutter" : settings.defaultUsername }
-        if session.state.isActive, activeServer?.joinsLike(target) == true {
+        let target = servers.connectionTarget(server, defaultUsername: settings.defaultUsername,
+                                              defaultIdentityID: settings.defaultIdentityID)
+        let action = target.joinAction(current: activeServer, state: session.state, lost: isShowingLostSession)
+        let replacing = session.state.isActive && activeServer?.sameAccount(as: target) == true
+        if action != .connect || replacing {
+            activeServer = target
+            if action == .connect { stopTalking() }
+            client.replaceCredentials(for: target.endpoint, username: target.username,
+                                      password: servers.password(for: target), tokens: target.tokens,
+                                      reconnect: action == .connect)
             isSessionMinimized = false
-            client.reconnectNow()
+            if action == .retry { retryConnection() }
+            if action == .reconnect { client.reconnectNow() }
             return
         }
-        var options = ConnectionOptions(username: target.username, password: servers.password(for: target))
-        options.tokens = target.tokens
-        options.expectedFingerprint = target.certificateFingerprint ?? servers.pinnedFingerprint(for: target.endpoint)
+        var options = servers.connectionOptions(for: target)
         options.osVersion = UIDevice.current.systemVersion
         options.clientRelease = "Mutter \(Bundle.main.shortVersion ?? "0.1")"
         options.selfDeaf = settings.rememberedSelfDeaf
         options.selfMute = settings.rememberedSelfMute || settings.rememberedSelfDeaf
-        if let identityID = target.identityID ?? settings.defaultIdentityID,
+        if let identityID = target.identityID,
            let identity = identities.first(where: { $0.id == identityID }) {
             guard let secIdentity = IdentityStore.shared.secIdentity(for: identity) else {
                 reloadIdentities()
@@ -157,7 +181,7 @@ final class AppModel {
                 return
             }
             options.identity = secIdentity
-        } else if target.identityID != nil {
+        } else if server.identityID != nil {
             connectionProblem = "The certificate chosen for this server was deleted. Edit the server to choose another one."
             return
         }
@@ -175,17 +199,12 @@ final class AppModel {
         stopTalking()
         endShares()
         client.connect(to: target.endpoint, options: options)
+        whisperTarget?.register(whisperID, with: client)
     }
 
     func quickConnect(host: String, port: UInt16, username: String) {
         let endpoint = ServerEndpoint(host: host, port: port)
-        if let existing = servers.server(for: endpoint, username: username) {
-            connect(existing)
-            return
-        }
-        let server = SavedServer(name: "", host: host, port: port, username: username, isFavorite: false)
-        servers.upsert(server)
-        connect(server)
+        connect(servers.quickConnectServer(for: endpoint, username: username, defaultUsername: settings.defaultUsername))
     }
 
     var isShowingLostSession: Bool {
@@ -210,18 +229,22 @@ final class AppModel {
         stopPresence()
     }
 
-    func sessionStateDidChange(_ state: ConnectionState) {
+    private func sessionStateDidChange(_ state: ConnectionState) {
         DiagnosticsLog.shared.add("connection", "state → \(state)\(session.lastError.map { " (\($0))" } ?? "")")
         switch state {
         case .connected:
-            if let server = activeServer { servers.markConnected(server.id) }
+            guard let server = activeServer else { return }
+            servers.markConnected(server.id)
+            // A reconnect has used whatever was saved since.
+            let saved = servers.connectionTarget(server, defaultUsername: settings.defaultUsername,
+                                                 defaultIdentityID: settings.defaultIdentityID)
+            if saved.sameAccount(as: server) { activeServer = saved }
             applyAudioSettings()
             applyShareSettings()
             screenSharer.prepare()
             audio.start()
             applyKeepScreenAwake()
             requestNotificationPermission()
-            whisperTarget?.register(with: client)
             startPresence()
         case .connecting, .reconnecting:
             endShares()
@@ -324,11 +347,16 @@ final class AppModel {
     }
 
     func toggleMute() {
-        let next = !isMuted
-        settings.rememberedSelfMute = next
-        if !next { settings.rememberedSelfDeaf = false }
-        client.setSelfMute(next)
+        applyMute(.toggle)
+    }
+
+    private func applyMute(_ action: MuteAction) {
+        let next = action.applying(muted: isMuted, deafened: isDeafened)
+        guard next.muted != isMuted else { return }
+        settings.rememberedSelfMute = next.muted
+        settings.rememberedSelfDeaf = next.deafened
         applyRememberedSelfState()
+        client.setSelfMute(next.muted)
         Haptics.impact(.medium)
     }
 
@@ -346,24 +374,30 @@ final class AppModel {
         audio.isDeafened = isDeafened
     }
 
-    func toggleTalk() {
+    private func applyTalk(_ action: MuteAction) {
         if settings.transmitMode == .pushToTalk {
-            audio.isPushToTalkPressed.toggle()
+            let pressed = action.applying(pressed: audio.isPushToTalkPressed)
+            guard pressed != audio.isPushToTalkPressed else { return }
+            audio.isPushToTalkPressed = pressed
             if settings.hapticsOnTransmit { Haptics.impact(.rigid) }
         } else {
-            toggleMute()
+            applyMute(action)
         }
-        refreshPresence()
     }
 
     func setWhisperTarget(_ target: WhisperTarget?) {
-        whisperTarget = target
-        target?.register(with: client)
-        if target == nil {
+        guard target != whisperTarget else { return }
+        if target != nil {
+            whisperID = whisperID.nextWhisper
+        } else {
+            setWhisperHeld(false)
             isWhisperMode = false
-            isWhisperHeld = false
         }
-        syncTransmitTarget()
+        whisperTarget = target
+        syncTransmitTarget { [client, whisperID] in
+            if let target { target.register(whisperID, with: client) }
+            else { client.clearVoiceTarget() }
+        }
     }
 
     func beginHoldToTalk() {
@@ -405,16 +439,16 @@ final class AppModel {
         if !held { syncTransmitTarget() }
     }
 
-    private func syncTransmitTarget() {
+    private func syncTransmitTarget(register: (() -> Void)? = nil) {
         let whisper = whisperTarget != nil && (isWhisperMode || isWhisperHeld)
-        audio.transmitTarget = whisper ? VoiceTargetID(1) : .normal
+        audio.setTransmitTarget(whisper ? whisperID : .normal, register: register)
     }
 
     var isWhisperingNow: Bool { audio.transmitTarget != .normal }
 
     private func startPresence() {
         remote.activate()
-        liveActivity.start(serverName: activeServer?.displayName ?? session.endpoint?.displayString ?? "Mutter", state: presenceState())
+        liveActivity.start(state: presenceState())
         presenceTimer?.invalidate()
         presenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshPresence() }
@@ -431,16 +465,14 @@ final class AppModel {
 
     private func presenceState() -> VoiceActivityAttributes.ContentState {
         VoiceActivityAttributes.ContentState(
-            channelName: session.myChannel?.name ?? "",
-            speakers: Array(session.talkingUsers.filter { $0.session != session.mySession }.map { $0.name }.prefix(4)),
+            server: activeServer,
+            session: session,
             isMuted: isMuted,
             isDeafened: isDeafened,
-            isTransmitting: audio.isTransmitting,
-            onlineCount: session.users.count,
+            isTransmitting: audio.isTransmitting && !isMuted,
             isPushToTalk: settings.transmitMode == .pushToTalk,
             isWhispering: isWhisperingNow,
-            theme: settings.theme.rawValue,
-            isReconnecting: session.isConnected ? nil : true
+            theme: settings.theme.rawValue
         )
     }
 
@@ -450,9 +482,11 @@ final class AppModel {
         let state = presenceState()
         let published = liveActivity.update(state, immediate: immediate)
         remote.setNowPlaying(
-            server: activeServer?.displayName ?? "Mutter",
+            server: VoiceActivityAttributes().displayName(for: state),
             channel: state.channelName,
             muted: state.isMuted,
+            isPlaying: settings.headsetButtonAction == .toggleTalk && settings.transmitMode == .pushToTalk
+                ? audio.isPushToTalkPressed : !state.isMuted,
             speakers: state.speakers
         )
         return published
@@ -499,8 +533,9 @@ final class AppModel {
         guard unseenCount > 0 else { return }
         for notice in session.notices.suffix(unseenCount) {
             switch notice {
-            case .textMessage(let message):
-                if scenePhase != .active && settings.notifyOnMessage {
+            case .textMessage(let id):
+                if scenePhase != .active, settings.notifyOnMessage,
+                   let message = session.messages.last(where: { $0.id == id }) {
                     postNotification(title: message.senderName, body: HTMLText.plainText(message.html))
                 }
             case .userJoined, .userLeft, .userMoved:

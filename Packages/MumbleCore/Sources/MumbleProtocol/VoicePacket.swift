@@ -28,6 +28,8 @@ public struct VoiceTargetID: RawRepresentable, Hashable, Sendable {
     public init(_ value: UInt8) { self.init(rawValue: value) }
     public static let normal = VoiceTargetID(0)
     public static let serverLoopback = VoiceTargetID(31)
+
+    public var nextWhisper: VoiceTargetID { VoiceTargetID(rawValue >= 30 ? 1 : rawValue + 1) }
 }
 
 public enum AudioContext: UInt8, Sendable {

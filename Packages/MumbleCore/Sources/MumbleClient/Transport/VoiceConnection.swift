@@ -2,7 +2,19 @@
 import Foundation
 import Network
 
-final class VoiceConnection {
+protocol VoiceTransport: AnyObject {
+    var packetsSent: UInt32 { get }
+    var bytesIn: UInt64 { get }
+    var bytesOut: UInt64 { get }
+    var onReady: (() -> Void)? { get set }
+    var onDatagram: ((Data) -> Void)? { get set }
+    var onFailure: ((Error) -> Void)? { get set }
+    func start()
+    func send(_ data: Data)
+    func cancel()
+}
+
+final class VoiceConnection: VoiceTransport {
     private let connection: NWConnection
     private let queue: DispatchQueue
     private var isCancelled = false
@@ -11,6 +23,7 @@ final class VoiceConnection {
     private(set) var bytesIn: UInt64 = 0
     private(set) var bytesOut: UInt64 = 0
 
+    var onReady: (() -> Void)?
     var onDatagram: ((Data) -> Void)?
     var onFailure: ((Error) -> Void)?
 
@@ -29,7 +42,8 @@ final class VoiceConnection {
             case .ready:
                 self.isReady = true
                 self.receiveLoop()
-            case .failed(let error):
+                self.onReady?()
+            case .failed(let error), .waiting(let error):
                 self.isReady = false
                 self.onFailure?(error)
             case .cancelled:
@@ -45,7 +59,10 @@ final class VoiceConnection {
         guard isReady, !isCancelled else { return }
         packetsSent &+= 1
         bytesOut &+= UInt64(data.count)
-        connection.send(content: data, completion: .contentProcessed { _ in })
+        connection.send(content: data, completion: .contentProcessed { [weak self] error in
+            guard let self, !self.isCancelled, let error else { return }
+            self.onFailure?(error)
+        })
     }
 
     func cancel() {
