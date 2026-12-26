@@ -5,8 +5,7 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-image="system-images/android-36/google_apis/arm64-v8a"
-tests="${ANDROID_TEST_CLASSES:-com.alaarab.mutter.TextFieldsTest,com.alaarab.mutter.EditorTest}"
+tests="${ANDROID_TEST_CLASSES:-com.alaarab.mutter.TextFieldsTest,com.alaarab.mutter.EditorTest,com.alaarab.mutter.RobustnessTest}"
 serial="emulator-5584"
 adb=("$sdk/platform-tools/adb" -s "$serial")
 results="$PWD/android-results"
@@ -24,7 +23,19 @@ trap cleanup EXIT
 
 rm -rf "$results"
 mkdir -p "$results" "$work/avd/fields.avd" "$work/apk"
-test -d "$sdk/$image"
+for tool in "$sdk/platform-tools/adb" "$sdk/emulator/emulator"; do
+  [ -x "$tool" ] || { echo "Missing on this Mac: $tool" >&2; exit 1; }
+done
+# Any phone image from Android 10 on will do, the newest first.
+image="$(cd "$sdk" && find system-images -mindepth 3 -maxdepth 3 -type d -path '*/android-[0-9]*/google_apis*/arm64-v8a' 2>/dev/null |
+  sort -t- -k3 -rV | head -1 || true)"
+[ -n "$image" ] || { echo "No arm64 system image in $sdk:" >&2; find "$sdk/system-images" -maxdepth 3 >&2 || true; exit 1; }
+target="$(echo "$image" | cut -d/ -f2)"
+tag="$(echo "$image" | cut -d/ -f3)"
+echo "Emulator image: $image"
+for tool in node gh; do
+  command -v "$tool" > /dev/null || { echo "Missing on this Mac: $tool" >&2; exit 1; }
+done
 
 commit="$(git rev-parse HEAD)"
 run="$(gh run list -R alaarab/mutter --workflow android.yml --commit "$commit" --status success \
@@ -34,7 +45,7 @@ gh run download "$run" -R alaarab/mutter -n mutter-android-debug -D "$work/apk"
 application="$(find "$work/apk" -name 'app-arm64-v8a-debug.apk')"
 instrumentation="$(find "$work/apk" -name '*androidTest.apk')"
 
-printf 'path=%s\ntarget=android-36\n' "$work/avd/fields.avd" > "$work/avd/fields.ini"
+printf 'path=%s\ntarget=%s\n' "$work/avd/fields.avd" "$target" > "$work/avd/fields.ini"
 cat > "$work/avd/fields.avd/config.ini" <<CONFIG
 AvdId=fields
 abi.type=arm64-v8a
@@ -48,7 +59,7 @@ hw.keyboard=no
 hw.gpu.enabled=yes
 hw.gpu.mode=auto
 image.sysdir.1=$image/
-tag.id=google_apis
+tag.id=$tag
 disk.dataPartition.size=4G
 CONFIG
 
