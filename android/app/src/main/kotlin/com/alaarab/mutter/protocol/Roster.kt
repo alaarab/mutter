@@ -123,12 +123,14 @@ internal fun SessionState.outgoingMessage(html: String, direct: Recipient?, chan
 internal fun SessionState.incomingMessage(f: Fields): ChatMessage {
     val actor = f.int(1)
     val author = users[actor]?.recipient
+    val channel = f.numbers(3).firstOrNull() ?: f.numbers(4).firstOrNull()
     return ChatMessage(
         sender = actor,
         author = author,
         name = author?.name ?: "Server",
         html = SessionLimits.messageHtml(f.text(5)),
-        channel = f.numbers(3).firstOrNull() ?: f.numbers(4).firstOrNull(),
+        channel = channel,
+        channelName = channels[channel]?.name,
         direct = actor.takeIf { f.numbers(2).isNotEmpty() },
     )
 }

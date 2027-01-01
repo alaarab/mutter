@@ -14,6 +14,15 @@ class RosterTest {
     private fun Proto.fields() = Proto.parse(build())
 
     @Test
+    fun incomingChannelAndTreeMessagesKeepTheirOriginalName() {
+        val state = SessionState(channels = mapOf(4 to Channel(4, name = "Temporary")))
+        for (field in listOf(3, 4)) {
+            val message = state.incomingMessage(Proto().number(field, 4).text(5, "Hi").fields())
+            assertEquals("Temporary", message.channelName)
+        }
+    }
+
+    @Test
     fun aHeldWhisperRegistersReturningSessionsBeforeSendingAudio() {
         val user = User(7, name = "Alice", registered = 42)
         val audience = WhisperTarget(recipients = setOf(user.recipient))

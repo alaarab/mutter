@@ -95,16 +95,27 @@ fun ChatScreen(
     var processing by remember { mutableStateOf(false) }
     val person = direct?.let(state::resolve)
     val recipientLeft = state.connected && direct != null && person == null
-    val canSend = draft.text.isNotBlank() && state.connected && !recipientLeft
+    var draftChannel by rememberSaveable { mutableStateOf<Int?>(null) }
+    var draftName by rememberSaveable { mutableStateOf<String?>(null) }
+    fun pinChannel(nonempty: Boolean) {
+        draftChannel = if (nonempty) state.self?.channel else null
+        draftName = if (nonempty) state.channel?.name else null
+    }
+    val channelGone = direct == null && draft.text.isNotEmpty() &&
+        state.channels[draftChannel]?.goesBy(draftName) != true
+    val canSend = draft.text.isNotBlank() && state.connected && !recipientLeft && !channelGone
     fun send() {
         val text = draft.text.toString().trim()
-        if (text.isEmpty() || recipientLeft) return
+        if (text.isEmpty() || recipientLeft || channelGone) return
         val html = text.htmlEncode().replace("\n", "<br>")
         if (!fitsTextLimit(html, state.maxText))
             error = "This message is longer than the server allows."
         else {
-            error = app.client.sendText(html, direct = direct)
-            if (error == null) draft.clearText()
+            error = app.client.sendText(html, direct, draftChannel, draftName, state.server)
+            if (error == null) {
+                draft.clearText()
+                pinChannel(false)
+            }
         }
     }
     val scope = rememberCoroutineScope()
@@ -143,7 +154,7 @@ fun ChatScreen(
                                     (now.channel?.id != channel ||
                                         now.channel?.goesBy(name) != true) ->
                                     "You left that channel before the photo was ready."
-                                else -> app.client.sendText(html, direct = recipient)
+                                else -> app.client.sendText(html, recipient, channel, name, state.server)
                             }
                     } catch (failure: Exception) {
                         error = failure.message ?: "Could not attach the image"
@@ -254,11 +265,12 @@ fun ChatScreen(
                                     if (message.direct != null)
                                         StatusPill("DM", p.whisper, Icons.Rounded.Lock)
                                     if (
-                                        message.channel != null &&
-                                            message.channel != state.self?.channel
+                                        message.channel != null && message.channelName != null &&
+                                            (message.channel != state.self?.channel ||
+                                                message.channelName != state.channel?.name)
                                     )
                                         StatusPill(
-                                            "#${state.channels[message.channel]?.name.orEmpty()}",
+                                            "#${message.channelName}",
                                             p.muted,
                                         )
                                     Text(
@@ -335,12 +347,12 @@ fun ChatScreen(
                     if (state.allowHtml) {
                         photoCall = app.client.generation
                         photoRecipient = direct
-                        photoChannel = state.channel?.id
-                        photoChannelName = state.channel?.name
+                        photoChannel = draftChannel ?: state.channel?.id
+                        photoChannelName = draftName ?: state.channel?.name
                         photo.launch("image/*")
                     } else error = "This server does not allow images."
                 },
-                enabled = !processing && state.connected && !recipientLeft,
+                enabled = !processing && state.connected && !recipientLeft && !channelGone,
                 modifier = Modifier.size(40.dp),
             ) {
                 Icon(
@@ -354,8 +366,9 @@ fun ChatScreen(
                 val scopeColor = if (direct != null) p.whisper else p.accent
                 val destination =
                     if (recipientLeft) "Recipient left"
+                    else if (channelGone) "Channel gone"
                     else if (direct != null) person?.name ?: direct.name
-                    else state.channel?.name ?: "Channel"
+                    else state.channels[draftChannel]?.name ?: state.channel?.name ?: "Channel"
                 Row(
                     Modifier.widthIn(max = if (compact) 84.dp else 112.dp)
                         .heightIn(min = 40.dp)
@@ -387,6 +400,7 @@ fun ChatScreen(
                     DropdownMenuItem(
                         text = { Text("#${state.channel?.name ?: "Channel"} (your channel)") },
                         onClick = {
+                            pinChannel(draft.text.isNotEmpty())
                             onDirectClose()
                             destinations = false
                         },
@@ -420,6 +434,9 @@ fun ChatScreen(
                 lineLimits =
                     if (landscape) TextFieldLineLimits.SingleLine
                     else TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+                inputTransformation = {
+                    if (length == 0 || originalText.isEmpty()) pinChannel(length > 0 && direct == null)
+                },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 onKeyboardAction = { send() },
                 decorator = { field ->

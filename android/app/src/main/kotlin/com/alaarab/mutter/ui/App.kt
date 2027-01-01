@@ -172,8 +172,8 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
         }
         previousStatus = session.status
     }
-    LaunchedEffect(page, session.messages.lastOrNull()?.id) {
-        if (page == "chat") app.client.markMessagesRead()
+    LaunchedEffect(page, sheet, session.messages.lastOrNull()?.id) {
+        if (page == "chat" && sheet == null) app.client.markMessagesRead()
     }
     DisposableEffect(settings.keepAwake, session.connected) {
         val window = (context as? Activity)?.window
@@ -267,7 +267,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                     savedPages.SaveableStateProvider(
                         when (current) {
                             "servers" -> current
-                            "chat" -> session.server?.let { "chat ${it.id} ${it.host}:${it.port} ${it.username}" } ?: current
+                            "chat" -> session.server?.let { "chat ${it.id} ${it.host}:${it.port} ${it.identity} ${it.username}" } ?: current
                             else -> "$current ${session.server?.id}"
                         }
                     ) {

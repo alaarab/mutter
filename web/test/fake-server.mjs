@@ -277,6 +277,7 @@ class FakeMumbleServer extends EventEmitter {
     }
     Object.assign(user, {
       session: this.nextSession++,
+      userId: this.accounts?.get(name),
       name,
       channelId: 0,
       selfMute: false,
@@ -697,6 +698,7 @@ const encode = {
     if (full) {
       writer
         .string(3, user.name)
+        .uint(4, user.userId)
         .uint(5, user.channelId)
         .bool(6, user.mute || undefined)
         .bool(7, user.deaf || undefined)

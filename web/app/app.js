@@ -137,6 +137,7 @@ const messages = new MessageList($('messages'), {
     }
     const input = $('chatInput');
     input.value = `> ${plainText(message.html).slice(0, QUOTE_MAX_CHARS)}\n${input.value}`;
+    trackDraft();
     input.focus();
     autoGrowComposer();
   },
@@ -471,7 +472,9 @@ function enterSession() {
   if (!ui.inSession) {
     ui.inSession = true;
     const draft = drafts.get(draftKey(ui.target));
-    ui.scope = draft?.scope ?? null;
+    ui.otherDrafts = draft?.others ?? new Map();
+    ui.scope = draft?.automatic ? null : draft?.scope ?? null;
+    ui.draftChannel = draft?.automatic ? draft.scope : null;
     composer.value = draft?.text ?? '';
     autoGrowComposer();
     showConnect(false);
@@ -490,12 +493,14 @@ function exitSession() {
   audio.stop();
   if (ui.inSession) {
     const key = draftKey(ui.target);
-    if (composer.value) drafts.set(key, { text: composer.value, scope: sendScope() });
-    else drafts.delete(key);
+    if (composer.value || ui.otherDrafts.size) {
+      drafts.set(key, { ...currentDraft(), others: ui.otherDrafts });
+    } else drafts.delete(key);
     composer.value = '';
     autoGrowComposer();
     ui.inSession = false;
     ui.scope = null;
+    ui.draftChannel = null;
     $('pingPill').hidden = true;
     closePopover();
   }
@@ -580,7 +585,7 @@ function messageChannel(scope) {
 }
 
 function messageUser(user) {
-  messageChannel(user.hash || user.userId != null ? client.directScope(user) : { sessions: [user.session], name: user.name });
+  messageChannel(client.directScope(user));
   $('chatInput').focus();
 }
 
@@ -806,12 +811,39 @@ $('titleBtn').onclick = () => {
 };
 
 function sendScope() {
-  return ui.scope ?? client.withChannelName({ channelId: client.myChannel?.channelId ?? 0 });
+  return ui.scope ?? ui.draftChannel ?? client.withChannelName({ channelId: client.myUser?.channelId });
+}
+
+function trackDraft() {
+  if (!composer.value || ui.scope) ui.draftChannel = null;
+  else ui.draftChannel ??= sendScope();
+  renderScope();
+}
+
+function currentDraft() {
+  return { text: composer.value, scope: composer.value ? sendScope() : null, automatic: !ui.scope };
+}
+
+function destinationKey(scope) {
+  if (scope.sessions) return JSON.stringify(['user', scope.identity, scope.name]);
+  return JSON.stringify([scope.treeId ?? null, scope.channelId ?? null, scope.name]);
 }
 
 function setScope(scope) {
+  const previous = sendScope();
+  if (composer.value) ui.otherDrafts.set(destinationKey(previous), currentDraft());
   ui.scope = scope && client.withChannelName(scope);
-  renderScope();
+  ui.draftChannel = null;
+  const key = destinationKey(sendScope());
+  const draft = ui.otherDrafts.get(key);
+  if (draft?.automatic) {
+    ui.scope = null;
+    ui.draftChannel = draft.scope;
+  }
+  composer.value = draft?.text ?? '';
+  ui.otherDrafts.delete(key);
+  autoGrowComposer();
+  trackDraft();
 }
 
 function renderScope() {
@@ -828,7 +860,7 @@ function renderScope() {
   }
   $('scopeName').textContent = title;
   pill.className = `scope ${kind}`;
-  pill.hidden = !kind && scope.channelId === client.myChannel?.channelId && scope.name === client.myChannel?.name;
+  pill.hidden = !ui.otherDrafts?.size && !kind && scope.channelId === client.myChannel?.channelId && scope.name === client.myChannel?.name;
   $('chatInput').placeholder = client.unreachable(scope) ?? (kind === 'dm' ? `Message ${title}` : `Message #${title}`);
 }
 
@@ -847,6 +879,9 @@ $('scopePill').onclick = () =>
     );
     if (scope.sessions) {
       actions.append(menuItem('close', `Stop messaging ${scope.name}`, () => setScope(null)));
+    }
+    for (const draft of ui.otherDrafts.values()) {
+      actions.append(menuItem('message', `Draft for ${draft.scope.name}`, () => setScope(draft.scope)));
     }
     popover.append(actions, el('p', { className: 'hint', textContent: 'To message one person, click their name.' }));
   });
@@ -884,18 +919,30 @@ function sendComposer() {
   const html = markdownToHtml(text);
   if (client.sendText(html, sendScope())) {
     composer.value = '';
+    trackDraft();
     autoGrowComposer();
   }
 }
 
-async function sendImage(file) {
+function imageDestination() {
+  return { connection: client.connectionSignal, scope: sendScope() };
+}
+
+async function sendImage(file, { connection, scope } = imageDestination()) {
+  if (!connection || connection.aborted) {
+    toast('Connection changed. Photo not sent.', 'warn');
+    return;
+  }
+  const problem = client.unreachable(scope);
+  if (problem) {
+    toast(problem, 'warn');
+    return;
+  }
   if (client.serverInfo.allowHtml === false) {
     toast('This server does not allow images.', 'warn');
     return;
   }
   // Preparing the image takes a moment, and it belongs to whoever was chosen when it began.
-  const connection = client.connectionSignal;
-  const scope = sendScope();
   try {
     const html = await imageToHtml(file, client.serverInfo.imageMessageLength || DEFAULT_IMAGE_LIMIT);
     if (!connection || connection.aborted) {
@@ -910,6 +957,7 @@ async function sendImage(file) {
 
 const firstImageFile = (files) => [...files].find((file) => file.type.startsWith('image/'));
 
+composer.addEventListener('input', trackDraft);
 composer.addEventListener('input', autoGrowComposer);
 composer.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -930,12 +978,16 @@ $('chatForm').addEventListener('submit', (event) => {
   event.preventDefault();
   sendComposer();
 });
-$('imageBtn').onclick = () => $('imageInput').click();
+let pendingImage;
+$('imageBtn').onclick = () => {
+  pendingImage = imageDestination();
+  $('imageInput').click();
+};
+$('imageInput').oncancel = () => { pendingImage = null; };
 $('imageInput').onchange = () => {
   const file = $('imageInput').files[0];
-  if (file) {
-    sendImage(file);
-  }
+  if (file && pendingImage) sendImage(file, pendingImage);
+  pendingImage = null;
   $('imageInput').value = '';
 };
 // Without these the browser opens a file dropped beside the chat, away from Mutter.
@@ -1239,6 +1291,7 @@ function keyLabel(code) {
 }
 
 function setPttKey(code) {
+  audio.setPTT(false);
   settings.pttKey = code;
   renderPanels();
   saveSettings();

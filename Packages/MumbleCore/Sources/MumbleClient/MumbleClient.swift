@@ -1217,18 +1217,18 @@ public final class MumbleClient {
     }
 
     public func sendText(html: String, to scope: MessageScope, recipientArrivalNumber: Int?,
-                         connectionNumber expectedConnectionNumber: Int? = nil,
+                         channelName: String? = nil, connectionNumber expectedConnectionNumber: Int? = nil,
                          completion: (@MainActor (Bool) -> Void)? = nil) {
         queue.async {
             let outcome = self.postText(html: html, to: scope, recipientArrivalNumber: recipientArrivalNumber,
-                                        connectionNumber: expectedConnectionNumber)
+                                        channelName: channelName, connectionNumber: expectedConnectionNumber)
             self.ui { session in
                 switch outcome {
                 case .posted: break
                 case .notConnected:
                     session.appendNotice(.info("Not connected — message not sent."))
                 case .destinationChanged:
-                    session.appendNotice(.info("That person left or the connection changed — message not sent."))
+                    session.appendNotice(.info("The destination or connection changed. Message not sent."))
                 }
                 completion?(outcome == .posted)
             }

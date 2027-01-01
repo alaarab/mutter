@@ -210,9 +210,12 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         lastVoiceAt.clear()
     }
 
-    private fun publish(link: Link, transform: (SessionState) -> SessionState) {
-        synchronized(stateLock) { if (active === link) mutableState.update(transform) }
-    }
+    private fun publish(link: Link, transform: (SessionState) -> SessionState): Boolean =
+        synchronized(stateLock) {
+            if (active !== link) return@synchronized false
+            mutableState.update(transform)
+            true
+        }
 
     private fun updateRoster(link: Link, transform: (SessionState) -> SessionState) {
         synchronized(stateLock) {
@@ -373,9 +376,14 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     internal val textAvailable
         get() = active?.pace?.textAvailable == true
 
-    /** Sends to your channel, or only to the person named [direct]. Returns why it could not. */
-    fun sendText(html: String, direct: Recipient? = null): String? =
-        post(html, direct, state.value.self?.channel ?: 0)
+    /** A draft supplies the channel and server shown in the composer. */
+    fun sendText(
+        html: String,
+        direct: Recipient? = null,
+        channel: Int? = null,
+        name: String? = null,
+        server: Server? = state.value.server,
+    ): String? = post(html, direct, channel ?: state.value.self?.channel ?: 0, name, server)
 
     /** Sends a lost message again, as a new one to the same person or channel. */
     fun retry(message: ChatMessage): String? {
@@ -385,18 +393,23 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         val isStillThere = state.value.channels[channel]?.goesBy(message.channelName) == true
         if (message.direct != null && message.destination == null) return "Choose the recipient again."
         if (message.destination == null && !isStillThere) return "That channel is gone."
-        return post(message.html, message.destination, channel, insteadOf = message)
+        return post(message.html, message.destination, channel, message.channelName, state.value.server, message)
     }
 
     private fun post(
         html: String,
         direct: Recipient?,
         channel: Int,
+        channelName: String?,
+        server: Server?,
         insteadOf: ChatMessage? = null,
     ): String? {
         val link = active
         val current = state.value
         if (link == null || !current.connected) return "Not connected. The message was not sent."
+        if (server != current.server) return "Server changed. The message was not sent."
+        if (direct == null && channelName != null && current.channels[channel]?.goesBy(channelName) != true)
+            return "That channel is gone. Choose another channel."
         val message = current.outgoingMessage(html, direct, channel)
         if (message == null) {
             return if (direct != null && current.someone(direct.name) == null) "Recipient left"
@@ -409,9 +422,13 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         val text = Proto().text(5, html)
         if (message.direct != null) text.number(2, message.direct) else text.number(3, channel)
         link.unconfirmed[message.id] = Long.MAX_VALUE
-        addMessage(message, insteadOf?.id)
+        if (!addMessage(link, message, insteadOf?.id)) {
+            link.unconfirmed.remove(message.id)
+            return "Connection changed. The message was not sent."
+        }
         scope.launch(controlSends) {
-            if (person != null && state.value.currentUser(person) == null) {
+            if ((person != null && state.value.currentUser(person) == null) ||
+                (person == null && state.value.channels[channel]?.goesBy(message.channelName) != true)) {
                 link.unconfirmed.remove(message.id)
                 mutableState.update { state ->
                     state.copy(messages = state.messages.map {
@@ -723,8 +740,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         }
     }
 
-    private fun addMessage(message: ChatMessage, insteadOf: String? = null) {
-        mutableState.update {
+    private fun addMessage(link: Link, message: ChatMessage, insteadOf: String? = null): Boolean {
+        val appended = publish(link) {
             val others =
                 if (insteadOf == null) it.messages
                 else it.messages.filter { other -> other.id != insteadOf }
@@ -733,7 +750,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 unread = it.unread + if (!message.own && message.sender != null) 1 else 0,
             )
         }
-        onMessage(message)
+        if (appended) onMessage(message)
+        return appended
     }
 
     private fun receive(link: Link, type: Int, f: Fields) {
@@ -800,7 +818,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                 state.value.server?.let { server ->
                     bestEffort { store.markUsed(server) }
                 }
-                if (welcome.isNotBlank()) addMessage(ChatMessage(name = "Server", html = welcome))
+                if (welcome.isNotBlank()) addMessage(link, ChatMessage(name = "Server", html = welcome))
                 link.send(20, Proto().number(1, 0).build())
                 requestMissingText(link)
             }
@@ -855,7 +873,7 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
                     requestMissingText(link)
                 }
             }
-            11 -> addMessage(state.value.incomingMessage(f))
+            11 -> addMessage(link, state.value.incomingMessage(f))
             12 -> {
                 val reason = denialText(f.int(5), f.text(4)).take(2000)
                 // Let sendText finish assigning the ping stamp even on a very fast refusal.
