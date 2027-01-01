@@ -4,6 +4,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.alaarab.mutter.data.Server
+import com.alaarab.mutter.protocol.Fields
+import com.alaarab.mutter.protocol.Proto
 import com.alaarab.mutter.protocol.VoicePacket
 import com.alaarab.mutter.sharing.SignalCodec
 import com.alaarab.mutter.ui.ThemeCatalog
@@ -21,6 +23,28 @@ class AppIntegrationTest {
 
     private val host
         get() = InstrumentationRegistry.getArguments().getString("mumbleHost") ?: "10.0.2.2"
+
+    @Test
+    fun textParsedForAnInactiveLinkCannotAppendOrNotify() {
+        val client = app.client
+        val before = client.state.value
+        val callback = client.onMessage
+        var notified = false
+        // Exercise the receive boundary deterministically after the old link has been detached.
+        val link = client.javaClass.declaredClasses.single { it.simpleName == "Link" }
+        val stale = link.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val receive = client.javaClass.getDeclaredMethod("receive", link, Int::class.javaPrimitiveType, Fields::class.java)
+        receive.isAccessible = true
+        try {
+            client.onMessage = { notified = true }
+            receive.invoke(client, stale, 11, Proto.parse(Proto().number(1, 7).text(5, "old").build()))
+            assertEquals(before.messages, client.state.value.messages)
+            assertEquals(before.unread, client.state.value.unread)
+            assertFalse(notified)
+        } finally {
+            client.onMessage = callback
+        }
+    }
 
     @Before
     fun setup() {
