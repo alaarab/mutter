@@ -1,6 +1,43 @@
 import XCTest
 
 final class ChatKeyboardTests: XCTestCase {
+    func testEditedAccountStartsWithAnEmptyComposer() throws {
+        continueAfterFailure = false
+        try XCTSkipUnless(FakeServer.isListening(), FakeServer.skipReason)
+        let app = XCUIApplication()
+        let name = "Draft\(Int.random(in: 10000...99999))"
+        app.launchArguments = ["-defaultUsername", name]
+        app.launch()
+        app.buttons["Add"].tap()
+        app.buttons["Add server"].tap()
+        for (label, text) in [("Name", name), ("Address", FakeServer.host),
+                              ("Port", String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5) + String(FakeServer.port))] {
+            let field = app.textFields[label]
+            field.tap()
+            field.typeText(text)
+        }
+        let composer = app.descendants(matching: .any)["chat-composer"]
+        func connect() {
+            app.buttons["Save"].tap()
+            app.buttons["Save & connect"].tap()
+            let trust = app.buttons["Trust & connect"]
+            if trust.waitForExistence(timeout: 5) { trust.tap() }
+            XCTAssertTrue(waitForSession(app.buttons["tab-chat"]))
+            app.buttons["tab-chat"].tap()
+            XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        }
+        connect()
+        composer.tap()
+        composer.typeText("private draft")
+        app.buttons["Back to servers"].tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.press(forDuration: 1)
+        app.buttons["Edit"].tap()
+        app.textFields["Username"].tap()
+        app.textFields["Username"].typeText("Other")
+        connect()
+        XCTAssertFalse((composer.value as? String ?? "").contains("private draft"))
+    }
+
     func testChatKeyboardDismissesByDraggingAndTheDraftSurvivesTabs() throws {
         continueAfterFailure = false
         try XCTSkipUnless(FakeServer.isListening(), FakeServer.skipReason)

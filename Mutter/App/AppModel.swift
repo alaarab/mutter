@@ -192,8 +192,8 @@ final class AppModel {
             connectionProblem = "The certificate chosen for this server was deleted. Edit the server to choose another one."
             return
         }
-        let isSameServer = activeServer?.id == target.id && activeServer?.endpoint.matches(target.endpoint) == true
-        if !isSameServer {
+        let isSameAccount = activeServer?.sameAccount(as: target) == true
+        if !isSameAccount {
             chatDraft = ""
             selectChatScope(nil)
             pendingChatScope = nil
