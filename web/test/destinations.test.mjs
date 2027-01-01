@@ -17,3 +17,24 @@ test('rebinding releases a held talk key', async (t) => {
     return [mutter.settings.pttKey, mutter.audio.pttPressed].join();
   })()`), 'KeyJ,false');
 });
+
+async function message(page, name) {
+  await page.waitFor(`[...document.querySelectorAll('.member')].some(row => row.textContent.includes('${name}'))`);
+  await page.eval(`[...document.querySelectorAll('.member')].find(row => row.textContent.includes('${name}')).click()`);
+  await page.eval(`[...document.querySelectorAll('#popover button')].find(b => b.textContent.includes('Message')).click()`);
+}
+
+test('anonymous names cannot inherit private drafts', async (t) => {
+  const env = await startEnvironment();
+  t.after(() => env.close());
+  const page = await openClient(env, 'Writer');
+  const original = await openClient(env, 'Bravo');
+  await message(page, 'Bravo');
+  await page.type('#chatInput', 'secret');
+  await original.close();
+  await page.waitFor('mutter.client.users.size === 1');
+  await openClient(env, 'Bravo');
+  await page.waitFor('mutter.client.users.size === 2');
+  await page.click('#sendBtn');
+  assert.equal(await page.eval('chatInput.value'), 'secret');
+});

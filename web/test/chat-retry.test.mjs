@@ -79,6 +79,7 @@ test('a direct message reaches that person or nobody', { timeout: 90_000 }, asyn
   t.after(() => environment.close());
   const { server } = environment;
   const SECRET = 'only for Bravo';
+  server.accounts = new Map([['Bravo', 42]]);
   const writer = await openClient(environment, 'Writer');
   const other = await openClient(environment, 'Other');
   let bravo = await openClient(environment, 'Bravo');

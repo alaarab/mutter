@@ -580,7 +580,7 @@ function messageChannel(scope) {
 }
 
 function messageUser(user) {
-  messageChannel(user.hash || user.userId != null ? client.directScope(user) : { sessions: [user.session], name: user.name });
+  messageChannel(client.directScope(user));
   $('chatInput').focus();
 }
 
