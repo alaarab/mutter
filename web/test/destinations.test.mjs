@@ -120,3 +120,17 @@ test('private quotes keep separate drafts for both people', async (t) => {
   await message(page, 'Alice');
   assert.equal(await page.eval('chatInput.value'), 'for Alice');
 });
+
+test('sending a restored default draft resumes following the current channel', async (t) => {
+  const page = await writer(t);
+  await page.type('#chatInput', 'restore this');
+  await page.eval('mutter.client.disconnect()');
+  await page.click('#connectBtn');
+  await page.waitFor("mutter.client.state === 'connected' && chatInput.value === 'restore this'");
+  await page.click('#sendBtn');
+  await page.waitFor("chatInput.value === ''");
+  await page.eval('mutter.client.joinChannel(1)');
+  await page.waitFor('mutter.client.myChannel?.channelId === 1');
+  await page.type('#chatInput', 'new draft');
+  assert.equal(await page.eval('chatInput.placeholder'), 'Message #Lounge');
+});

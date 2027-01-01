@@ -473,7 +473,8 @@ function enterSession() {
     ui.inSession = true;
     const draft = drafts.get(draftKey(ui.target));
     ui.otherDrafts = draft?.others ?? new Map();
-    ui.scope = draft?.scope ?? null;
+    ui.scope = draft?.automatic ? null : draft?.scope ?? null;
+    ui.draftChannel = draft?.automatic ? draft.scope : null;
     composer.value = draft?.text ?? '';
     autoGrowComposer();
     showConnect(false);
@@ -493,9 +494,8 @@ function exitSession() {
   if (ui.inSession) {
     const key = draftKey(ui.target);
     if (composer.value || ui.otherDrafts.size) {
-      drafts.set(key, { text: composer.value, scope: composer.value ? sendScope() : null, others: ui.otherDrafts });
-    }
-    else drafts.delete(key);
+      drafts.set(key, { ...currentDraft(), others: ui.otherDrafts });
+    } else drafts.delete(key);
     composer.value = '';
     autoGrowComposer();
     ui.inSession = false;
@@ -820,6 +820,10 @@ function trackDraft() {
   renderScope();
 }
 
+function currentDraft() {
+  return { text: composer.value, scope: composer.value ? sendScope() : null, automatic: !ui.scope };
+}
+
 function destinationKey(scope) {
   if (scope.sessions) return JSON.stringify(['user', scope.identity, scope.name]);
   return JSON.stringify([scope.treeId ?? null, scope.channelId ?? null, scope.name]);
@@ -827,11 +831,16 @@ function destinationKey(scope) {
 
 function setScope(scope) {
   const previous = sendScope();
-  if (composer.value) ui.otherDrafts.set(destinationKey(previous), { text: composer.value, scope: previous });
+  if (composer.value) ui.otherDrafts.set(destinationKey(previous), currentDraft());
   ui.scope = scope && client.withChannelName(scope);
   ui.draftChannel = null;
   const key = destinationKey(sendScope());
-  composer.value = ui.otherDrafts.get(key)?.text ?? '';
+  const draft = ui.otherDrafts.get(key);
+  if (draft?.automatic) {
+    ui.scope = null;
+    ui.draftChannel = draft.scope;
+  }
+  composer.value = draft?.text ?? '';
   ui.otherDrafts.delete(key);
   autoGrowComposer();
   trackDraft();
