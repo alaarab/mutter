@@ -593,7 +593,8 @@ class RobustnessTest {
             peer.connect(server.copy(id = "$name-peer", username = "Peer"))
             ui.waitUntil(15000) { peer.state.value.connected }
             ui.onNodeWithTag("tab-chat").performClick()
-            ui.onNodeWithContentDescription("Settings").performClick()
+            ui.onNodeWithContentDescription("Call options").performClick()
+            ui.onNodeWithText("Settings").performClick()
             ui.onNodeWithText("Settings").assertIsDisplayed()
             assertNull(peer.sendText("covered"))
             ui.waitUntil(5000) { app.client.state.value.messages.any { it.html == "covered" } }

@@ -23,7 +23,8 @@ class ChatRestorationTest {
         val state = SessionState("connected", me = 1,
             users = mapOf(1 to User(1, name = "Me", channel = 4)),
             channels = mapOf(4 to Channel(4, name = "Replacement")),
-            messages = listOf(ChatMessage(name = "Peer", html = "Hi", channel = 4, channelName = "Temporary")))
+            messages = listOf(ChatMessage(sender = 2, name = "Peer", html = "Hi", channel = 4,
+                channelName = "Temporary")))
         ui.setContent {
             MutterTheme(Settings()) { ChatScreen(app, state, null, {}, {}, {}) }
         }
