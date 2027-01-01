@@ -39,7 +39,14 @@ final class AppModel {
     var toast: SessionNotice?
     var pendingChatScope: MessageScope?
     private(set) var pendingDirectRecipientArrivalNumber: Int?
-    var chatDraft = ""
+    private var automaticChatChannel = false
+    var chatDraft = "" {
+        didSet {
+            if (chatDraft.isEmpty && automaticChatChannel) || (!chatDraft.isEmpty && chatScope == nil) {
+                selectChatScope(nil)
+            }
+        }
+    }
     private(set) var chatScope: MessageScope?
     private(set) var chatDirectRecipientArrivalNumber: Int?
     /// The server can give a channel's number to another one.
@@ -280,13 +287,15 @@ final class AppModel {
     }
 
     func selectChatScope(_ scope: MessageScope?, recipientArrivalNumber: Int? = nil) {
-        chatScope = scope
+        automaticChatChannel = scope == nil && !chatDraft.isEmpty
+        let destination = automaticChatChannel ? MessageScope.channel(session.me?.channelID ?? Channel.rootID) : scope
+        chatScope = destination
         if case .user = scope {
             chatDirectRecipientArrivalNumber = recipientArrivalNumber
         } else {
             chatDirectRecipientArrivalNumber = nil
         }
-        chatScopeChannelName = scope.flatMap { session.channel(of: $0)?.name }
+        chatScopeChannelName = destination.flatMap { session.channel(of: $0)?.name }
         chatScopeConnectionNumber = session.connectionNumber
     }
 

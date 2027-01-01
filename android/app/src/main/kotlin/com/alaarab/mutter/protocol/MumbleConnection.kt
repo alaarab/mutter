@@ -373,9 +373,14 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
     internal val textAvailable
         get() = active?.pace?.textAvailable == true
 
-    /** Sends to your channel, or only to the person named [direct]. Returns why it could not. */
-    fun sendText(html: String, direct: Recipient? = null): String? =
-        post(html, direct, state.value.self?.channel ?: 0)
+    /** A draft supplies the channel and server shown in the composer. */
+    fun sendText(
+        html: String,
+        direct: Recipient? = null,
+        channel: Int? = null,
+        name: String? = null,
+        server: Server? = state.value.server,
+    ): String? = post(html, direct, channel ?: state.value.self?.channel ?: 0, name, server)
 
     /** Sends a lost message again, as a new one to the same person or channel. */
     fun retry(message: ChatMessage): String? {
@@ -385,18 +390,23 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         val isStillThere = state.value.channels[channel]?.goesBy(message.channelName) == true
         if (message.direct != null && message.destination == null) return "Choose the recipient again."
         if (message.destination == null && !isStillThere) return "That channel is gone."
-        return post(message.html, message.destination, channel, insteadOf = message)
+        return post(message.html, message.destination, channel, message.channelName, state.value.server, message)
     }
 
     private fun post(
         html: String,
         direct: Recipient?,
         channel: Int,
+        channelName: String?,
+        server: Server?,
         insteadOf: ChatMessage? = null,
     ): String? {
         val link = active
         val current = state.value
         if (link == null || !current.connected) return "Not connected. The message was not sent."
+        if (server != current.server) return "Server changed. The message was not sent."
+        if (direct == null && channelName != null && current.channels[channel]?.goesBy(channelName) != true)
+            return "That channel is gone. Choose another channel."
         val message = current.outgoingMessage(html, direct, channel)
         if (message == null) {
             return if (direct != null && current.someone(direct.name) == null) "Recipient left"
@@ -411,7 +421,8 @@ class MumbleConnection(private val store: AppStore, private val identities: Iden
         link.unconfirmed[message.id] = Long.MAX_VALUE
         addMessage(message, insteadOf?.id)
         scope.launch(controlSends) {
-            if (person != null && state.value.currentUser(person) == null) {
+            if ((person != null && state.value.currentUser(person) == null) ||
+                (person == null && state.value.channels[channel]?.goesBy(message.channelName) != true)) {
                 link.unconfirmed.remove(message.id)
                 mutableState.update { state ->
                     state.copy(messages = state.messages.map {

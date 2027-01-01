@@ -18,6 +18,23 @@ class ChatRestorationTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun movingDoesNotRetargetTheDraft() {
+        val app = ui.activity.application as MutterApplication
+        val me = User(1, name = "Me", channel = 1)
+        var state by mutableStateOf(SessionState("connected", me = 1, users = mapOf(1 to me),
+            channels = mapOf(1 to Channel(1, name = "Private"), 2 to Channel(2, name = "Public"))))
+        ui.setContent {
+            MutterTheme(Settings()) { ChatScreen(app, state, null, {}, {}, {}) }
+        }
+        ui.onNode(hasSetTextAction()).performTextInput("secret")
+        ui.runOnIdle { state = state.copy(users = mapOf(1 to me.copy(channel = 2))) }
+        ui.onNodeWithContentDescription("Send to Private").assertExists()
+        ui.runOnIdle { state = state.copy(channels = state.channels - 1) }
+        ui.onNodeWithContentDescription("Send message").assertIsNotEnabled()
+        ui.onNodeWithText("secret").assertExists()
+    }
+
+    @Test
     fun aNameOnlyPrivateDraftRequiresReselection() {
         val app = ui.activity.application as MutterApplication
         val peer = User(7, name = "Peer", registered = 42, arrival = 1)

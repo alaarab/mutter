@@ -36,7 +36,12 @@ final class ChatKeyboardTests: XCTestCase {
         XCTAssertTrue(waitForKeyboard(in: app, visible: false), "Dragging down on the composer must hide the keyboard")
 
         channelsTab.tap()
+        let join = app.buttons["Join Lounge"].firstMatch
+        XCTAssertTrue(join.waitForExistence(timeout: 5))
+        join.tap()
+        XCTAssertTrue(join.waitForNonExistence(timeout: 5))
         chatTab.tap()
+        XCTAssertTrue(app.buttons["Root"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Half written", "The draft must survive switching tabs")
     }

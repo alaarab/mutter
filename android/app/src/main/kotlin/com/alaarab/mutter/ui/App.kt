@@ -267,7 +267,7 @@ fun MutterApp(app: MutterApplication, deepLink: Server? = null, consumed: () -> 
                     savedPages.SaveableStateProvider(
                         when (current) {
                             "servers" -> current
-                            "chat" -> session.server?.let { "chat ${it.id} ${it.host}:${it.port} ${it.username}" } ?: current
+                            "chat" -> session.server?.let { "chat ${it.id} ${it.host}:${it.port} ${it.identity} ${it.username}" } ?: current
                             else -> "$current ${session.server?.id}"
                         }
                     ) {

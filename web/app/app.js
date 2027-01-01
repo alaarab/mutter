@@ -137,6 +137,7 @@ const messages = new MessageList($('messages'), {
     }
     const input = $('chatInput');
     input.value = `> ${plainText(message.html).slice(0, QUOTE_MAX_CHARS)}\n${input.value}`;
+    trackDraft();
     input.focus();
     autoGrowComposer();
   },
@@ -496,6 +497,7 @@ function exitSession() {
     autoGrowComposer();
     ui.inSession = false;
     ui.scope = null;
+    ui.draftChannel = null;
     $('pingPill').hidden = true;
     closePopover();
   }
@@ -806,12 +808,19 @@ $('titleBtn').onclick = () => {
 };
 
 function sendScope() {
-  return ui.scope ?? client.withChannelName({ channelId: client.myChannel?.channelId ?? 0 });
+  return ui.scope ?? ui.draftChannel ?? client.withChannelName({ channelId: client.myUser?.channelId });
+}
+
+function trackDraft() {
+  if (!composer.value || ui.scope) ui.draftChannel = null;
+  else ui.draftChannel ??= sendScope();
+  renderScope();
 }
 
 function setScope(scope) {
   ui.scope = scope && client.withChannelName(scope);
-  renderScope();
+  ui.draftChannel = null;
+  trackDraft();
 }
 
 function renderScope() {
@@ -884,6 +893,7 @@ function sendComposer() {
   const html = markdownToHtml(text);
   if (client.sendText(html, sendScope())) {
     composer.value = '';
+    trackDraft();
     autoGrowComposer();
   }
 }
@@ -910,6 +920,7 @@ async function sendImage(file) {
 
 const firstImageFile = (files) => [...files].find((file) => file.type.startsWith('image/'));
 
+composer.addEventListener('input', trackDraft);
 composer.addEventListener('input', autoGrowComposer);
 composer.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {

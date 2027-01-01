@@ -38,3 +38,33 @@ test('anonymous names cannot inherit private drafts', async (t) => {
   await page.click('#sendBtn');
   assert.equal(await page.eval('chatInput.value'), 'secret');
 });
+
+test('a removed channel leaves its draft in the composer', async (t) => {
+  const page = await writer(t);
+  await page.eval('mutter.client.joinChannel(1)');
+  await page.waitFor('mutter.client.myChannel?.channelId === 1');
+  await page.type('#chatInput', 'private');
+  await page.eval(`{
+    const c = mutter.client;
+    c.myUser.channelId = 0;
+    c.channels.set(1, { channelId: 1, name: 'Replacement' });
+    chatForm.requestSubmit();
+  }`);
+  assert.equal(await page.eval('chatInput.value'), 'private');
+  await page.waitFor("toasts.textContent.includes('This channel no longer exists')");
+});
+
+test('a channel draft stays with its first channel after a move', async (t) => {
+  const page = await writer(t);
+  await page.type('#chatInput', 'private');
+  assert.equal(await page.eval(`(() => {
+    const c = mutter.client;
+    c.myUser.channelId = 1;
+    let destination;
+    c.sendText = (_, scope) => { destination = scope.channelId; return true; };
+    chatForm.requestSubmit();
+    return destination;
+  })()`), 0);
+  await page.type('#chatInput', 'fresh');
+  assert.equal(await page.eval('chatInput.placeholder'), 'Message #Lounge');
+});

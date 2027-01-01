@@ -216,7 +216,8 @@ struct ChatView: View {
             return
         }
         imageError = nil
-        model.client.sendText(html: html, to: destination.scope, recipientArrivalNumber: destination.recipientArrivalNumber, connectionNumber: destination.connectionNumber)
+        model.client.sendText(html: html, to: destination.scope, recipientArrivalNumber: destination.recipientArrivalNumber,
+                              channelName: destination.channelName, connectionNumber: destination.connectionNumber)
     }
 
     private func directRecipientArrivalNumber(for target: MessageScope) -> Int? {
@@ -383,6 +384,7 @@ struct ChatView: View {
             html: ChatMarkdown.html(from: original.trimmingCharacters(in: .whitespacesAndNewlines)),
             to: destination,
             recipientArrivalNumber: arrival,
+            channelName: model.chatScopeChannelName,
             connectionNumber: connection
         ) { accepted in
             sendingText = false
