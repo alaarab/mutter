@@ -68,3 +68,39 @@ test('a channel draft stays with its first channel after a move', async (t) => {
   await page.type('#chatInput', 'fresh');
   assert.equal(await page.eval('chatInput.placeholder'), 'Message #Lounge');
 });
+
+test('a new connection cannot inherit an open picker', async (t) => {
+  const page = await writer(t);
+  await page.eval(`{
+    imageInput.click = () => {};
+    imageBtn.click();
+    mutter.client.disconnect();
+  }`);
+  await page.click('#connectBtn');
+  await page.waitFor("mutter.client.state === 'connected'");
+  await page.eval(`{
+    const files = new DataTransfer();
+    files.items.add(new File(['unused'], 'photo.png', { type: 'image/png' }));
+    imageInput.files = files.files;
+    imageInput.dispatchEvent(new Event('change'));
+  }`);
+  assert.equal(await page.eval("toasts.textContent.includes('Connection changed. Photo not sent.')"), true);
+});
+
+test('photo destination is captured before the picker opens', async (t) => {
+  const page = await writer(t);
+  await page.eval(`(async () => {
+    const blob = await new Promise(resolve => document.createElement('canvas').toBlob(resolve));
+    const files = new DataTransfer();
+    files.items.add(new File([blob], 'photo.png', { type: blob.type }));
+    mutter.client.sendText = (_, scope) => { window.photoTarget = scope.channelId; };
+    imageInput.click = () => {
+      mutter.client.myUser.channelId = 1;
+      imageInput.files = files.files;
+      imageInput.dispatchEvent(new Event('change'));
+    };
+    imageBtn.click();
+  })()`);
+  await page.waitFor('window.photoTarget !== undefined');
+  assert.equal(await page.eval('window.photoTarget'), 0);
+});

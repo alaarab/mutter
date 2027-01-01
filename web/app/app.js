@@ -898,14 +898,25 @@ function sendComposer() {
   }
 }
 
-async function sendImage(file) {
+function imageDestination() {
+  return { connection: client.connectionSignal, scope: sendScope() };
+}
+
+async function sendImage(file, { connection, scope } = imageDestination()) {
+  if (!connection || connection.aborted) {
+    toast('Connection changed. Photo not sent.', 'warn');
+    return;
+  }
+  const problem = client.unreachable(scope);
+  if (problem) {
+    toast(problem, 'warn');
+    return;
+  }
   if (client.serverInfo.allowHtml === false) {
     toast('This server does not allow images.', 'warn');
     return;
   }
   // Preparing the image takes a moment, and it belongs to whoever was chosen when it began.
-  const connection = client.connectionSignal;
-  const scope = sendScope();
   try {
     const html = await imageToHtml(file, client.serverInfo.imageMessageLength || DEFAULT_IMAGE_LIMIT);
     if (!connection || connection.aborted) {
@@ -941,12 +952,16 @@ $('chatForm').addEventListener('submit', (event) => {
   event.preventDefault();
   sendComposer();
 });
-$('imageBtn').onclick = () => $('imageInput').click();
+let pendingImage;
+$('imageBtn').onclick = () => {
+  pendingImage = imageDestination();
+  $('imageInput').click();
+};
+$('imageInput').oncancel = () => { pendingImage = null; };
 $('imageInput').onchange = () => {
   const file = $('imageInput').files[0];
-  if (file) {
-    sendImage(file);
-  }
+  if (file && pendingImage) sendImage(file, pendingImage);
+  pendingImage = null;
   $('imageInput').value = '';
 };
 // Without these the browser opens a file dropped beside the chat, away from Mutter.
