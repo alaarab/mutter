@@ -18,6 +18,19 @@ class ChatRestorationTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun historicalChannelLabelSurvivesNumberReuse() {
+        val app = ui.activity.application as MutterApplication
+        val state = SessionState("connected", me = 1,
+            users = mapOf(1 to User(1, name = "Me", channel = 4)),
+            channels = mapOf(4 to Channel(4, name = "Replacement")),
+            messages = listOf(ChatMessage(name = "Peer", html = "Hi", channel = 4, channelName = "Temporary")))
+        ui.setContent {
+            MutterTheme(Settings()) { ChatScreen(app, state, null, {}, {}, {}) }
+        }
+        ui.onNodeWithText("#Temporary").assertExists()
+    }
+
+    @Test
     fun movingDoesNotRetargetTheDraft() {
         val app = ui.activity.application as MutterApplication
         val me = User(1, name = "Me", channel = 1)

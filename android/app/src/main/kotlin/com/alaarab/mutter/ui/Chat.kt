@@ -265,11 +265,12 @@ fun ChatScreen(
                                     if (message.direct != null)
                                         StatusPill("DM", p.whisper, Icons.Rounded.Lock)
                                     if (
-                                        message.channel != null &&
-                                            message.channel != state.self?.channel
+                                        message.channel != null && message.channelName != null &&
+                                            (message.channel != state.self?.channel ||
+                                                message.channelName != state.channel?.name)
                                     )
                                         StatusPill(
-                                            "#${state.channels[message.channel]?.name.orEmpty()}",
+                                            "#${message.channelName}",
                                             p.muted,
                                         )
                                     Text(
