@@ -472,6 +472,7 @@ function enterSession() {
   if (!ui.inSession) {
     ui.inSession = true;
     const draft = drafts.get(draftKey(ui.target));
+    ui.otherDrafts = draft?.others ?? new Map();
     ui.scope = draft?.scope ?? null;
     composer.value = draft?.text ?? '';
     autoGrowComposer();
@@ -491,7 +492,9 @@ function exitSession() {
   audio.stop();
   if (ui.inSession) {
     const key = draftKey(ui.target);
-    if (composer.value) drafts.set(key, { text: composer.value, scope: sendScope() });
+    if (composer.value || ui.otherDrafts.size) {
+      drafts.set(key, { text: composer.value, scope: composer.value ? sendScope() : null, others: ui.otherDrafts });
+    }
     else drafts.delete(key);
     composer.value = '';
     autoGrowComposer();
@@ -817,9 +820,20 @@ function trackDraft() {
   renderScope();
 }
 
+function destinationKey(scope) {
+  if (scope.sessions) return JSON.stringify(['user', scope.identity, scope.name]);
+  return JSON.stringify([scope.treeId ?? null, scope.channelId ?? null, scope.name]);
+}
+
 function setScope(scope) {
+  const previous = sendScope();
+  if (composer.value) ui.otherDrafts.set(destinationKey(previous), { text: composer.value, scope: previous });
   ui.scope = scope && client.withChannelName(scope);
   ui.draftChannel = null;
+  const key = destinationKey(sendScope());
+  composer.value = ui.otherDrafts.get(key)?.text ?? '';
+  ui.otherDrafts.delete(key);
+  autoGrowComposer();
   trackDraft();
 }
 
@@ -837,7 +851,7 @@ function renderScope() {
   }
   $('scopeName').textContent = title;
   pill.className = `scope ${kind}`;
-  pill.hidden = !kind && scope.channelId === client.myChannel?.channelId && scope.name === client.myChannel?.name;
+  pill.hidden = !ui.otherDrafts?.size && !kind && scope.channelId === client.myChannel?.channelId && scope.name === client.myChannel?.name;
   $('chatInput').placeholder = client.unreachable(scope) ?? (kind === 'dm' ? `Message ${title}` : `Message #${title}`);
 }
 
@@ -856,6 +870,9 @@ $('scopePill').onclick = () =>
     );
     if (scope.sessions) {
       actions.append(menuItem('close', `Stop messaging ${scope.name}`, () => setScope(null)));
+    }
+    for (const draft of ui.otherDrafts.values()) {
+      actions.append(menuItem('message', `Draft for ${draft.scope.name}`, () => setScope(draft.scope)));
     }
     popover.append(actions, el('p', { className: 'hint', textContent: 'To message one person, click their name.' }));
   });

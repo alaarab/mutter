@@ -104,3 +104,19 @@ test('photo destination is captured before the picker opens', async (t) => {
   await page.waitFor('window.photoTarget !== undefined');
   assert.equal(await page.eval('window.photoTarget'), 0);
 });
+
+test('private quotes keep separate drafts for both people', async (t) => {
+  const env = await startEnvironment();
+  t.after(() => env.close());
+  const page = await openClient(env, 'Writer');
+  await openClient(env, 'Alice');
+  const bob = await openClient(env, 'Bob');
+  await message(page, 'Alice');
+  await page.type('#chatInput', 'for Alice');
+  await bob.eval(`mutter.client.sendText('from Bob', { sessions: [${env.server.userNamed('Writer').session}] })`);
+  await page.waitFor(`document.querySelector('#messages [data-tip="Quote"]') !== null`);
+  await page.eval(`[...document.querySelectorAll('#messages [data-tip="Quote"]')].at(-1).click()`);
+  assert.equal(await page.eval('chatInput.value'), '> from Bob\n');
+  await message(page, 'Alice');
+  assert.equal(await page.eval('chatInput.value'), 'for Alice');
+});
