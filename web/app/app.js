@@ -1239,6 +1239,7 @@ function keyLabel(code) {
 }
 
 function setPttKey(code) {
+  audio.setPTT(false);
   settings.pttKey = code;
   renderPanels();
   saveSettings();
