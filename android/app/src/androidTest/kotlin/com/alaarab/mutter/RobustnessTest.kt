@@ -586,6 +586,26 @@ class RobustnessTest {
     }
 
     @Test
+    fun messagesBehindSettingsStayUnreadUntilDismissal() {
+        connect()
+        val peer = MumbleConnection(app.store, app.identities)
+        try {
+            peer.connect(server.copy(id = "$name-peer", username = "Peer"))
+            ui.waitUntil(15000) { peer.state.value.connected }
+            ui.onNodeWithTag("tab-chat").performClick()
+            ui.onNodeWithContentDescription("Settings").performClick()
+            ui.onNodeWithText("Settings").assertIsDisplayed()
+            assertNull(peer.sendText("covered"))
+            ui.waitUntil(5000) { app.client.state.value.messages.any { it.html == "covered" } }
+            ui.runOnIdle { assertEquals(1, app.client.state.value.unread) }
+            ui.onNodeWithText("Done").performClick()
+            ui.waitUntil(5000) { app.client.state.value.unread == 0 }
+        } finally {
+            peer.disconnect()
+        }
+    }
+
+    @Test
     fun privateDraftKeepsItsRecipientWhenReturningToAServer() {
         connect()
         val peer = com.alaarab.mutter.protocol.MumbleConnection(app.store, app.identities)
